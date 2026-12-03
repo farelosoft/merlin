@@ -127,5 +127,5 @@ El daemon es la única fuente de verdad. Los frontends son suscriptores sin esta
 ## Pendiente
 
 - Orden de conectores después de GitHub.
-- Licencia.
+- Licencia: abierta, a elegir antes de hacer público el repo.
 - Repo de prueba e issue para el criterio final.

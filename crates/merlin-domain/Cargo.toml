@@ -3,6 +3,7 @@ name = "merlin-domain"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 description = "Núcleo de dominio de merlin: tipos y reglas puras, sin I/O."
 
 [dependencies]

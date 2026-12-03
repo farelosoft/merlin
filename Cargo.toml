@@ -1,10 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "apps/*"]
 
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"
+# Repo aún no público: nada se publica en crates.io hasta elegir licencia abierta.
+publish = false
 
 [workspace.dependencies]
 serde = { version = "1.0.229", features = ["derive"] }

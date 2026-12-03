@@ -3,6 +3,7 @@ name = "merlin-ports"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 description = "Puertos de merlin: traits que implementan los adaptadores (modelo, tools, sandbox, store, GitHub…)."
 
 [features]
