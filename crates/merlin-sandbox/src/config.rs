@@ -1,0 +1,66 @@
+use std::path::{Path, PathBuf};
+
+/// Secretos habituales bajo `$HOME` que ningún comando del agente puede leer.
+const SECRETS_IN_HOME: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".password-store",
+    ".config/gh",
+    ".config/gcloud",
+    ".config/op",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".merlin",
+    "Library/Keychains",
+];
+
+/// Rutas del workspace que `exec` monta como solo lectura y que
+/// `resolve(…, Write)` rechaza.
+const PROTECTED: &[&str] = &[".git/hooks", ".git/config", "merlin.toml"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxConfig {
+    /// Raíz escribible. Debe existir.
+    pub workspace: PathBuf,
+    /// Rutas absolutas que no se pueden leer desde `exec`.
+    pub deny_read: Vec<PathBuf>,
+    /// Rutas relativas al workspace de solo lectura.
+    pub protected: Vec<String>,
+}
+
+impl SandboxConfig {
+    /// Configuración por defecto: lista negra de secretos bajo `home` (si se
+    /// conoce) y rutas protegidas estándar.
+    pub fn new(workspace: impl Into<PathBuf>, home: Option<&Path>) -> Self {
+        let deny_read = home
+            .map(|h| SECRETS_IN_HOME.iter().map(|s| h.join(s)).collect())
+            .unwrap_or_default();
+        Self {
+            workspace: workspace.into(),
+            deny_read,
+            protected: PROTECTED.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn por_defecto_niega_ssh_y_protege_hooks() {
+        let c = SandboxConfig::new("/ws", Some(Path::new("/home/u")));
+        assert!(c.deny_read.contains(&PathBuf::from("/home/u/.ssh")));
+        assert!(c.deny_read.contains(&PathBuf::from("/home/u/.merlin")));
+        assert!(c.protected.iter().any(|p| p == ".git/hooks"));
+        assert!(SandboxConfig::new("/ws", None).deny_read.is_empty());
+    }
+}
