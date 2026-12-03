@@ -214,6 +214,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "merlin-sandbox"
+version = "0.1.0"
+dependencies = [
+ "futures-channel",
+ "merlin-ports",
+ "pollster",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "merlin-store"
 version = "0.1.0"
 dependencies = [

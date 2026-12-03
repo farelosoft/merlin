@@ -8,7 +8,7 @@ Mascota: **Manolo** (armadillo). Agente adversarial: **Melba**. Flujo multiagent
 - M0 · Esqueleto: cerrado (PR #2 fusionado con CI verde).
 - Hito en curso: **M1 · Loop headless**, en la rama `m1/headless`. Sale cuando `merlin run "..."` resuelve una tarea chica y la sesión queda en `merlin.db`.
 - Plataformas: macOS y Linux. Windows fuera de v0.1.
-- Ya existen: `crates/manolo-core` (mascota), `crates/merlin-domain` (tipos y reglas puras), `crates/merlin-ports` (traits + fakes y contratos con la feature `test-support`), `crates/merlin-store` (event store en SQLite WAL: un hilo escritor, lectores aparte, sin tokio), `apps/merlin` (solo `--version`).
+- Ya existen: `crates/manolo-core` (mascota), `crates/merlin-domain` (tipos y reglas puras), `crates/merlin-ports` (traits + fakes y contratos con la feature `test-support`), `crates/merlin-store` (event store en SQLite WAL: un hilo escritor, lectores aparte, sin tokio), `crates/merlin-sandbox` (Seatbelt en macOS, bubblewrap en Linux; lista negra de secretos y rutas protegidas), `apps/merlin` (solo `--version`).
 - Presupuestos en local: `scripts/budgets.sh target/release/merlin` (requiere `hyperfine` y `jq`); licencias y advisories: `cargo deny check`.
 
 ## Dónde está cada cosa
