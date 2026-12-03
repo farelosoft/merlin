@@ -5,7 +5,8 @@ Mascota: **Manolo** (armadillo). Agente adversarial: **Melba**. Flujo multiagent
 
 ## Estado actual
 - Versión objetivo: **v0.1 (MVP)**. Alcance, hitos y criterios de salida: `docs/mvp-v0.1.md`.
-- Hito en curso: **M0 · Esqueleto**, implementado en la rama `m0/workspace`; se da por cerrado cuando el CI corra verde en GitHub. Siguiente: **M1 · Loop headless**.
+- M0 · Esqueleto: cerrado (PR #2 fusionado con CI verde).
+- Hito en curso: **M1 · Loop headless**, en la rama `m1/headless`. Sale cuando `merlin run "..."` resuelve una tarea chica y la sesión queda en `merlin.db`.
 - Plataformas: macOS y Linux. Windows fuera de v0.1.
 - Ya existen: `crates/manolo-core` (mascota), `crates/merlin-domain` (tipos y reglas puras), `crates/merlin-ports` (traits + fakes y contratos con la feature `test-support`), `apps/merlin` (solo `--version`).
 - Presupuestos en local: `scripts/budgets.sh target/release/merlin` (requiere `hyperfine` y `jq`); licencias y advisories: `cargo deny check`.
