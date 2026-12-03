@@ -10,6 +10,7 @@ rust-version = "1.100"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2"
+ulid = { version = "1", default-features = false, features = ["std", "serde"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

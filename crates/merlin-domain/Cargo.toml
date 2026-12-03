@@ -1,0 +1,17 @@
+[package]
+name = "merlin-domain"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Núcleo de dominio de merlin: tipos y reglas puras, sin I/O."
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+ulid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

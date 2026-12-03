@@ -1,0 +1,32 @@
+//! `merlin-domain`: el núcleo de merlin.
+//!
+//! Tipos y reglas puras: no hay I/O, reloj ni generación de ids aquí. El tiempo y
+//! los ids entran desde fuera (puertos `Clock` e `IdGen` en `merlin-ports`), así
+//! todo es determinista y se prueba sin mocks.
+//!
+//! Invariantes que este crate garantiza por construcción:
+//! - Una sesión tiene a lo sumo un turno abierto.
+//! - Ninguna tool corre sin aprobación (de la política o humana).
+//! - `Destructive` nunca se aprueba sola: siempre pregunta o se niega.
+//! - Un turno no supera su límite de pasos.
+//! - Un `Finding` siempre trae `archivo:línea` y una falla observable.
+
+mod budget;
+mod error;
+mod finding;
+mod ids;
+mod permission;
+mod session;
+mod tool_call;
+mod turn;
+mod usage;
+
+pub use budget::{ContextBudget, Section, SectionStatus};
+pub use error::DomainError;
+pub use finding::{Finding, FindingError, Location, Severity};
+pub use ids::{SessionId, ToolCallId, TurnId};
+pub use permission::{Decision, PathPattern, PermissionClass, PermissionPolicy, Rule, ToolRequest};
+pub use session::Session;
+pub use tool_call::{ApprovedBy, DeniedBy, ToolCall, ToolCallState, ToolFailure};
+pub use turn::{Turn, TurnFailure, TurnPhase, TurnState};
+pub use usage::{MicroUsd, Pricing, Usage};
