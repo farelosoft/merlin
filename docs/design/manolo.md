@@ -11,3 +11,7 @@
 - El arte es reemplazable (ilustrador o renders 3D) respetando el contrato de celdas.
 
 Visor v0: https://claude.ai/artifact/Ax8jjDMhH86WwcMSZDkc8U
+
+
+## Actualización 2026-12-03: Manolo mago
+Armadillo viejo y sabio con disfraz de mago (decidido por Fabio): ojos sonrientes en media luna como cara por defecto, cejas largas y barba blancas, bigotes largos y sombrero de mago errante con parche. Se descartaron el bastón (no tenía función y obligaba a redibujar las patas) y las gafas. La piedra de la banda del sombrero muestra el estado del harness por color y el contexto usado por nivel de llenado; la dibuja el motor (`Engine::gem`). Detalle en `crates/manolo-core/README.md`.
