@@ -4,6 +4,7 @@ Registro corto de decisiones cerradas. Una línea por decisión, la más recient
 
 | Fecha | Decisión | Detalle |
 | --- | --- | --- |
+| 2026-12-03 | Manolo es un armadillo mago viejo y sabio: ojos sonrientes, barba y cejas blancas, sombrero de mago errante con piedra de estado (color = estado del harness, llenado = contexto). Sin bastón ni gafas | `crates/manolo-core/README.md` |
 | 2026-12-03 | Repo privado `victorfrl/merlin` como fuente de verdad del proyecto | este archivo |
 | 2026-12-03 | Conectores como puertos por capacidad; servicios: GitHub (v0.1), luego Jira, AWS, Railway. Azure descartado | `mvp-v0.1.md#conectores` |
 | 2026-12-03 | Plataformas v0.1: macOS y Linux. Windows se evalúa después | `mvp-v0.1.md` |

@@ -1,14 +1,15 @@
 """Genera la hoja de sprites de Manolo (realista), box.json y scenes.json."""
-import json, math, random, subprocess, os
+import json, math, random, re, subprocess, os
 import numpy as np
 from PIL import Image
 import real3 as R
+import costume as C
 from real3 import f, bez, poly_d, lattice, pip, K, INK
 
 BASE = R.svg
-VB_X, VB_Y, VB_W, VB_H = -24, 0, 524, 300
+VB_X, VB_Y, VB_W, VB_H = -24, -70, 524, 370   # margen arriba para el sombrero
 GROUND = 262            # línea de las patas en coordenadas del dibujo
-SCALE = 1.25            # px por unidad -> celda 655x375
+SCALE = 1.25            # px por unidad -> celda 655x462
 CW, CH = round(VB_W * SCALE), round(VB_H * SCALE)
 COLS = 5
 OUT = "sheet"
@@ -19,11 +20,15 @@ CLOSED_EYE = (f'<path d="M367 139 Q379 146 392 138" fill="none" stroke="{INK}" s
 HALF_EYE = (f'<path d="M366 139 Q379 131 393 137 Q380 145 366 139 Z" fill="#0d0907" stroke="{INK}" stroke-width="1.1"/>'
             f'<circle cx="381" cy="137.6" r="1.3" fill="#fff"/>')
 
-def standing(head=0, leg=0, hind=0, tail=0, lift=0, squash=1.0, eyes="open", tongue=0.0, ear=0):
-    s = BASE
-    if eyes != "open":
-        a = s.index('<g class="we">'); b = s.index('</g>', a) + 4
-        s = s[:a] + (CLOSED_EYE if eyes == "closed" else HALF_EYE) + s[b:]
+GEMS = {}      # nombre de cuadro -> (x, y, ángulo) de la piedra en coordenadas del dibujo
+EYES = {"smile": C.EYE_SMILE, "open": C.EYE_OPEN}
+
+def standing(head=0, leg=0, hind=0, tail=0, lift=0, squash=1.0, eyes="smile", tongue=0.0, ear=0, gem_key=None):
+    s = re.sub(r'viewBox="[^"]+"', f'viewBox="{VB_X} {VB_Y} {VB_W} {VB_H}"', BASE, count=1)
+    a = s.index('<g class="we">'); b = s.index('</g>', a) + 4
+    s = s[:a] + EYES[eyes] + s[b:]
+    s = s.replace(C.HARD_BROW, C.SOFT_BROW, 1)
+    s = s.replace('</defs>', C.DEFS + '</defs>', 1)
     if tongue <= 0:
         s = s.replace('<g class="ge"><path class="wq"', '<g class="ge" display="none"><path class="wq"', 1)
     else:
@@ -34,7 +39,11 @@ def standing(head=0, leg=0, hind=0, tail=0, lift=0, squash=1.0, eyes="open", ton
     s = s.replace('<g class="wt">', f'<g class="wt" transform="rotate({tail} 70 150)">', 1)
     a = s.index('</defs>') + 7
     s = s[:a] + f'<g transform="translate(0 {GROUND}) scale(1 {squash}) translate(0 {-GROUND - lift})">' + s[a:]
-    s = s.replace('</svg>', '</g></svg>')
+    costume = f'<g transform="rotate({head} 340 150)">{C.face_hair()}{C.hat()}</g>'
+    s = s.replace('</svg>', costume + '</g></svg>')
+    if gem_key:
+        p, ang = C.gem_anchor_standing(head, squash, lift, GROUND)
+        GEMS[gem_key] = (p[0], p[1], ang)
     return s
 
 # --------------------------------------------------------------- bola realista
@@ -89,37 +98,51 @@ def ball(face=True, eyes="closed", open_amt=0.0):
                      f'<path d="M{ex-7} {ey-2} Q{ex} {ey-8} {ex+8} {ey-3}" fill="none" stroke="{INK}" stroke-width="1.5" stroke-linecap="round"/>')
         d.append(f'<path d="M{fx+44} {fy+2} C{fx+52} {fy} {fx+58} {fy+5} {fx+57} {fy+11} C{fx+55} {fy+17} {fx+46} {fy+17} {fx+43} {fy+12} C{fx+41} {fy+8} {fx+41} {fy+4} {fx+44} {fy+2} Z" fill="#8f7066" stroke="{INK}" stroke-width="1.3"/><ellipse cx="{fx+51}" cy="{fy+10}" rx="1.9" ry="1.3" fill="{INK}"/>')
     d.append(R.foot((cx-0.5*Rr, cy+Rr-6), (1, 0.4), 4, 14))
+    # el sombrero queda apoyado encima de la bola, con la piedra visible
+    d.append(f'<g transform="translate({BALL_HAT[0]} {BALL_HAT[1]}) rotate({BALL_HAT[2]}) translate(-398 -100)">{C.hat(with_shadow=False)}</g>')
+    d[0] = d[0].replace('</defs>', C.DEFS + '</defs>')
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{VB_X} {VB_Y} {VB_W} {VB_H}">{"".join(d)}</svg>'
+
+BALL_HAT = (246, 64, -14)
+def ball_gem():
+    p = C._rot(C.GEM_CENTER, C.HAT_ROT, C.HAT_PIVOT)
+    p = (p[0] + C.HAT_TX - 398, p[1] + C.HAT_TY - 100)
+    p = C._rot(p, BALL_HAT[2], (0, 0))
+    return (p[0] + BALL_HAT[0], p[1] + BALL_HAT[1], C.HAT_ROT + BALL_HAT[2])
 
 # --------------------------------------------------------------- cuadros
 FRAMES = []   # (name, svg)
 def add(name, svg): FRAMES.append((name, svg))
 def std(**k): return standing(**k).replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ', 1)
 
-add("pie", std())
-add("pie_parpadeo", std(eyes="closed"))
-add("atento", std(head=-6, ear=1))
-add("atento_parpadeo", std(head=-6, eyes="closed"))
+add("pie", std(gem_key="pie"))
+add("pie_parpadeo", std(gem_key="pie_parpadeo"))
+add("atento", std(head=-6, ear=1, eyes="open", gem_key="atento"))
+add("atento_parpadeo", std(head=-6, gem_key="atento_parpadeo"))
 for i, (lg, hd) in enumerate([(-6, 8), (-20, 10), (-30, 11), (-18, 9)]):
-    add(f"escarba_{i}", std(head=hd, leg=lg, hind=2))
+    add(f"escarba_{i}", std(head=hd, leg=lg, hind=2, gem_key=f"escarba_{i}"))
 for i, tg in enumerate([0.0, 0.5, 1.0]):
-    add(f"come_{i}", std(head=13, tongue=tg))
-add("celebra_agacha", std(head=6, squash=0.93, tail=4))
-add("celebra_salto", std(head=-9, tail=-14, lift=20, leg=-12, hind=10))
-add("celebra_cae", std(head=-4, tail=-6, lift=6, squash=1.0))
-add("caricia_0", std(head=-3, eyes="closed"))
-add("caricia_1", std(head=-7, eyes="closed", tail=-5))
-add("enrolla_0", std(head=12, squash=0.95, tail=6, hind=-6, leg=8))
-add("enrolla_1", std(head=22, squash=0.86, tail=12, hind=-12, leg=16, eyes="half"))
+    add(f"come_{i}", std(head=13, tongue=tg, gem_key=f"come_{i}"))
+add("celebra_agacha", std(head=6, squash=0.93, tail=4, gem_key="celebra_agacha"))
+add("celebra_salto", std(head=-9, tail=-14, lift=20, leg=-12, hind=10, gem_key="celebra_salto"))
+add("celebra_cae", std(head=-4, tail=-6, lift=6, squash=1.0, gem_key="celebra_cae"))
+add("caricia_0", std(head=-3, gem_key="caricia_0"))
+add("caricia_1", std(head=-7, tail=-5, gem_key="caricia_1"))
+add("enrolla_0", std(head=12, squash=0.95, tail=6, hind=-6, leg=8, gem_key="enrolla_0"))
+add("enrolla_1", std(head=22, squash=0.86, tail=12, hind=-12, leg=16, gem_key="enrolla_1"))
 add("bola_duerme", ball(True, "closed"))
 add("bola_despierta", ball(True, "open", 0.55))
 add("bola_cerrada", ball(False))
+for n in ("bola_duerme", "bola_despierta", "bola_cerrada"):
+    GEMS[n] = ball_gem()
 
 # render + hoja
 cells = []
 for name, svg in FRAMES:
-    p = f"{OUT}/{name}.svg"; open(p, "w").write(svg)
-    subprocess.run(["rsvg-convert", "-w", str(CW), "-h", str(CH), p, "-o", f"{OUT}/{name}.png"], check=True)
+    open(f"{OUT}/{name}.svg", "w").write(svg)
+render = os.path.join(os.path.dirname(os.path.abspath(__file__)), "render.js")
+subprocess.run(["node", render, str(CW), str(CH), OUT] + [n for n, _ in FRAMES], check=True)
+for name, _ in FRAMES:
     cells.append(Image.open(f"{OUT}/{name}.png").convert("RGBA"))
 rows = math.ceil(len(cells) / COLS)
 sheet = Image.new("RGBA", (COLS*CW, rows*CH), (0, 0, 0, 0))
@@ -129,7 +152,9 @@ for i, im in enumerate(cells):
     sheet.paste(im, (x, y))
     bb = im.getbbox() or (0, 0, CW, CH)
     box.append({"id": i, "name": FRAMES[i][0], "x": x, "y": y, "w": CW, "h": CH,
-                "cx": round((bb[0]+bb[2])/2), "foot": round((GROUND - VB_Y) * SCALE), "bw": bb[2]-bb[0], "bh": bb[3]-bb[1]})
+                "cx": round((bb[0]+bb[2])/2), "foot": round((GROUND - VB_Y) * SCALE), "bw": bb[2]-bb[0], "bh": bb[3]-bb[1],
+                "gem": {"x": round((GEMS[FRAMES[i][0]][0] - VB_X) * SCALE, 1), "y": round((GEMS[FRAMES[i][0]][1] - VB_Y) * SCALE, 1),
+                        "rot": round(GEMS[FRAMES[i][0]][2], 1), "r": round(7.5 * C.GEM_SCALE * SCALE, 1)}})
 sheet.save("manolo-sheet.png", optimize=True)
 sheet.save("manolo-sheet.webp", quality=88, method=6)
 idx = {b["name"]: b["id"] for b in box}
@@ -151,6 +176,6 @@ scenes = {
 # overlays que dibuja el motor por escena
 overlays = {"duerme": ["zzz"], "escarba": ["tierra"], "come": ["hormigas"], "celebra": ["destellos"],
             "caricia": ["corazones"], "atento": ["pregunta"], "bloqueo": ["alerta"]}
-json.dump({"cell": {"w": CW, "h": CH}, "cols": COLS, "foot": round(GROUND*SCALE), "scale": SCALE, "box": box}, open("box.json", "w"), indent=1)
+json.dump({"cell": {"w": CW, "h": CH}, "cols": COLS, "foot": round((GROUND - VB_Y)*SCALE), "scale": SCALE, "box": box}, open("box.json", "w"), indent=1)
 json.dump({"scenes": scenes, "overlays": overlays}, open("scenes.json", "w"), indent=1)
 print(len(FRAMES), "cuadros", sheet.size, os.path.getsize("manolo-sheet.webp")//1024, "KB webp", os.path.getsize("manolo-sheet.png")//1024, "KB png")
