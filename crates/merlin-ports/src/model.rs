@@ -1,0 +1,143 @@
+//! Puerto de modelos de lenguaje. Agnóstico: Anthropic, OpenAI-compatible, Ollama…
+
+use crate::PortError;
+use merlin_domain::{PermissionClass, Usage};
+use serde::{Deserialize, Serialize};
+use std::future::Future;
+
+/// Lo que el adaptador sabe hacer. El harness degrada con elegancia si falta algo
+/// (p. ej. sin `prompt_cache`, compacta antes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub prompt_cache: bool,
+    pub parallel_tools: bool,
+    pub thinking: bool,
+    pub structured_output: bool,
+    /// Tokens de la ventana de contexto.
+    pub ctx_window: u32,
+    pub max_output: u32,
+}
+
+/// Bloque del prompt de sistema. `cache` marca un punto de corte de caché:
+/// todo lo anterior se considera estable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Block {
+    pub text: String,
+    #[serde(default)]
+    pub cache: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Content {
+    Text {
+        text: String,
+    },
+    /// El modelo pide una tool. `id` lo asigna el proveedor y se devuelve en el resultado.
+    ToolUse {
+        id: String,
+        name: String,
+        input_json: String,
+    },
+    ToolResult {
+        id: String,
+        content: String,
+        is_error: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub content: Vec<Content>,
+}
+
+/// Descripción de una tool tal como la ve el modelo, más su clase de permiso.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema de los argumentos.
+    pub input_schema_json: String,
+    pub class: PermissionClass,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelRequest {
+    /// Id del modelo en el proveedor (lo resuelve el routing por rol).
+    pub model: String,
+    pub system: Vec<Block>,
+    pub tools: Vec<ToolSpec>,
+    pub messages: Vec<Message>,
+    pub max_tokens: u32,
+    /// Presupuesto de razonamiento; `None` o sin capacidad `thinking` = apagado.
+    pub thinking_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    EndTurn,
+    ToolUse,
+    MaxTokens,
+    Refusal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelResponse {
+    pub content: Vec<Content>,
+    pub stop: StopReason,
+    pub usage: Usage,
+}
+
+/// Eventos de streaming mientras llega la respuesta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelEvent<'a> {
+    TextDelta(&'a str),
+    ThinkingDelta(&'a str),
+    /// Empezó un bloque `ToolUse` (los argumentos llegan completos en la respuesta).
+    ToolUseStarted {
+        id: &'a str,
+        name: &'a str,
+    },
+}
+
+/// Receptor de streaming. El núcleo lo conecta al bus de eventos.
+pub trait ModelSink: Send {
+    fn on_event(&mut self, ev: ModelEvent<'_>);
+}
+
+/// Un proveedor de modelos.
+///
+/// Cancelar = soltar el future: el adaptador no debe dejar trabajo colgado.
+pub trait ModelPort: Send + Sync {
+    /// Nombre estable del adaptador (`anthropic`, `openai_compat`…).
+    fn provider(&self) -> &str;
+
+    fn capabilities(&self, model: &str) -> Capabilities;
+
+    /// Ejecuta una petición emitiendo deltas en `sink` y devuelve la respuesta completa.
+    fn complete<S: ModelSink>(
+        &self,
+        req: &ModelRequest,
+        sink: &mut S,
+    ) -> impl Future<Output = Result<ModelResponse, PortError>> + Send;
+}
+
+/// Un `Vec` sirve de sink para tests y depuración.
+impl ModelSink for Vec<String> {
+    fn on_event(&mut self, ev: ModelEvent<'_>) {
+        match ev {
+            ModelEvent::TextDelta(t) => self.push(format!("text:{t}")),
+            ModelEvent::ThinkingDelta(t) => self.push(format!("thinking:{t}")),
+            ModelEvent::ToolUseStarted { id, name } => self.push(format!("tool:{id}:{name}")),
+        }
+    }
+}

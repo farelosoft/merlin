@@ -1,0 +1,38 @@
+/// Error común de todos los puertos.
+///
+/// Los mensajes llegan ya redactados por el adaptador: nunca contienen secretos.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PortError {
+    /// El servicio no responde o devolvió un 5xx.
+    #[error("servicio no disponible: {0}")]
+    Unavailable(String),
+    #[error("tiempo de espera agotado tras {0} ms")]
+    Timeout(u64),
+    #[error("límite de tasa; reintentar en {retry_after_ms} ms")]
+    RateLimited { retry_after_ms: u64 },
+    /// Credenciales ausentes, vencidas o sin permiso. No se reintenta.
+    #[error("sin autorización: {0}")]
+    Unauthorized(String),
+    #[error("no encontrado: {0}")]
+    NotFound(String),
+    /// La petición es inválida (argumentos, esquema, ruta fuera del workspace…).
+    #[error("petición inválida: {0}")]
+    Invalid(String),
+    /// El sandbox bloqueó la operación.
+    #[error("bloqueado por el sandbox: {0}")]
+    Denied(String),
+    #[error("cancelado")]
+    Cancelled,
+    #[error("{0}")]
+    Other(String),
+}
+
+impl PortError {
+    /// Si tiene sentido reintentar la misma petición sin cambiar nada.
+    pub fn is_retryable(&self) -> bool {
+        matches!(
+            self,
+            PortError::Unavailable(_) | PortError::Timeout(_) | PortError::RateLimited { .. }
+        )
+    }
+}

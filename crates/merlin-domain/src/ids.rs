@@ -14,6 +14,10 @@ impl SessionId {
     pub const fn as_ulid(self) -> ulid::Ulid {
         self.0
     }
+    /// Útil en tests y fakes: ids deterministas.
+    pub const fn from_u128(n: u128) -> Self {
+        Self(ulid::Ulid(n))
+    }
 }
 
 impl fmt::Display for SessionId {

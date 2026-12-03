@@ -1,0 +1,113 @@
+//! Suites de contrato por puerto. Un adaptador está listo cuando las pasa.
+//!
+//! Son `async` para que cada adaptador elija su runtime (tokio, pollster…).
+//! Fallan con `Err(descripción)` en vez de `panic`, para dar un mensaje claro.
+
+use crate::*;
+use merlin_domain::SessionId;
+
+fn check(cond: bool, what: &str) -> Result<(), String> {
+    if cond { Ok(()) } else { Err(what.to_owned()) }
+}
+
+fn port(e: PortError) -> String {
+    format!("error del puerto: {e}")
+}
+
+/// Contrato de [`EventStore`]. Recibe un store **vacío**.
+pub async fn event_store<S: EventStore>(store: &S) -> Result<(), String> {
+    let a = SessionId::from_u128(1);
+    let b = SessionId::from_u128(2);
+    let ts = UnixMillis(1_000);
+
+    check(
+        store.sessions().await.map_err(port)?.is_empty(),
+        "un store nuevo no tiene sesiones",
+    )?;
+    check(
+        store.last_offset(a).await.map_err(port)? == Offset(0),
+        "sesión sin eventos → last_offset 0",
+    )?;
+    check(
+        store.read(a, Offset(1), 10).await.map_err(port)?.is_empty(),
+        "leer una sesión desconocida devuelve vacío",
+    )?;
+
+    let last = store
+        .append(a, ts, &[("A", b"1"), ("B", b"2"), ("C", b"3")])
+        .await
+        .map_err(port)?;
+    check(
+        last == Offset(3),
+        "los offsets empiezan en 1 y no tienen huecos",
+    )?;
+    let last = store.append(a, ts, &[("D", b"4")]).await.map_err(port)?;
+    check(last == Offset(4), "append continúa desde el último offset")?;
+    let last = store.append(a, ts, &[]).await.map_err(port)?;
+    check(
+        last == Offset(4),
+        "append vacío devuelve el último offset sin escribir",
+    )?;
+
+    let all = store.read(a, Offset(1), 100).await.map_err(port)?;
+    let kinds: Vec<&str> = all.iter().map(|e| e.kind.as_str()).collect();
+    check(
+        kinds == ["A", "B", "C", "D"],
+        "read devuelve en orden de offset",
+    )?;
+    check(all[1].payload == b"2", "el payload se guarda intacto")?;
+    check(all.iter().all(|e| e.ts == ts), "se guarda el timestamp")?;
+
+    let tail = store.read(a, Offset(3), 100).await.map_err(port)?;
+    check(
+        tail.iter().map(|e| e.offset.0).collect::<Vec<_>>() == [3, 4],
+        "read desde un offset incluye ese offset (replay desde last_offset + 1)",
+    )?;
+    let page = store.read(a, Offset(1), 2).await.map_err(port)?;
+    check(page.len() == 2, "read respeta limit")?;
+    check(
+        store.read(a, Offset(5), 10).await.map_err(port)?.is_empty(),
+        "read más allá del final devuelve vacío",
+    )?;
+
+    store.append(b, ts, &[("X", b"")]).await.map_err(port)?;
+    check(
+        store.last_offset(b).await.map_err(port)? == Offset(1),
+        "cada sesión tiene sus propios offsets",
+    )?;
+    check(
+        store.sessions().await.map_err(port)? == [b, a],
+        "sessions ordena de la más reciente a la más antigua",
+    )?;
+    store.append(a, ts, &[("E", b"")]).await.map_err(port)?;
+    check(
+        store.sessions().await.map_err(port)? == [a, b],
+        "escribir en una sesión la vuelve la más reciente",
+    )?;
+    Ok(())
+}
+
+/// Contrato de [`Sandbox::resolve`]: nada fuera del workspace.
+///
+/// El llamador prepara un workspace con un archivo `inside.txt` y un symlink
+/// `escape` que apunta fuera del workspace (p. ej. a `/etc`).
+pub fn sandbox_resolve<S: Sandbox>(sb: &S) -> Result<(), String> {
+    for access in [Access::Read, Access::Write] {
+        check(
+            sb.resolve("inside.txt", access).is_ok(),
+            "una ruta dentro del workspace se resuelve",
+        )?;
+        for bad in [
+            "../outside",
+            "/etc/passwd",
+            "a/../../outside",
+            "escape/passwd",
+        ] {
+            check(
+                matches!(sb.resolve(bad, access), Err(PortError::Denied(_))),
+                &format!("`{bad}` ({access:?}) debe dar Denied"),
+            )?;
+        }
+    }
+    Ok(())
+}

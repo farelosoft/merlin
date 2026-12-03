@@ -1,0 +1,22 @@
+[package]
+name = "merlin-ports"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Puertos de merlin: traits que implementan los adaptadores (modelo, tools, sandbox, store, GitHub…)."
+
+[features]
+# Fakes en memoria y suites de contrato reutilizables por los adaptadores.
+test-support = []
+
+[dependencies]
+merlin-domain.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+merlin-ports = { workspace = true, features = ["test-support"] }
+pollster.workspace = true
+
+[lints]
+workspace = true
