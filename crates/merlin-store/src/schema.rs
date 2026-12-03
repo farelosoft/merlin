@@ -25,6 +25,13 @@ const MIGRATIONS: &[&str] = &[
         seq         INTEGER NOT NULL
     ) WITHOUT ROWID;
     CREATE UNIQUE INDEX sessions_by_seq ON sessions (seq);",
+    // v2: salidas grandes de tools, leídas por tramos (handle `art-<id>`).
+    // AUTOINCREMENT: un handle nunca se reutiliza aunque se borren filas.
+    "CREATE TABLE artifacts (
+        id    INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind  TEXT NOT NULL,
+        bytes BLOB NOT NULL
+    );",
 ];
 
 /// Versión de esquema que conoce este binario.
