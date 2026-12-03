@@ -1,0 +1,80 @@
+# Config del proyecto para los skills globales /bob y /melba (~/.claude/skills).
+version: 2
+project: "merlin"
+
+github:
+  repo: "victorfrl/merlin"
+
+bob:
+  base_branch: "main"
+  branch: "m1/{n}-{slug}"
+  commit: "M1: {desc} (#{n})"
+  co_authored_by: true
+  merge: "merge"
+  ci: true
+  autonomy:
+    max_decisions: 3
+  notes:
+    - "Leer CLAUDE.md raíz: hexagonal + DDD, merlin-domain sin I/O; adaptadores por capacidad, nunca un `if github` en el núcleo."
+    - "Rust estable, edición 2024, async fn en traits nativo; enum_dispatch para conjuntos cerrados; dyn solo en el registro de módulos."
+    - "Sin unwrap()/expect()/panic! fuera de tests (clippy deny). thiserror en librerías, anyhow solo en apps/."
+    - "Los adaptadores nuevos deben pasar la suite de contrato de su puerto en merlin-ports/src/contract.rs (feature test-support)."
+    - "Nada de secretos en DB ni en logs. Comentarios y docs en español."
+    - "Presupuestos: arranque CLI < 50 ms, binario < 40 MB, overhead por turno < 5 ms. Dependencias nuevas: pasar cargo deny check."
+    - "Si docs/design/* contradice a docs/mvp-v0.1.md, manda el MVP."
+  pr_template: ""
+
+melba:
+  base_branch: "main"
+  context: >-
+    merlin es un harness de agentes de código en Rust (CLI + daemon) que ejecuta tools de archivos y shell
+    propuestas por un LLM sobre el repo del usuario. Lo más caro de romper: escapes del sandbox (escribir fuera
+    del workspace, leer ~/.ssh o secretos), fuga de API keys a logs o DB, pérdida o corrupción del event store
+    (sesiones irrecuperables) y costos desbocados de tokens. El adversario es el propio modelo o contenido
+    malicioso del repo (prompt injection) que intenta ejecutar comandos destructivos o salir del sandbox.
+  stack: >-
+    Rust 2024, workspace Cargo (crates/*, apps/*), tokio, SQLite WAL (rusqlite), HTTP al proveedor de modelos
+    con streaming SSE, sandbox Seatbelt (macOS) y landlock/bubblewrap (Linux). CI en GitHub Actions
+    (.github/workflows/ci.yml). Sin despliegue: binario local.
+  critical:
+    - "escape del sandbox o lectura de archivos fuera del workspace sin permiso"
+    - "secreto (API key) en logs, eventos o DB"
+    - "pérdida o corrupción de eventos ya confirmados"
+    - "tool destructiva ejecutada sin pasar por la PermissionPolicy"
+  platform_facts: [ "CLAUDE.md", "docs/mvp-v0.1.md", "docs/decisions.md" ]
+
+profiles:
+  rust:
+    detect: ""
+    work_dir: ".work"
+    language: rust
+    issue_prefix: "M1"
+    ide: "none"
+    ide_project: ""
+    paths:
+      module_root: "crates/{module}"
+      tests_root: "crates/{module}/tests"
+      module_docs: "crates/{module}/README.md"
+    commands:
+      test: "cargo test -p {target} 2>&1 | tail -40"
+      verify:
+        - "cargo fmt --all --check"
+        - "cargo clippy --workspace --all-targets -- -D warnings"
+        - "cargo test --workspace"
+        - "cargo deny check"
+    tiers:
+      tier_a:
+        paths: [ "crates/merlin-domain/", "crates/merlin-ports/", "crates/merlin-sandbox/", "crates/merlin-store/", "crates/merlin-core/" ]
+        also: [ "sandbox, permisos, persistencia de eventos, agent loop" ]
+      tier_c:
+        paths: [ "apps/", "scripts/" ]
+        also: [ "plomería de CLI, docs" ]
+    verify_remedies:
+      - { match: "cargo fmt", action: "Corré cargo fmt --all y volvé a verificar." }
+      - { match: "clippy", action: "Corregí los lints sin #[allow] salvo justificación en comentario." }
+      - { match: "deny", action: "Revisá licencia/advisory de la dependencia nueva; cambiala o justificala en deny.toml." }
+    skills: { tests_guide: "", refactor_checklist: "" }
+    notes:
+      - "Tests unitarios en el mismo archivo (mod tests); los de integración en crates/<crate>/tests/. Fakes de merlin-ports con feature test-support."
+    modes:
+      default: tdd
