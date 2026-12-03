@@ -15,6 +15,9 @@ thiserror = "2"
 pollster = "0.4"
 merlin-domain = { path = "crates/merlin-domain" }
 merlin-ports = { path = "crates/merlin-ports" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+futures-channel = { version = "0.3", default-features = false, features = ["std"] }
+tempfile = "3"
 ulid = { version = "1", default-features = false, features = ["std", "serde"] }
 
 [workspace.lints.rust]

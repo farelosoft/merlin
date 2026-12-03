@@ -1,0 +1,72 @@
+//! Esquema y migraciones, versionadas con `PRAGMA user_version`.
+//!
+//! Las migraciones solo se agregan al final; nunca se editan las ya publicadas.
+//! Las demás tablas del MVP (`usage_events`, `config`…) llegan con su primer uso.
+
+use crate::error::db;
+use merlin_ports::PortError;
+use rusqlite::{Connection, TransactionBehavior};
+
+const MIGRATIONS: &[&str] = &[
+    // v1: eventos por sesión.
+    // `sessions` evita un MAX() por append y ordena por recencia de escritura
+    // con `seq`, un contador global que no depende del reloj.
+    "CREATE TABLE events (
+        session_id   TEXT    NOT NULL,
+        event_offset INTEGER NOT NULL CHECK (event_offset > 0),
+        ts           INTEGER NOT NULL,
+        kind         TEXT    NOT NULL,
+        payload      BLOB    NOT NULL,
+        PRIMARY KEY (session_id, event_offset)
+    ) WITHOUT ROWID;
+    CREATE TABLE sessions (
+        session_id  TEXT    PRIMARY KEY,
+        last_offset INTEGER NOT NULL CHECK (last_offset > 0),
+        seq         INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE UNIQUE INDEX sessions_by_seq ON sessions (seq);",
+];
+
+/// Versión de esquema que conoce este binario.
+pub(crate) fn current_version() -> i64 {
+    i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX)
+}
+
+/// Aplica las migraciones pendientes en una sola transacción.
+/// Una base con un esquema más nuevo que el binario no se toca.
+pub(crate) fn migrate(conn: &mut Connection) -> Result<(), PortError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db)?;
+    let found: i64 = tx
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(db)?;
+    let known = current_version();
+    if found > known {
+        return Err(PortError::Invalid(format!(
+            "la base tiene el esquema v{found}, más nuevo que el de este binario (v{known})"
+        )));
+    }
+    let done = usize::try_from(found).unwrap_or(0);
+    for sql in MIGRATIONS.iter().skip(done) {
+        tx.execute_batch(sql).map_err(db)?;
+    }
+    tx.pragma_update(None, "user_version", known).map_err(db)?;
+    tx.commit().map_err(db)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrar_dos_veces_no_falla_ni_duplica() {
+        let mut conn = Connection::open_in_memory().expect("sqlite");
+        assert_eq!(migrate(&mut conn), Ok(()));
+        assert_eq!(migrate(&mut conn), Ok(()));
+        let v: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("sqlite");
+        assert_eq!(v, current_version());
+    }
+}
