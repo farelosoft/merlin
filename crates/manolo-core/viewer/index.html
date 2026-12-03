@@ -52,7 +52,7 @@ const curled = s => s === "duerme" || s === "bloqueo";
 const dur = s => SCENES.scenes[s].frames.reduce((a, f) => a + f[1], 0);
 
 // ---------------- motor (espejo de manolo-core)
-const E = { scene: "duerme", t: 0, idle: 0, press: null,
+const E = { scene: "duerme", t: 0, phase: 0, idle: 0, press: null,
   m: { working: false, waiting: false, blocked: false, bug: false, ok: false, petting: false } };
 function desired(scene = E.scene) {
   const m = E.m, c = curled(scene);
@@ -84,6 +84,7 @@ function tick(dt) {
   const busy = E.m.working || E.m.waiting || E.m.blocked || E.m.petting;
   E.idle = busy ? 0 : E.idle + dt;
   E.t += dt;
+  E.phase = (E.phase + dt) % 16000; // reloj continuo (espejo de Engine::phase_ms)
   const sc = SCENES.scenes[E.scene], d = dur(E.scene);
   if (sc.loop) { E.t %= d; const w = desired(); if (w !== E.scene) switchTo(w); }
   else if (E.t >= d) switchTo(nextScene());
@@ -107,7 +108,7 @@ function frame() {
   let to = null, b = 0;
   if (loop && fr.length > 1 && ms > BLEND && into + BLEND > ms) { to = fr[(i + 1) % fr.length][0]; b = Math.min(1, (into + BLEND - ms) / BLEND); }
   const period = curled(E.scene) ? 4000 : 3200;
-  return { cell, to, b, breath: 1 + 0.018 * Math.sin((E.t % period) / period * Math.PI * 2) };
+  return { cell, to, b, breath: 1 + 0.018 * Math.sin((E.phase % period) / period * Math.PI * 2) };
 }
 
 // ---------------- render
@@ -181,7 +182,7 @@ function gemState() {
 function drawGem(id, breath) {
   const c = cellBox(id); if (!c || !c.gem) return;
   const g = c.gem, st = gemState(), col = GEM_RGB[st];
-  const glow = st === "Idle" ? 0.35 + 0.25 * Math.sin((E.t % 4000) / 4000 * Math.PI * 2) : 1;
+  const glow = st === "Idle" ? 0.35 + 0.25 * Math.sin((E.phase % 4000) / 4000 * Math.PI * 2) : 1;
   const x = Math.round(ox) + g.x * SCALE, y0 = GROUND - (c.foot - g.y) * SCALE, y = GROUND + (y0 - GROUND) * breath;
   const r = g.r * SCALE, hex = () => { ctx.beginPath(); for (let k = 0; k < 6; k++) { const a = (k * 60 - 90) * Math.PI / 180; ctx.lineTo(r * Math.cos(a), r * Math.sin(a)); } ctx.closePath(); };
   ctx.save(); ctx.translate(x, y); ctx.rotate(g.rot * Math.PI / 180);

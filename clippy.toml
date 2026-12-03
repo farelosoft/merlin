@@ -1,0 +1,3 @@
+# unwrap/expect prohibidos fuera de tests (CLAUDE.md); en tests se permiten.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
