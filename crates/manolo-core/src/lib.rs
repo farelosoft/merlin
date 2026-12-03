@@ -21,6 +21,13 @@ pub const BLEND_MS: u32 = 90;
 pub const IDLE_TO_SLEEP_MS: u32 = 20_000;
 /// Mantener pulsado este tiempo sin mover = caricia.
 pub const PET_HOLD_MS: u32 = 500;
+/// Periodo de la respiración de pie.
+const BREATH_MS: u32 = 3200;
+/// Periodo de la respiración enrollado y del pulso de la piedra en reposo.
+const SLOW_MS: u32 = 4000;
+/// El reloj de fase da la vuelta en el mínimo común múltiplo de los periodos:
+/// así nunca hay saltos y el contador no se desborda.
+const PHASE_WRAP_MS: u32 = 16_000;
 
 /// Escenas disponibles. El nombre coincide con la clave en `scenes.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -214,28 +221,17 @@ pub struct Pick {
     pub t_ms: u32,
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum LoadError {
+    #[error("json inválido: {0}")]
     Json(String),
+    #[error("falta la escena `{0}`")]
     MissingScene(&'static str),
+    #[error("la escena `{0}` no tiene cuadros")]
     EmptyScene(&'static str),
+    #[error("la escena `{scene}` usa la celda {cell}, que no existe en la hoja")]
     UnknownCell { scene: &'static str, cell: u16 },
 }
-
-impl std::fmt::Display for LoadError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            LoadError::Json(e) => write!(f, "json inválido: {e}"),
-            LoadError::MissingScene(s) => write!(f, "falta la escena `{s}`"),
-            LoadError::EmptyScene(s) => write!(f, "la escena `{s}` no tiene cuadros"),
-            LoadError::UnknownCell { scene, cell } => write!(
-                f,
-                "la escena `{scene}` usa la celda {cell}, que no existe en la hoja"
-            ),
-        }
-    }
-}
-impl std::error::Error for LoadError {}
 
 #[derive(Deserialize)]
 struct RawScene {
@@ -264,12 +260,14 @@ pub struct Library {
 
 impl Library {
     /// Hoja y escenas embebidas en el binario (autocontenido).
-    pub fn embedded() -> Self {
+    ///
+    /// Solo falla si los assets del crate están rotos; el test
+    /// `assets_embebidos_validos` lo garantiza en CI.
+    pub fn embedded() -> Result<Self, LoadError> {
         Self::from_json(
             include_str!("../assets/box.json"),
             include_str!("../assets/scenes.json"),
         )
-        .expect("assets embebidos válidos")
     }
 
     pub fn from_json(box_json: &str, scenes_json: &str) -> Result<Self, LoadError> {
@@ -335,7 +333,10 @@ struct Mood {
 pub struct Engine {
     lib: Library,
     scene: SceneId,
+    /// Tiempo dentro de la escena actual (vuelve a 0 al cambiar o al cerrar el bucle).
     t_ms: u32,
+    /// Reloj continuo para respiración y pulso: no se reinicia con la escena.
+    phase_ms: u32,
     idle_ms: u32,
     press_ms: Option<u32>,
     mood: Mood,
@@ -347,6 +348,7 @@ impl Engine {
             lib,
             scene: SceneId::Duerme,
             t_ms: 0,
+            phase_ms: 0,
             idle_ms: 0,
             press_ms: None,
             mood: Mood::default(),
@@ -383,10 +385,7 @@ impl Engine {
             context_used.clamp(0.0, 1.0)
         };
         let glow = match state {
-            GemState::Idle => {
-                let p = (self.t_ms % 4000) as f32 / 4000.0;
-                0.35 + 0.25 * (p * std::f32::consts::TAU).sin()
-            }
+            GemState::Idle => 0.35 + 0.25 * self.wave(SLOW_MS),
             _ => 1.0,
         };
         Gem { state, fill, glow }
@@ -413,6 +412,7 @@ impl Engine {
             self.idle_ms.saturating_add(dt)
         };
         self.t_ms += dt;
+        self.phase_ms = (self.phase_ms + dt) % PHASE_WRAP_MS;
         let sc = self.lib.scene(self.scene);
         let dur = sc.duration();
         if sc.looped {
@@ -487,19 +487,24 @@ impl Engine {
                 (None, 0.0)
             };
         let period = if self.scene.is_curled() {
-            4000.0
+            SLOW_MS
         } else {
-            3200.0
+            BREATH_MS
         };
-        let phase = (self.t_ms as f32 % period) / period * std::f32::consts::TAU;
         Pick {
             scene: self.scene,
             cell: f.cell,
             blend_to,
             blend,
-            breath: 1.0 + 0.018 * phase.sin(),
+            breath: 1.0 + 0.018 * self.wave(period),
             t_ms: self.t_ms,
         }
+    }
+
+    /// Seno del reloj continuo con el periodo dado (debe dividir a [`PHASE_WRAP_MS`]).
+    fn wave(&self, period_ms: u32) -> f32 {
+        let p = (self.phase_ms % period_ms) as f32 / period_ms as f32;
+        (p * std::f32::consts::TAU).sin()
     }
 
     /// Escena que corresponde al estado actual (sin considerar transiciones).
@@ -580,7 +585,7 @@ mod tests {
     use super::*;
 
     fn engine() -> Engine {
-        Engine::new(Library::embedded())
+        Engine::new(Library::embedded().expect("assets embebidos"))
     }
     fn run(e: &mut Engine, ms: u32) {
         let mut left = ms;
@@ -593,11 +598,45 @@ mod tests {
 
     #[test]
     fn assets_embebidos_validos() {
-        let lib = Library::embedded();
+        let lib = Library::embedded().expect("assets embebidos");
         assert!(lib.cells.len() >= 20);
         for id in SceneId::ALL {
             assert!(lib.scene(id).duration() > 0, "{id:?}");
         }
+    }
+
+    #[test]
+    fn escenas_indexadas_por_su_id() {
+        let lib = Library::embedded().expect("assets embebidos");
+        for (i, id) in SceneId::ALL.iter().enumerate() {
+            assert_eq!(*id as usize, i, "ALL debe seguir el orden del enum");
+            assert_eq!(lib.scene(*id).id, *id);
+        }
+    }
+
+    #[test]
+    fn periodos_dividen_el_reloj_de_fase() {
+        assert_eq!(PHASE_WRAP_MS % BREATH_MS, 0);
+        assert_eq!(PHASE_WRAP_MS % SLOW_MS, 0);
+    }
+
+    #[test]
+    fn respiracion_y_pulso_continuos_al_cerrar_el_bucle() {
+        let mut e = engine();
+        e.signal(Signal::Click);
+        run(&mut e, 3000);
+        assert_eq!(e.scene(), SceneId::Reposo);
+        let dur = e.lib.scene(SceneId::Reposo).duration();
+        // Avanza hasta justo antes de que el bucle de reposo vuelva a 0.
+        let left = dur - e.frame().t_ms - 8;
+        run(&mut e, left);
+        let (b0, g0) = (e.frame().breath, e.gem(0.0).glow);
+        run(&mut e, 16);
+        assert!(e.frame().t_ms < 16, "el bucle debió reiniciarse");
+        let (b1, g1) = (e.frame().breath, e.gem(0.0).glow);
+        // En 16 ms la onda casi no se mueve: un salto indicaría reloj reiniciado.
+        assert!((b1 - b0).abs() < 0.001, "respiración salta: {b0} → {b1}");
+        assert!((g1 - g0).abs() < 0.01, "pulso salta: {g0} → {g1}");
     }
 
     #[test]
@@ -729,7 +768,7 @@ mod tests {
 
     #[test]
     fn todas_las_celdas_traen_ancla_de_piedra() {
-        let lib = Library::embedded();
+        let lib = Library::embedded().expect("assets embebidos");
         for c in &lib.cells {
             let g = c.gem.expect("celda sin ancla de piedra");
             assert!(
@@ -742,7 +781,7 @@ mod tests {
 
     #[test]
     fn la_piedra_sigue_al_estado_del_harness() {
-        let mut m = Engine::new(Library::embedded());
+        let mut m = Engine::new(Library::embedded().expect("assets embebidos"));
         assert_eq!(m.gem(0.2).state, GemState::Idle);
         m.signal(Signal::ToolsStarted);
         assert_eq!(m.gem(0.2).state, GemState::Working);
@@ -754,7 +793,7 @@ mod tests {
 
     #[test]
     fn el_llenado_se_limita() {
-        let m = Engine::new(Library::embedded());
+        let m = Engine::new(Library::embedded().expect("assets embebidos"));
         assert_eq!(m.gem(1.7).fill, 1.0);
         assert_eq!(m.gem(-0.3).fill, 0.0);
         assert_eq!(m.gem(f32::NAN).fill, 0.0);

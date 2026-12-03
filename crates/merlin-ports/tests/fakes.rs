@@ -1,0 +1,160 @@
+#![allow(clippy::expect_used)] // tests de integración
+
+use merlin_domain::Usage;
+use merlin_ports::fakes::*;
+use merlin_ports::*;
+use pollster::block_on;
+
+fn assert_send<T: Send>(_: &T) {}
+
+#[test]
+fn mem_event_store_cumple_el_contrato() {
+    let store = MemEventStore::default();
+    block_on(contract::event_store(&store)).expect("contrato de EventStore");
+}
+
+#[test]
+fn los_futures_de_los_puertos_son_send() {
+    // El núcleo los lanza en tokio multi-hilo: si dejan de ser Send, esto no compila.
+    let store = MemEventStore::default();
+    let f = store.read(merlin_domain::SessionId::from_u128(1), Offset(1), 1);
+    assert_send(&f);
+    let model = ScriptedModel::new([]);
+    let mut sink: Vec<String> = Vec::new();
+    let req = request();
+    let f = model.complete(&req, &mut sink);
+    assert_send(&f);
+}
+
+fn request() -> ModelRequest {
+    ModelRequest {
+        model: "m".into(),
+        system: vec![Block {
+            text: "sys".into(),
+            cache: true,
+        }],
+        tools: vec![],
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![Content::Text {
+                text: "hola".into(),
+            }],
+        }],
+        max_tokens: 100,
+        thinking_tokens: None,
+    }
+}
+
+#[test]
+fn scripted_model_emite_deltas_y_registra_peticiones() {
+    let resp = ModelResponse {
+        content: vec![
+            Content::Text {
+                text: "leo el archivo".into(),
+            },
+            Content::ToolUse {
+                id: "tu1".into(),
+                name: "fs.read".into(),
+                input_json: "{}".into(),
+            },
+        ],
+        stop: StopReason::ToolUse,
+        usage: Usage {
+            input: 10,
+            output: 5,
+            ..Usage::default()
+        },
+    };
+    let model = ScriptedModel::new([
+        Ok(resp.clone()),
+        Err(PortError::RateLimited { retry_after_ms: 50 }),
+    ]);
+    let mut sink: Vec<String> = Vec::new();
+    let got = block_on(model.complete(&request(), &mut sink)).expect("primera respuesta");
+    assert_eq!(got, resp);
+    assert_eq!(sink, ["text:leo el archivo", "tool:tu1:fs.read"]);
+    let err = block_on(model.complete(&request(), &mut sink)).expect_err("segunda falla");
+    assert!(err.is_retryable());
+    assert!(
+        block_on(model.complete(&request(), &mut sink)).is_err(),
+        "guion agotado"
+    );
+    assert_eq!(model.requests().len(), 3);
+}
+
+#[test]
+fn clock_e_ids_deterministas() {
+    let c = StepClock::new(100, 10);
+    assert_eq!((c.now(), c.now()), (UnixMillis(100), UnixMillis(110)));
+    let g = SeqIdGen::default();
+    assert_ne!(g.session_id(), g.session_id());
+}
+
+#[test]
+fn code_host_no_duplica_prs() {
+    let host = FakeCodeHost::default();
+    let repo = RepoRef {
+        owner: "o".into(),
+        name: "r".into(),
+    };
+    let pr = NewPullRequest {
+        head: "feat/x".into(),
+        base: "main".into(),
+        title: "t".into(),
+        body: "b".into(),
+        draft: false,
+    };
+    block_on(host.push(&repo, "feat/x")).expect("push");
+    let opened = block_on(host.open_pull_request(&repo, &pr)).expect("abre");
+    assert_eq!(
+        block_on(host.find_pull_request(&repo, "feat/x")).expect("busca"),
+        Some(opened)
+    );
+    assert!(matches!(
+        block_on(host.open_pull_request(&repo, &pr)),
+        Err(PortError::Invalid(_))
+    ));
+    assert_eq!(host.pushes(), ["feat/x"]);
+}
+
+#[test]
+fn ci_cola_del_log_respeta_utf8() {
+    let ci = FakeCi::default();
+    ci.logs
+        .lock()
+        .expect("lock")
+        .insert(7, "compilando… falló en ñandú".into());
+    let repo = RepoRef {
+        owner: "o".into(),
+        name: "r".into(),
+    };
+    let tail = block_on(ci.failed_log(&repo, 7, 6)).expect("log");
+    assert!(tail.len() <= 6 && "compilando… falló en ñandú".ends_with(&tail));
+    assert!(matches!(
+        block_on(ci.failed_log(&repo, 9, 10)),
+        Err(PortError::NotFound(_))
+    ));
+    let failed = CheckRun {
+        id: 1,
+        name: "ci".into(),
+        status: CheckStatus::Completed,
+        conclusion: Some(CheckConclusion::TimedOut),
+    };
+    assert!(failed.is_failed());
+}
+
+#[test]
+fn clases_de_permiso_las_fija_el_puerto() {
+    use merlin_domain::PermissionClass;
+    assert_eq!(PUSH_CLASS, PermissionClass::Write);
+    assert_eq!(OPEN_PR_CLASS, PermissionClass::Write);
+    assert_eq!(CI_RERUN_CLASS, PermissionClass::Write);
+}
+
+#[test]
+fn errores_reintentables() {
+    assert!(PortError::Timeout(10).is_retryable());
+    assert!(PortError::Unavailable("503".into()).is_retryable());
+    assert!(!PortError::Unauthorized("token".into()).is_retryable());
+    assert!(!PortError::Denied("/etc".into()).is_retryable());
+}

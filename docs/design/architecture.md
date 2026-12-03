@@ -63,7 +63,7 @@ Evidencia: instrucciones procedurales de TDD sin contexto empeoraron regresiones
 - **Contexto aislado**: recibe spec + diff + resultados de sensores. NO recibe el razonamiento del implementer (evita anclaje).
 - **Otro modelo/proveedor** cuando sea posible (el puerto agnóstico lo permite).
 - **Prompt por construcción adversarial**: "encuentra el input/escenario que rompe esto; si no puedes probar que es seguro, REJECT".
-- **Hallazgos con evidencia obligatoria**: cada finding = `{severity, claim, repro}` donde `repro` es un test o comando ejecutable. Sin repro → se degrada a "nota" (evita críticas fabricadas y falso consenso).
+- **Hallazgos con evidencia obligatoria**: cada finding = `archivo:línea` + disparador + falla observable + severidad; `repro` (test o comando) es opcional en v0.1 y se vuelve obligatorio con el refuter (v0.4). Sin ubicación o sin falla observable no es un hallazgo (tipo `Finding` en `merlin-domain`).
 - **Tools**: solo lectura + escribir tests en un scratch del sandbox + ejecutar.
 - **Presupuesto por clase de riesgo**: low = solo sensores; medium = Melba 1 pasada; high (pagos, auth, infra, deploy) = Melba + crítico de Melba (patrón Adversarial Review de 3 agentes).
 - **Loop acotado**: máx. 3 rondas implementer↔Melba → escala al humano.

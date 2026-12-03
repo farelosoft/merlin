@@ -13,7 +13,7 @@ Cambiar el arte (ilustración, renders 3D) = reemplazar la hoja respetando celda
 ```rust
 use manolo_core::{Engine, Library, Signal};
 
-let mut m = Engine::new(Library::embedded());
+let mut m = Engine::new(Library::embedded()?);
 m.signal(Signal::ToolsStarted);   // evento del harness
 m.tick(16);                        // ms desde el último cuadro (se limita a 100)
 let pick = m.frame();              // celda, fundido, respiración
@@ -50,4 +50,4 @@ El llenado de la piedra es la fracción de contexto usado que pasa el host. Cuan
 Regenerar el arte: `cd tools && python3 sprites.py` (necesita `numpy`, `Pillow` y Node con Playwright para renderizar los SVG).
 
 ## Tests
-`cargo test` → 14 tests (transiciones, dt, fundido, validación de JSON, piedra).
+`cargo test` → 17 tests (transiciones, dt, fundido, validación de JSON, piedra, reloj de fase continuo).

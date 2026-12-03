@@ -1,0 +1,281 @@
+//! Fakes en memoria de los puertos, para tests del núcleo sin red ni disco.
+
+use crate::*;
+use merlin_domain::SessionId;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn lock<T>(m: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, PortError> {
+    m.lock()
+        .map_err(|_| PortError::Other("mutex envenenado".into()))
+}
+
+/// Reloj que avanza `step` ms en cada lectura.
+#[derive(Debug)]
+pub struct StepClock {
+    now: AtomicU64,
+    step: u64,
+}
+
+impl StepClock {
+    pub fn new(start: u64, step: u64) -> Self {
+        Self {
+            now: AtomicU64::new(start),
+            step,
+        }
+    }
+}
+
+impl Clock for StepClock {
+    fn now(&self) -> UnixMillis {
+        UnixMillis(self.now.fetch_add(self.step, Ordering::Relaxed))
+    }
+}
+
+/// Ids de sesión secuenciales: 1, 2, 3…
+#[derive(Debug, Default)]
+pub struct SeqIdGen(AtomicU64);
+
+impl IdGen for SeqIdGen {
+    fn session_id(&self) -> SessionId {
+        SessionId::from_u128(u128::from(self.0.fetch_add(1, Ordering::Relaxed) + 1))
+    }
+}
+
+/// Modelo con respuestas guionizadas. Emite un `TextDelta` por bloque de texto y un
+/// `ToolUseStarted` por tool use, y guarda las peticiones recibidas.
+#[derive(Debug, Default)]
+pub struct ScriptedModel {
+    script: Mutex<VecDeque<Result<ModelResponse, PortError>>>,
+    requests: Mutex<Vec<ModelRequest>>,
+    pub caps: Option<Capabilities>,
+}
+
+impl ScriptedModel {
+    pub fn new(script: impl IntoIterator<Item = Result<ModelResponse, PortError>>) -> Self {
+        Self {
+            script: Mutex::new(script.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    pub fn requests(&self) -> Vec<ModelRequest> {
+        lock(&self.requests).map(|r| r.clone()).unwrap_or_default()
+    }
+}
+
+impl ModelPort for ScriptedModel {
+    fn provider(&self) -> &str {
+        "scripted"
+    }
+
+    fn capabilities(&self, _model: &str) -> Capabilities {
+        self.caps.unwrap_or(Capabilities {
+            prompt_cache: true,
+            parallel_tools: true,
+            thinking: false,
+            structured_output: false,
+            ctx_window: 200_000,
+            max_output: 8_192,
+        })
+    }
+
+    async fn complete<S: ModelSink>(
+        &self,
+        req: &ModelRequest,
+        sink: &mut S,
+    ) -> Result<ModelResponse, PortError> {
+        lock(&self.requests)?.push(req.clone());
+        let next = lock(&self.script)?
+            .pop_front()
+            .ok_or_else(|| PortError::Other("guion agotado".into()))?;
+        let resp = next?;
+        for c in &resp.content {
+            match c {
+                Content::Text { text } => sink.on_event(ModelEvent::TextDelta(text)),
+                Content::ToolUse { id, name, .. } => {
+                    sink.on_event(ModelEvent::ToolUseStarted { id, name })
+                }
+                Content::ToolResult { .. } => {}
+            }
+        }
+        Ok(resp)
+    }
+}
+
+/// Event store en memoria.
+#[derive(Debug, Default)]
+pub struct MemEventStore {
+    inner: Mutex<MemInner>,
+}
+
+#[derive(Debug, Default)]
+struct MemInner {
+    by_session: HashMap<SessionId, Vec<StoredEvent>>,
+    /// Orden de última escritura (la más reciente al final).
+    recency: Vec<SessionId>,
+}
+
+impl EventStore for MemEventStore {
+    async fn append(
+        &self,
+        session: SessionId,
+        ts: UnixMillis,
+        events: &[(&str, &[u8])],
+    ) -> Result<Offset, PortError> {
+        let mut g = lock(&self.inner)?;
+        let log = g.by_session.entry(session).or_default();
+        let mut last = log.last().map_or(0, |e| e.offset.0);
+        for (kind, payload) in events {
+            last += 1;
+            log.push(StoredEvent {
+                offset: Offset(last),
+                ts,
+                kind: (*kind).to_owned(),
+                payload: payload.to_vec(),
+            });
+        }
+        if !events.is_empty() {
+            g.recency.retain(|s| *s != session);
+            g.recency.push(session);
+        }
+        Ok(Offset(last))
+    }
+
+    async fn read(
+        &self,
+        session: SessionId,
+        from: Offset,
+        limit: usize,
+    ) -> Result<Vec<StoredEvent>, PortError> {
+        let g = lock(&self.inner)?;
+        Ok(g.by_session
+            .get(&session)
+            .map(|log| {
+                log.iter()
+                    .filter(|e| e.offset >= from)
+                    .take(limit)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    async fn last_offset(&self, session: SessionId) -> Result<Offset, PortError> {
+        let g = lock(&self.inner)?;
+        Ok(Offset(
+            g.by_session
+                .get(&session)
+                .and_then(|l| l.last())
+                .map_or(0, |e| e.offset.0),
+        ))
+    }
+
+    async fn sessions(&self) -> Result<Vec<SessionId>, PortError> {
+        let g = lock(&self.inner)?;
+        Ok(g.recency.iter().rev().copied().collect())
+    }
+}
+
+/// CodeHost en memoria: registra pushes y PRs.
+#[derive(Debug, Default)]
+pub struct FakeCodeHost {
+    pushes: Mutex<Vec<String>>,
+    prs: Mutex<Vec<PullRequest>>,
+}
+
+impl FakeCodeHost {
+    pub fn pushes(&self) -> Vec<String> {
+        lock(&self.pushes).map(|p| p.clone()).unwrap_or_default()
+    }
+}
+
+impl CodeHost for FakeCodeHost {
+    async fn push(&self, _repo: &RepoRef, branch: &str) -> Result<String, PortError> {
+        let mut p = lock(&self.pushes)?;
+        p.push(branch.to_owned());
+        Ok(format!("{:040x}", p.len()))
+    }
+
+    async fn open_pull_request(
+        &self,
+        repo: &RepoRef,
+        pr: &NewPullRequest,
+    ) -> Result<PullRequest, PortError> {
+        let mut prs = lock(&self.prs)?;
+        if prs.iter().any(|p| p.open && p.head == pr.head) {
+            return Err(PortError::Invalid(format!(
+                "ya hay un PR abierto para {}",
+                pr.head
+            )));
+        }
+        let number = prs.len() as u64 + 1;
+        let created = PullRequest {
+            number,
+            url: format!(
+                "https://example.invalid/{}/{}/pull/{number}",
+                repo.owner, repo.name
+            ),
+            head: pr.head.clone(),
+            head_sha: String::new(),
+            open: true,
+        };
+        prs.push(created.clone());
+        Ok(created)
+    }
+
+    async fn find_pull_request(
+        &self,
+        _repo: &RepoRef,
+        head: &str,
+    ) -> Result<Option<PullRequest>, PortError> {
+        Ok(lock(&self.prs)?
+            .iter()
+            .find(|p| p.open && p.head == head)
+            .cloned())
+    }
+}
+
+/// CI en memoria: checks por sha y logs por check.
+#[derive(Debug, Default)]
+pub struct FakeCi {
+    pub checks: Mutex<HashMap<String, Vec<CheckRun>>>,
+    pub logs: Mutex<HashMap<u64, String>>,
+    reruns: Mutex<Vec<u64>>,
+}
+
+impl FakeCi {
+    pub fn reruns(&self) -> Vec<u64> {
+        lock(&self.reruns).map(|r| r.clone()).unwrap_or_default()
+    }
+}
+
+impl CiProvider for FakeCi {
+    async fn checks(&self, _repo: &RepoRef, sha: &str) -> Result<Vec<CheckRun>, PortError> {
+        Ok(lock(&self.checks)?.get(sha).cloned().unwrap_or_default())
+    }
+
+    async fn failed_log(
+        &self,
+        _repo: &RepoRef,
+        check_id: u64,
+        max_bytes: usize,
+    ) -> Result<String, PortError> {
+        let logs = lock(&self.logs)?;
+        let log = logs
+            .get(&check_id)
+            .ok_or_else(|| PortError::NotFound(format!("check {check_id}")))?;
+        // Cola del log sin cortar un carácter UTF-8 por la mitad.
+        let mut start = log.len().saturating_sub(max_bytes);
+        while !log.is_char_boundary(start) {
+            start += 1;
+        }
+        Ok(log[start..].to_owned())
+    }
+
+    async fn rerun(&self, _repo: &RepoRef, check_id: u64) -> Result<(), PortError> {
+        lock(&self.reruns)?.push(check_id);
+        Ok(())
+    }
+}
