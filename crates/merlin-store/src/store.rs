@@ -1,0 +1,355 @@
+//! `SqliteStore`: un hilo escritor y varios lectores sobre el mismo archivo.
+
+use crate::error::{closed, db, from_sql, to_sql};
+use crate::schema;
+use futures_channel::oneshot;
+use merlin_domain::SessionId;
+use merlin_ports::{EventStore, Offset, PortError, StoredEvent, UnixMillis};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use std::path::Path;
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// Trabajos pendientes como máximo por cola. Con la cola llena el store
+/// responde `Unavailable` (reintentable) en vez de bloquear al llamador.
+const QUEUE: usize = 1024;
+/// Hilos lectores: el replay de un frontend no espera a otro.
+const READERS: usize = 2;
+/// Espera ante un lock de otro proceso antes de devolver `Unavailable`.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+type Reply<T> = oneshot::Sender<Result<T, PortError>>;
+
+enum WriteJob {
+    Append {
+        session: String,
+        ts: i64,
+        events: Vec<(String, Vec<u8>)>,
+        reply: Reply<Offset>,
+    },
+}
+
+enum ReadJob {
+    Read {
+        session: String,
+        from: i64,
+        limit: i64,
+        reply: Reply<Vec<StoredEvent>>,
+    },
+    LastOffset {
+        session: String,
+        reply: Reply<Offset>,
+    },
+    Sessions {
+        reply: Reply<Vec<SessionId>>,
+    },
+}
+
+/// Event store sobre SQLite en modo WAL. Ver la documentación del crate.
+///
+/// Al soltarlo, espera a que los hilos terminen los trabajos ya encolados.
+#[derive(Debug)]
+pub struct SqliteStore {
+    writes: Option<SyncSender<WriteJob>>,
+    reads: Option<SyncSender<ReadJob>>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl SqliteStore {
+    /// Abre (o crea) la base en `path` y aplica las migraciones pendientes.
+    ///
+    /// Falla con `Invalid` si la base tiene un esquema más nuevo que el binario
+    /// o si el archivo no admite WAL.
+    pub fn open(path: &Path) -> Result<Self, PortError> {
+        let mut writer = Connection::open(path).map_err(db)?;
+        configure_writer(&writer)?;
+        schema::migrate(&mut writer)?;
+
+        let (wtx, wrx) = sync_channel(QUEUE);
+        let (rtx, rrx) = sync_channel(QUEUE);
+        let mut store = Self {
+            writes: Some(wtx),
+            reads: Some(rtx),
+            threads: Vec::with_capacity(READERS + 1),
+        };
+        store
+            .threads
+            .push(spawn("merlin-store-w", move || writer_loop(writer, wrx))?);
+        let rrx = Arc::new(Mutex::new(rrx));
+        for _ in 0..READERS {
+            let conn = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(db)?;
+            conn.busy_timeout(BUSY_TIMEOUT).map_err(db)?;
+            let rrx = Arc::clone(&rrx);
+            store
+                .threads
+                .push(spawn("merlin-store-r", move || reader_loop(conn, rrx))?);
+        }
+        Ok(store)
+    }
+}
+
+impl Drop for SqliteStore {
+    fn drop(&mut self) {
+        // Cerrar las colas termina los bucles cuando vacían lo pendiente.
+        self.writes.take();
+        self.reads.take();
+        for t in self.threads.drain(..) {
+            // Un hilo que terminó con panic ya no tiene nada que confirmar.
+            let _ = t.join();
+        }
+    }
+}
+
+impl EventStore for SqliteStore {
+    async fn append(
+        &self,
+        session: SessionId,
+        ts: UnixMillis,
+        events: &[(&str, &[u8])],
+    ) -> Result<Offset, PortError> {
+        let ts = to_sql(ts.0, "timestamp")?;
+        let events = events
+            .iter()
+            .map(|(kind, payload)| ((*kind).to_owned(), payload.to_vec()))
+            .collect();
+        let (reply, rx) = oneshot::channel();
+        submit(
+            self.writes.as_ref(),
+            WriteJob::Append {
+                session: session.to_string(),
+                ts,
+                events,
+                reply,
+            },
+        )?;
+        answer(rx).await
+    }
+
+    async fn read(
+        &self,
+        session: SessionId,
+        from: Offset,
+        limit: usize,
+    ) -> Result<Vec<StoredEvent>, PortError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (reply, rx) = oneshot::channel();
+        submit(
+            self.reads.as_ref(),
+            ReadJob::Read {
+                session: session.to_string(),
+                from: to_sql(from.0, "offset")?,
+                limit: i64::try_from(limit).unwrap_or(i64::MAX),
+                reply,
+            },
+        )?;
+        answer(rx).await
+    }
+
+    async fn last_offset(&self, session: SessionId) -> Result<Offset, PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(
+            self.reads.as_ref(),
+            ReadJob::LastOffset {
+                session: session.to_string(),
+                reply,
+            },
+        )?;
+        answer(rx).await
+    }
+
+    async fn sessions(&self) -> Result<Vec<SessionId>, PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(self.reads.as_ref(), ReadJob::Sessions { reply })?;
+        answer(rx).await
+    }
+}
+
+fn configure_writer(conn: &Connection) -> Result<(), PortError> {
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+        .map_err(db)?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(PortError::Invalid(format!(
+            "la base no admite WAL (journal_mode = {mode})"
+        )));
+    }
+    // FULL: un evento confirmado sobrevive a un corte de luz, no solo a un
+    // crash del proceso. El costo es un fsync por append.
+    conn.execute_batch("PRAGMA synchronous = FULL;")
+        .map_err(db)?;
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(db)
+}
+
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>, PortError> {
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(f)
+        .map_err(|e| PortError::Other(format!("no se pudo lanzar el hilo {name}: {e}")))
+}
+
+fn submit<J>(queue: Option<&SyncSender<J>>, job: J) -> Result<(), PortError> {
+    queue
+        .ok_or_else(closed)?
+        .try_send(job)
+        .map_err(|e| match e {
+            TrySendError::Full(_) => PortError::Unavailable("la cola del store está llena".into()),
+            TrySendError::Disconnected(_) => closed(),
+        })
+}
+
+async fn answer<T>(rx: oneshot::Receiver<Result<T, PortError>>) -> Result<T, PortError> {
+    rx.await.map_err(|_| closed())?
+}
+
+fn writer_loop(mut conn: Connection, jobs: Receiver<WriteJob>) {
+    while let Ok(job) = jobs.recv() {
+        match job {
+            WriteJob::Append {
+                session,
+                ts,
+                events,
+                reply,
+            } => {
+                // Si el llamador ya no espera, el resultado se descarta.
+                let _ = reply.send(append(&mut conn, &session, ts, &events));
+            }
+        }
+    }
+}
+
+fn reader_loop(conn: Connection, jobs: Arc<Mutex<Receiver<ReadJob>>>) {
+    loop {
+        let job = match jobs.lock() {
+            Ok(rx) => rx.recv(),
+            Err(_) => return,
+        };
+        let Ok(job) = job else { return };
+        match job {
+            ReadJob::Read {
+                session,
+                from,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(read(&conn, &session, from, limit));
+            }
+            ReadJob::LastOffset { session, reply } => {
+                let _ = reply.send(last_offset(&conn, &session).and_then(to_offset));
+            }
+            ReadJob::Sessions { reply } => {
+                let _ = reply.send(sessions(&conn));
+            }
+        }
+    }
+}
+
+fn to_offset(n: i64) -> Result<Offset, PortError> {
+    from_sql(n, "offset").map(Offset)
+}
+
+fn last_offset(conn: &Connection, session: &str) -> Result<i64, PortError> {
+    conn.prepare_cached("SELECT last_offset FROM sessions WHERE session_id = ?1")
+        .and_then(|mut st| st.query_row([session], |r| r.get(0)).optional())
+        .map(|last| last.unwrap_or(0))
+        .map_err(db)
+}
+
+/// Todo el lote o nada: si algo falla, la transacción se descarta y el
+/// siguiente append reutiliza los mismos offsets, sin huecos.
+fn append(
+    conn: &mut Connection,
+    session: &str,
+    ts: i64,
+    events: &[(String, Vec<u8>)],
+) -> Result<Offset, PortError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db)?;
+    let last = last_offset(&tx, session)?;
+    if events.is_empty() {
+        return to_offset(last);
+    }
+    let mut offset = last;
+    {
+        let mut insert = tx
+            .prepare_cached(
+                "INSERT INTO events (session_id, event_offset, ts, kind, payload)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
+            .map_err(db)?;
+        for (kind, payload) in events {
+            offset = offset
+                .checked_add(1)
+                .ok_or_else(|| PortError::Invalid("offset fuera de rango".into()))?;
+            insert
+                .execute(params![session, offset, ts, kind, payload])
+                .map_err(db)?;
+        }
+    }
+    tx.prepare_cached(
+        "INSERT INTO sessions (session_id, last_offset, seq)
+         VALUES (?1, ?2, (SELECT COALESCE(MAX(seq), 0) + 1 FROM sessions))
+         ON CONFLICT (session_id) DO UPDATE
+         SET last_offset = excluded.last_offset, seq = excluded.seq",
+    )
+    .and_then(|mut st| st.execute(params![session, offset]))
+    .map_err(db)?;
+    tx.commit().map_err(db)?;
+    to_offset(offset)
+}
+
+fn read(
+    conn: &Connection,
+    session: &str,
+    from: i64,
+    limit: i64,
+) -> Result<Vec<StoredEvent>, PortError> {
+    let mut st = conn
+        .prepare_cached(
+            "SELECT event_offset, ts, kind, payload FROM events
+             WHERE session_id = ?1 AND event_offset >= ?2
+             ORDER BY event_offset LIMIT ?3",
+        )
+        .map_err(db)?;
+    let rows = st
+        .query_map(params![session, from, limit], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+            ))
+        })
+        .map_err(db)?;
+    rows.map(|row| {
+        let (offset, ts, kind, payload) = row.map_err(db)?;
+        Ok(StoredEvent {
+            offset: to_offset(offset)?,
+            ts: UnixMillis(from_sql(ts, "timestamp")?),
+            kind,
+            payload,
+        })
+    })
+    .collect()
+}
+
+fn sessions(conn: &Connection) -> Result<Vec<SessionId>, PortError> {
+    let mut st = conn
+        .prepare_cached("SELECT session_id FROM sessions ORDER BY seq DESC")
+        .map_err(db)?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
+    rows.map(|row| {
+        let id = row.map_err(db)?;
+        id.parse()
+            .map_err(|_| PortError::Other(format!("id de sesión inválido en la base: {id}")))
+    })
+    .collect()
+}
