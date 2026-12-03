@@ -1,0 +1,42 @@
+# merlin
+
+Harness propio para agentes de código, en Rust. Agnóstico al LLM, autocontenido, modular, rápido.
+Mascota: **Manolo** (armadillo). Agente adversarial: **Melba**. Flujo multiagente: **Bob**.
+
+## Estado actual
+- Versión objetivo: **v0.1 (MVP)**. Alcance, hitos y criterios de salida: `docs/mvp-v0.1.md`.
+- Hito en curso: **M0 · Esqueleto** (workspace, CI con presupuestos, `merlin-domain`, `merlin-ports`).
+- Plataformas: macOS y Linux. Windows fuera de v0.1.
+- Ya existe: `crates/manolo-core` (motor de la mascota, 11 tests verdes).
+
+## Dónde está cada cosa
+| Tema | Documento |
+| --- | --- |
+| Alcance MVP, workspace, protocolo daemon, conectores, hitos | `docs/mvp-v0.1.md` |
+| Decisiones cerradas (ADR corto) | `docs/decisions.md` |
+| Arquitectura completa (memoria, Melba, context packs) | `docs/design/architecture.md` |
+| Bob configurable, separación harness/modelo | `docs/design/bob.md`, `docs/design/bob-melba-analysis.md` |
+| Monitor de consumo | `docs/design/monitor.md` |
+| Módulo Docker (v0.4) | `docs/design/containers.md` |
+| Rust: concurrencia, ownership, memoria | `docs/design/rust-performance.md` |
+| UI y tendencias de harness engineering | `docs/design/ui-and-trends.md` |
+| Manolo | `docs/design/manolo.md`, `crates/manolo-core/README.md` |
+
+Lee solo el documento del tema que vas a tocar. Los de `docs/design/` describen la visión completa; si contradicen a `docs/mvp-v0.1.md`, manda el MVP.
+
+## Reglas de arquitectura
+- Hexagonal + DDD. Las dependencias apuntan a `merlin-domain`, que no tiene I/O ni conoce SQLite, HTTP ni ratatui.
+- Servicios externos (GitHub, Jira, AWS, Railway) entran como **adaptadores de puertos por capacidad** (`CodeHost`, `CiProvider`, `IssueTracker`, `Deployer`, `RuntimeObserver`). Nunca un `if github` en el núcleo.
+- Cada adaptador es un `Module`: feature de Cargo + toggle en DB.
+- Lo determinista y verificable lo hace el harness; el juicio lo hace el modelo.
+- La clase de permiso (read / write / destructive) la define el puerto, y la aplica el sandbox, no el prompt.
+
+## Reglas de código
+- Rust estable, edición 2024. `async fn` en traits nativo; `enum_dispatch` para conjuntos cerrados; `dyn` solo en el registro de módulos.
+- `cargo fmt`, `cargo clippy --all-targets -- -D warnings` y `cargo test --workspace` deben pasar antes de cada commit.
+- Sin `unwrap()`/`expect()` fuera de tests. Errores con `thiserror` en librerías y `anyhow` solo en `apps/`.
+- Nada de secretos en DB ni en logs: punteros al keychain y redactor en salidas.
+- Presupuestos de rendimiento (el CI falla si se pasan): arranque CLI < 50 ms, daemon idle < 50 MB RSS, binario < 40 MB, overhead por turno < 5 ms.
+
+## Nombres
+El nombre provisional anterior era "forja"; si aparece en algún texto, es merlin.

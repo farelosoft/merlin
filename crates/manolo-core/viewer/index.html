@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manolo · motor de animación v0</title>
+<style>
+:root{--bg:#0e1116;--panel:#10161d;--line:#222a35;--text:#e6edf3;--muted:#8b98a9;--accent:#34d399;--warn:#fbbf24;--bad:#f87171}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Inter,system-ui,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:24px 20px 40px;display:flex;flex-direction:column;gap:16px}
+h1{font:700 26px/1.2 "Space Grotesk",system-ui,sans-serif;margin:0}
+.sub{color:var(--muted);margin:2px 0 0}
+.stage{position:relative;border:1px solid var(--line);border-radius:18px;background:radial-gradient(ellipse at 50% 40%,#1b2430 0%,#0b0e13 75%);overflow:hidden}
+canvas{display:block;width:100%;height:auto;touch-action:none;cursor:pointer}
+.hud{position:absolute;left:14px;top:12px;font:12px/1.4 ui-monospace,"JetBrains Mono",monospace;color:var(--muted)}
+.hud b{color:var(--text)}
+.controls{display:flex;flex-wrap:wrap;gap:8px}
+button{min-height:40px;padding:0 14px;border-radius:10px;border:1px solid #2f3a48;background:#161b22;color:var(--text);font:inherit;cursor:pointer}
+button:hover{border-color:#4b5869}
+button.on{border-color:var(--accent);color:var(--accent);background:#10231c}
+.group{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.group span{color:var(--muted);font-size:12px;margin-right:4px}
+.note{color:var(--muted);font-size:13px}
+</style>
+</head>
+<body>
+<main>
+<div>
+<h1>Manolo · motor v0</h1>
+<p class="sub">Hoja de sprites + escenas + máquina de estados. Clic lo despierta; mantener pulsado 0,5 s lo acaricia.</p>
+</div>
+<div class="stage">
+<canvas id="cv" width="1640" height="900" aria-label="Manolo, el armadillo de forja, animado"></canvas>
+<div class="hud">escena: <b id="hs">duerme</b> · celda <b id="hc">0</b></div>
+</div>
+<div class="controls">
+<div class="group"><span>Tools</span><button id="bTools" type="button">Correr tools</button></div>
+<div class="group"><span>Sensores</span><button id="bBug" type="button">Bug encontrado</button><button id="bOk" type="button">CI verde / merge</button></div>
+<div class="group"><span>Aprobación</span><button id="bAsk" type="button">Pedir aprobación</button></div>
+<div class="group"><span>Bloqueo</span><button id="bBlock" type="button">Bloqueo duro</button></div>
+</div>
+<p class="note">El motor de esta página replica 1:1 la lógica del crate <code>manolo-core</code> (mismos <code>scenes.json</code> y <code>box.json</code>). En forja, la web usará el core compilado a WASM y la terminal el mismo core con el protocolo gráfico de Kitty.</p>
+</main>
+<script>
+const SCENES = {"scenes":{"duerme":{"loop":true,"frames":[[18,4000]]},"despierta":{"loop":false,"frames":[[19,280],[18,120],[19,320],[17,160],[16,160],[0,200]]},"enrolla":{"loop":false,"frames":[[0,120],[16,160],[17,180],[18,200]]},"reposo":{"loop":true,"frames":[[0,2600],[1,140],[0,1800],[2,900],[0,1200]]},"atento":{"loop":true,"frames":[[2,2200],[3,140],[2,1600]]},"escarba":{"loop":true,"frames":[[4,110],[5,110],[6,120],[7,110]]},"come":{"loop":false,"frames":[[8,220],[9,90],[10,160],[9,90],[8,180],[9,90],[10,160],[9,90],[8,240]]},"celebra":{"loop":false,"frames":[[11,160],[12,260],[13,140],[11,120],[12,240],[13,140],[0,300]]},"caricia":{"loop":true,"frames":[[14,420],[15,420]]},"bloqueo":{"loop":true,"frames":[[20,3000]]}},"overlays":{"duerme":["zzz"],"escarba":["tierra"],"come":["hormigas"],"celebra":["destellos"],"caricia":["corazones"],"atento":["pregunta"],"bloqueo":["alerta"]}};
+const BOX = {"cell":{"w":655,"h":375},"cols":5,"foot":328,"box":[{"id":0,"x":0,"y":0,"w":655,"h":375,"cx":325,"foot":328},{"id":1,"x":655,"y":0,"w":655,"h":375,"cx":325,"foot":328},{"id":2,"x":1310,"y":0,"w":655,"h":375,"cx":328,"foot":328},{"id":3,"x":1965,"y":0,"w":655,"h":375,"cx":328,"foot":328},{"id":4,"x":2620,"y":0,"w":655,"h":375,"cx":320,"foot":328},{"id":5,"x":0,"y":375,"w":655,"h":375,"cx":319,"foot":328},{"id":6,"x":655,"y":375,"w":655,"h":375,"cx":318,"foot":328},{"id":7,"x":1310,"y":375,"w":655,"h":375,"cx":320,"foot":328},{"id":8,"x":1965,"y":375,"w":655,"h":375,"cx":317,"foot":328},{"id":9,"x":2620,"y":375,"w":655,"h":375,"cx":317,"foot":328},{"id":10,"x":0,"y":750,"w":655,"h":375,"cx":326,"foot":328},{"id":11,"x":655,"y":750,"w":655,"h":375,"cx":320,"foot":328},{"id":12,"x":1310,"y":750,"w":655,"h":375,"cx":336,"foot":328},{"id":13,"x":1965,"y":750,"w":655,"h":375,"cx":330,"foot":328},{"id":14,"x":2620,"y":750,"w":655,"h":375,"cx":326,"foot":328},{"id":15,"x":0,"y":1125,"w":655,"h":375,"cx":330,"foot":328},{"id":16,"x":655,"y":1125,"w":655,"h":375,"cx":314,"foot":328},{"id":17,"x":1310,"y":1125,"w":655,"h":375,"cx":316,"foot":328},{"id":18,"x":1965,"y":1125,"w":655,"h":375,"cx":326,"foot":328},{"id":19,"x":2620,"y":1125,"w":655,"h":375,"cx":326,"foot":328},{"id":20,"x":0,"y":1500,"w":655,"h":375,"cx":318,"foot":328}]};
+const MAX_DT = 100, BLEND = 90, IDLE_TO_SLEEP = 20000, PET_HOLD = 500;
+const ORDER = ["duerme","despierta","enrolla","reposo","atento","escarba","come","celebra","caricia","bloqueo"];
+const curled = s => s === "duerme" || s === "bloqueo";
+const dur = s => SCENES.scenes[s].frames.reduce((a, f) => a + f[1], 0);
+
+// ---------------- motor (espejo de manolo-core)
+const E = { scene: "duerme", t: 0, idle: 0, press: null,
+  m: { working: false, waiting: false, blocked: false, bug: false, ok: false, petting: false } };
+function desired(scene = E.scene) {
+  const m = E.m, c = curled(scene);
+  if (m.blocked) return c ? "bloqueo" : "enrolla";
+  const active = m.working || m.waiting || m.petting || m.bug || m.ok;
+  if (c && (active || scene === "bloqueo")) return "despierta";
+  if (scene === "duerme") return "duerme";
+  if (m.petting) return "caricia";
+  if (m.ok) return "celebra";
+  if (m.bug) return "come";
+  if (m.waiting) return "atento";
+  if (m.working) return "escarba";
+  if (E.idle >= IDLE_TO_SLEEP) return "enrolla";
+  return "reposo";
+}
+function switchTo(s) { if (s !== E.scene) { E.scene = s; E.t = 0; onScene(s); } }
+function nextScene() {
+  switch (E.scene) {
+    case "enrolla": return E.m.blocked ? "bloqueo" : "duerme";
+    case "come": E.m.bug = false; return desired("reposo");
+    case "celebra": E.m.ok = false; return desired("reposo");
+    case "despierta": return desired("reposo");
+    default: return E.scene;
+  }
+}
+function tick(dt) {
+  dt = Math.min(dt, MAX_DT);
+  if (E.press !== null) { E.press += dt; if (E.press >= PET_HOLD && !E.m.petting) { E.m.petting = true; switchTo(desired()); } }
+  const busy = E.m.working || E.m.waiting || E.m.blocked || E.m.petting;
+  E.idle = busy ? 0 : E.idle + dt;
+  E.t += dt;
+  const sc = SCENES.scenes[E.scene], d = dur(E.scene);
+  if (sc.loop) { E.t %= d; const w = desired(); if (w !== E.scene) switchTo(w); }
+  else if (E.t >= d) switchTo(nextScene());
+}
+function signal(s) {
+  const m = E.m;
+  ({ toolsStarted: () => m.working = true, toolsFinished: () => m.working = false, bug: () => m.bug = true,
+     ask: () => m.waiting = true, resolve: () => m.waiting = false, ok: () => m.ok = true,
+     block: () => m.blocked = true, unblock: () => m.blocked = false, click: () => {},
+     pressStart: () => E.press = 0, pressEnd: () => { E.press = null; m.petting = false; } })[s]();
+  E.idle = 0;
+  if (s === "click" && E.scene === "duerme") { switchTo("despierta"); return; }
+  const w = desired();
+  if ((m.blocked && E.scene !== "bloqueo" && E.scene !== "enrolla") || (E.scene === "duerme" && w !== "duerme")) switchTo(w);
+}
+function frame() {
+  const fr = SCENES.scenes[E.scene].frames, loop = SCENES.scenes[E.scene].loop;
+  let acc = 0, i = 0;
+  for (let k = 0; k < fr.length; k++) { i = k; if (E.t < acc + fr[k][1]) break; acc += fr[k][1]; }
+  const [cell, ms] = fr[i], into = Math.min(Math.max(E.t - acc, 0), ms);
+  let to = null, b = 0;
+  if (loop && fr.length > 1 && ms > BLEND && into + BLEND > ms) { to = fr[(i + 1) % fr.length][0]; b = Math.min(1, (into + BLEND - ms) / BLEND); }
+  const period = curled(E.scene) ? 4000 : 3200;
+  return { cell, to, b, breath: 1 + 0.018 * Math.sin((E.t % period) / period * Math.PI * 2) };
+}
+
+// ---------------- render
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const sheet = new Image(); sheet.src = "manolo-sheet.webp";
+const W = cv.width, H = cv.height, GROUND = 760, SCALE = 1.9;
+const cellBox = id => BOX.box[id];
+const ox = W / 2 - 325 * SCALE * 0.98;
+function drawCell(id, alpha, breath) {
+  const c = cellBox(id); if (!c) return;
+  const dw = c.w * SCALE, dh = c.h * SCALE;
+  const x = Math.round(ox), yFoot = GROUND;
+  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.translate(0, yFoot); ctx.scale(1, breath); ctx.translate(0, -yFoot);
+  ctx.drawImage(sheet, c.x, c.y, c.w, c.h, x, Math.round(yFoot - c.foot * SCALE), dw, dh);
+  ctx.restore();
+}
+const P = (x, y) => [ox + x * 1.25 * SCALE + 24 * 1.25 * SCALE, GROUND - (262 - y) * 1.25 * SCALE];
+function overlays(scene, t) {
+  const ov = SCENES.overlays[scene] || [];
+  for (const o of ov) {
+    if (o === "zzz") for (let k = 0; k < 3; k++) {
+      const p = ((t / 3000) + k / 3) % 1, [x, y] = P(300 + k * 14, 60 - k * 18);
+      ctx.globalAlpha = Math.sin(p * Math.PI); ctx.fillStyle = "#93c5fd";
+      ctx.font = `700 ${26 + k * 10}px Space Grotesk, system-ui`; ctx.fillText(k === 2 ? "Z" : "z", x + p * 30, y - p * 60); ctx.globalAlpha = 1;
+    }
+    if (o === "tierra") for (let k = 0; k < 6; k++) {
+      const p = ((t / 700) + k / 6) % 1, [x, y] = P(348, 248);
+      ctx.globalAlpha = 1 - p; ctx.fillStyle = k % 2 ? "#8a5a2b" : "#6f4824";
+      ctx.beginPath(); ctx.arc(x - p * (120 + k * 16), y - Math.sin(p * Math.PI) * (90 + k * 10), 5 + (k % 3) * 2, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
+    }
+    if (o === "hormigas") {
+      const [mx, my] = P(482, 262); ctx.fillStyle = "#3e2914"; ctx.beginPath(); ctx.ellipse(mx, my - 6, 70, 22, 0, 0, 7); ctx.fill();
+      for (let k = 0; k < 3; k++) {
+        const p = ((t / 1500) + k / 3) % 1, [ax, ay] = P(466 + (1 - p) * 40, 236);
+        ctx.globalAlpha = p > 0.88 ? (1 - p) / 0.12 : 1; ctx.fillStyle = "#991b1b";
+        for (const [dx, r] of [[0, 6], [11, 3.5], [22, 7]]) { ctx.beginPath(); ctx.arc(ax + dx, ay, r, 0, 7); ctx.fill(); }
+        ctx.globalAlpha = 1;
+      }
+    }
+    if (o === "destellos") for (let k = 0; k < 5; k++) {
+      const p = ((t / 900) + k / 5) % 1, [x, y] = P(150 + k * 60, 30 + (k % 2) * 30), s = 14 * Math.sin(p * Math.PI);
+      ctx.fillStyle = k % 2 ? "#fde68a" : "#fbbf24"; ctx.beginPath();
+      for (let a = 0; a < 8; a++) { const r = a % 2 ? s * 0.3 : s; ctx.lineTo(x + Math.cos(a * Math.PI / 4) * r, y + Math.sin(a * Math.PI / 4) * r); } ctx.fill();
+    }
+    if (o === "corazones") for (let k = 0; k < 3; k++) {
+      const p = ((t / 1600) + k / 3) % 1, [x, y] = P(380 + k * 20, 80 - p * 50), s = 1 + k * 0.3;
+      ctx.globalAlpha = Math.sin(p * Math.PI); ctx.fillStyle = "#f472b6"; ctx.beginPath();
+      ctx.moveTo(x, y + 8 * s); ctx.bezierCurveTo(x - 14 * s, y - 2 * s, x - 8 * s, y - 14 * s, x, y - 6 * s); ctx.bezierCurveTo(x + 8 * s, y - 14 * s, x + 14 * s, y - 2 * s, x, y + 8 * s); ctx.fill(); ctx.globalAlpha = 1;
+    }
+    if (o === "pregunta") { const [x, y] = P(430, 50); ctx.fillStyle = "#fbbf24"; ctx.font = "700 64px Space Grotesk, system-ui"; ctx.fillText("?", x, y + Math.sin(t / 300) * 4); }
+    if (o === "alerta") {
+      const [cx, cy] = P(230, 160); ctx.strokeStyle = "#f87171"; ctx.lineWidth = 5; ctx.setLineDash([16, 12]); ctx.lineDashOffset = -t / 40;
+      ctx.beginPath(); ctx.arc(cx, cy, 108 * 1.25 * SCALE, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = "#f87171"; ctx.font = "700 72px Space Grotesk, system-ui"; ctx.fillText("!", cx + 220, cy - 170);
+    }
+  }
+}
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  const f = frame();
+  const curl = curled(E.scene);
+  ctx.fillStyle = "rgba(0,0,0,.38)"; ctx.beginPath(); ctx.ellipse(W / 2 + (curl ? -20 : 0), GROUND + 6, curl ? 230 : 420, 20, 0, 0, 7); ctx.fill();
+  drawCell(f.cell, 1, f.breath);
+  if (f.to !== null) drawCell(f.to, f.b, f.breath);
+  overlays(E.scene, E.t);
+  document.getElementById("hs").textContent = E.scene;
+  document.getElementById("hc").textContent = f.cell;
+}
+
+// ---------------- loop: pausa si no se ve, respeta reduced-motion
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let last = performance.now(), visible = true;
+new IntersectionObserver(es => visible = es[0].isIntersecting).observe(cv);
+function loop(now) {
+  const dt = now - last; last = now;
+  if (visible && !document.hidden) { tick(dt); draw(); }
+  if (!reduce) requestAnimationFrame(loop);
+}
+sheet.onload = () => { draw(); if (!reduce) requestAnimationFrame(t => { last = t; loop(t); }); };
+
+// ---------------- UI
+function onScene() { syncButtons(); }
+const btn = id => document.getElementById(id);
+function syncButtons() {
+  btn("bTools").classList.toggle("on", E.m.working); btn("bTools").textContent = E.m.working ? "Detener tools" : "Correr tools";
+  btn("bAsk").classList.toggle("on", E.m.waiting); btn("bAsk").textContent = E.m.waiting ? "Aprobar" : "Pedir aprobación";
+  btn("bBlock").classList.toggle("on", E.m.blocked); btn("bBlock").textContent = E.m.blocked ? "Desbloquear" : "Bloqueo duro";
+}
+btn("bTools").onclick = () => { signal(E.m.working ? "toolsFinished" : "toolsStarted"); syncButtons(); if (reduce) draw(); };
+btn("bBug").onclick = () => { signal("bug"); if (reduce) draw(); };
+btn("bOk").onclick = () => { signal("ok"); if (reduce) draw(); };
+btn("bAsk").onclick = () => { signal(E.m.waiting ? "resolve" : "ask"); syncButtons(); if (reduce) draw(); };
+btn("bBlock").onclick = () => { signal(E.m.blocked ? "unblock" : "block"); syncButtons(); if (reduce) draw(); };
+cv.addEventListener("pointerdown", () => { signal("click"); signal("pressStart"); });
+addEventListener("pointerup", () => signal("pressEnd"));
+cv.addEventListener("pointerleave", () => signal("pressEnd"));
+</script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+# manolo-core
+
+Motor de animación de **Manolo**, el armadillo de forja. Puro y determinista: no hace I/O ni conoce el reloj ni el renderizador.
+
+## Contrato con el arte
+- `assets/manolo-sheet.webp` (+ `.png`): hoja de sprites, grilla de 5 columnas, celdas de 655×375 px.
+- `assets/box.json`: por celda, posición en la hoja, `cx` (centro horizontal) y `foot` (fila de las patas). El renderizador ancla en `foot` para que Manolo no "baile" entre cuadros.
+- `assets/scenes.json`: escenas como secuencias `[celda, ms]` + overlays por escena.
+
+Cambiar el arte (ilustración, renders 3D) = reemplazar la hoja respetando celdas y `box.json`. El código no cambia.
+
+## Uso
+```rust
+use manolo_core::{Engine, Library, Signal};
+
+let mut m = Engine::new(Library::embedded());
+m.signal(Signal::ToolsStarted);   // evento del harness
+m.tick(16);                        // ms desde el último cuadro (se limita a 100)
+let pick = m.frame();              // celda, fundido, respiración
+let extras = m.overlays();         // zzz, tierra, hormigas, destellos, corazones, pregunta, alerta
+```
+
+## Escenas y señales
+| Señal del harness | Escena |
+|---|---|
+| sin actividad 20 s | `enrolla` → `duerme` |
+| `ToolsStarted` | (`despierta` →) `escarba` |
+| `BugCaught` | `come` (una pasada) → vuelve a lo anterior |
+| `ApprovalRequested` | `atento` |
+| `Success` | `celebra` → `reposo` |
+| `HardBlock` | `enrolla` → `bloqueo` |
+| `Click` / mantener 0,5 s | despierta / `caricia` |
+
+Reglas del motor: `dt` limitado a 100 ms, fundido de 90 ms al final de cada cuadro en escenas en bucle, respiración como escala sutil calculada (no va en la hoja).
+
+## Tests
+`cargo test` → 11 tests (transiciones, dt, fundido, validación de JSON).
