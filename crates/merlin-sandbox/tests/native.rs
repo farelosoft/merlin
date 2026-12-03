@@ -20,7 +20,9 @@ struct Fixture {
 /// existente y un directorio de "secretos" en la lista negra.
 fn fixture() -> Fixture {
     let ws_dir = tempfile::tempdir().expect("ws");
-    let out_dir = tempfile::tempdir().expect("fuera");
+    // Fuera de /tmp: en Linux /tmp es un tmpfs privado dentro del sandbox y la
+    // prueba no diría nada sobre el sistema de archivos real.
+    let out_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("fuera");
     let ws = ws_dir.path().canonicalize().expect("canon");
     let outside = out_dir.path().canonicalize().expect("canon");
     std::fs::write(ws.join("inside.txt"), "hola").expect("inside");
