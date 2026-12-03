@@ -320,6 +320,10 @@ fn git_commit_funciona_en_un_repo_existente() {
     assert!(stdout(&o).contains("uno"));
 }
 
+/// Solo macOS: en Linux bubblewrap no impide `connect()` a un socket en una
+/// ruta de solo lectura; ahí se ocultan /tmp, /run y la lista negra, y el caso
+/// general queda para seccomp en #9.
+#[cfg(target_os = "macos")]
 #[test]
 fn con_red_completa_no_alcanza_sockets_unix_locales() {
     // Un socket unix fuera del workspace (como el de ssh-agent) no debe ser

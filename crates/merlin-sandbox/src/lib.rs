@@ -8,8 +8,10 @@
 //!   ejecutaría código fuera del sandbox, y `merlin.toml` es la política de
 //!   permisos del propio agente.
 //! - **Lectura:** todo, salvo una lista negra de secretos (`~/.ssh`, `~/.aws`…).
-//! - **Sockets locales:** ni con red completa se alcanzan sockets unix fuera
-//!   del workspace (ssh-agent, docker.sock…).
+//! - **Sockets locales:** en macOS, ni con red completa se alcanzan sockets
+//!   unix fuera del workspace. En Linux se ocultan `/tmp`, `/run` y la lista
+//!   negra (ssh-agent, gpg-agent, docker.sock), pero un socket en otra ruta
+//!   sigue alcanzable: bubblewrap no filtra `connect()`; lo cierra seccomp (#9).
 //! - **Red:** ninguna o completa. `NetworkAccess::Hosts` se rechaza hasta que
 //!   exista un proxy que filtre por host.
 //! - **Entorno:** limpio; no se heredan variables (ni secretos) del daemon.
