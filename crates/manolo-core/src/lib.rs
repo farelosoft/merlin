@@ -1,4 +1,4 @@
-//! `manolo-core`: motor de animación de Manolo, la mascota de forja.
+//! `manolo-core`: motor de animación de Manolo, la mascota de merlin.
 //!
 //! Puro y determinista: no hace I/O, no conoce el reloj ni el renderizador.
 //! El host (TUI con protocolo gráfico Kitty, o web con `<canvas>`) llama a
@@ -39,8 +39,16 @@ pub enum SceneId {
 
 impl SceneId {
     pub const ALL: [SceneId; 10] = [
-        SceneId::Duerme, SceneId::Despierta, SceneId::Enrolla, SceneId::Reposo, SceneId::Atento,
-        SceneId::Escarba, SceneId::Come, SceneId::Celebra, SceneId::Caricia, SceneId::Bloqueo,
+        SceneId::Duerme,
+        SceneId::Despierta,
+        SceneId::Enrolla,
+        SceneId::Reposo,
+        SceneId::Atento,
+        SceneId::Escarba,
+        SceneId::Come,
+        SceneId::Celebra,
+        SceneId::Caricia,
+        SceneId::Bloqueo,
     ];
     pub fn key(self) -> &'static str {
         match self {
@@ -122,8 +130,60 @@ impl Scene {
     }
 }
 
+/// Dónde va la piedra del sombrero dentro de una celda (px de la celda).
+///
+/// La hoja trae el engaste vacío; el renderizador pinta la piedra encima con el
+/// color y el nivel de [`Gem`], así el estado se ve en cualquier escena.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct GemAnchor {
+    pub x: f32,
+    pub y: f32,
+    /// Grados, sentido horario (inclinación del sombrero en esa celda).
+    pub rot: f32,
+    /// Radio del hexágono.
+    pub r: f32,
+}
+
+/// Estado que muestra la piedra del sombrero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GemState {
+    /// Sin actividad: ámbar tenue que pulsa lento.
+    Idle,
+    /// Corren tools o se está comiendo un bug: ámbar fuerte.
+    Working,
+    /// Espera aprobación humana: azul.
+    Waiting,
+    /// CI en verde o PR mergeado: verde.
+    Success,
+    /// Bloqueo duro: rojo.
+    Blocked,
+}
+
+impl GemState {
+    /// Color sRGB de la piedra.
+    pub const fn rgb(self) -> [u8; 3] {
+        match self {
+            GemState::Idle => [0xc9, 0x8a, 0x3a],
+            GemState::Working => [0xff, 0x9a, 0x2e],
+            GemState::Waiting => [0x4f, 0x9d, 0xff],
+            GemState::Success => [0x3f, 0xcf, 0x6a],
+            GemState::Blocked => [0xff, 0x3b, 0x30],
+        }
+    }
+}
+
+/// Qué pintar en la piedra: color por estado y nivel de llenado = contexto usado.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gem {
+    pub state: GemState,
+    /// 0.0 = vacía, 1.0 = llena (fracción de la ventana de contexto usada).
+    pub fill: f32,
+    /// Intensidad del brillo (0.0..=1.0); en `Idle` pulsa lento.
+    pub glow: f32,
+}
+
 /// Celda de la hoja + cómo anclarla (contrato con el arte).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct CellBox {
     pub id: u16,
     pub x: u32,
@@ -134,6 +194,9 @@ pub struct CellBox {
     pub cx: u32,
     /// Fila de las patas dentro de la celda: el renderizador ancla aquí para que no "baile".
     pub foot: u32,
+    /// Posición de la piedra del sombrero (opcional: una hoja sin sombrero no la trae).
+    #[serde(default)]
+    pub gem: Option<GemAnchor>,
 }
 
 /// Qué dibujar en este instante.
@@ -165,7 +228,10 @@ impl std::fmt::Display for LoadError {
             LoadError::Json(e) => write!(f, "json inválido: {e}"),
             LoadError::MissingScene(s) => write!(f, "falta la escena `{s}`"),
             LoadError::EmptyScene(s) => write!(f, "la escena `{s}` no tiene cuadros"),
-            LoadError::UnknownCell { scene, cell } => write!(f, "la escena `{scene}` usa la celda {cell}, que no existe en la hoja"),
+            LoadError::UnknownCell { scene, cell } => write!(
+                f,
+                "la escena `{scene}` usa la celda {cell}, que no existe en la hoja"
+            ),
         }
     }
 }
@@ -199,27 +265,53 @@ pub struct Library {
 impl Library {
     /// Hoja y escenas embebidas en el binario (autocontenido).
     pub fn embedded() -> Self {
-        Self::from_json(include_str!("../assets/box.json"), include_str!("../assets/scenes.json"))
-            .expect("assets embebidos válidos")
+        Self::from_json(
+            include_str!("../assets/box.json"),
+            include_str!("../assets/scenes.json"),
+        )
+        .expect("assets embebidos válidos")
     }
 
     pub fn from_json(box_json: &str, scenes_json: &str) -> Result<Self, LoadError> {
-        let b: RawBox = serde_json::from_str(box_json).map_err(|e| LoadError::Json(e.to_string()))?;
-        let s: RawScenes = serde_json::from_str(scenes_json).map_err(|e| LoadError::Json(e.to_string()))?;
+        let b: RawBox =
+            serde_json::from_str(box_json).map_err(|e| LoadError::Json(e.to_string()))?;
+        let s: RawScenes =
+            serde_json::from_str(scenes_json).map_err(|e| LoadError::Json(e.to_string()))?;
         let mut scenes = Vec::with_capacity(SceneId::ALL.len());
         for id in SceneId::ALL {
-            let raw = s.scenes.get(id.key()).ok_or(LoadError::MissingScene(id.key()))?;
+            let raw = s
+                .scenes
+                .get(id.key())
+                .ok_or(LoadError::MissingScene(id.key()))?;
             if raw.frames.is_empty() {
                 return Err(LoadError::EmptyScene(id.key()));
             }
-            let frames: Vec<Frame> = raw.frames.iter().map(|&(cell, ms)| Frame { cell, ms: ms.max(1) }).collect();
+            let frames: Vec<Frame> = raw
+                .frames
+                .iter()
+                .map(|&(cell, ms)| Frame {
+                    cell,
+                    ms: ms.max(1),
+                })
+                .collect();
             if let Some(f) = frames.iter().find(|f| f.cell as usize >= b.cells.len()) {
-                return Err(LoadError::UnknownCell { scene: id.key(), cell: f.cell });
+                return Err(LoadError::UnknownCell {
+                    scene: id.key(),
+                    cell: f.cell,
+                });
             }
             let overlays = s.overlays.get(id.key()).cloned().unwrap_or_default();
-            scenes.push(Scene { id, frames, looped: raw.looped, overlays });
+            scenes.push(Scene {
+                id,
+                frames,
+                looped: raw.looped,
+                overlays,
+            });
         }
-        Ok(Self { cells: b.cells, scenes })
+        Ok(Self {
+            cells: b.cells,
+            scenes,
+        })
     }
 
     pub fn scene(&self, id: SceneId) -> &Scene {
@@ -251,7 +343,14 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(lib: Library) -> Self {
-        Self { lib, scene: SceneId::Duerme, t_ms: 0, idle_ms: 0, press_ms: None, mood: Mood::default() }
+        Self {
+            lib,
+            scene: SceneId::Duerme,
+            t_ms: 0,
+            idle_ms: 0,
+            press_ms: None,
+            mood: Mood::default(),
+        }
     }
 
     pub fn scene(&self) -> SceneId {
@@ -260,6 +359,39 @@ impl Engine {
     pub fn library(&self) -> &Library {
         &self.lib
     }
+    /// Piedra del sombrero para este instante. `context_used` es la fracción de la
+    /// ventana de contexto en uso; se limita a `0.0..=1.0` (NaN cuenta como 0).
+    pub fn gem(&self, context_used: f32) -> Gem {
+        let m = self.mood;
+        let state = if m.blocked {
+            GemState::Blocked
+        } else if m.waiting {
+            GemState::Waiting
+        } else if m.pending_success || self.scene == SceneId::Celebra {
+            GemState::Success
+        } else if m.working
+            || m.pending_bug
+            || matches!(self.scene, SceneId::Escarba | SceneId::Come)
+        {
+            GemState::Working
+        } else {
+            GemState::Idle
+        };
+        let fill = if context_used.is_nan() {
+            0.0
+        } else {
+            context_used.clamp(0.0, 1.0)
+        };
+        let glow = match state {
+            GemState::Idle => {
+                let p = (self.t_ms % 4000) as f32 / 4000.0;
+                0.35 + 0.25 * (p * std::f32::consts::TAU).sin()
+            }
+            _ => 1.0,
+        };
+        Gem { state, fill, glow }
+    }
+
     pub fn overlays(&self) -> &[Overlay] {
         &self.lib.scene(self.scene).overlays
     }
@@ -275,7 +407,11 @@ impl Engine {
             }
         }
         let busy = self.mood.working || self.mood.waiting || self.mood.blocked || self.mood.petting;
-        self.idle_ms = if busy { 0 } else { self.idle_ms.saturating_add(dt) };
+        self.idle_ms = if busy {
+            0
+        } else {
+            self.idle_ms.saturating_add(dt)
+        };
         self.t_ms += dt;
         let sc = self.lib.scene(self.scene);
         let dur = sc.duration();
@@ -319,8 +455,9 @@ impl Engine {
         }
         // Interrupciones inmediatas: bloqueo y despertar no esperan al final del bucle.
         let want = self.desired();
-        let interrupt = self.mood.blocked && self.scene != SceneId::Bloqueo && self.scene != SceneId::Enrolla
-            || (self.scene == SceneId::Duerme && want != SceneId::Duerme);
+        let interrupt =
+            self.mood.blocked && self.scene != SceneId::Bloqueo && self.scene != SceneId::Enrolla
+                || (self.scene == SceneId::Duerme && want != SceneId::Duerme);
         if interrupt {
             self.switch_to(want);
         }
@@ -341,16 +478,28 @@ impl Engine {
         }
         let f = sc.frames[i];
         let into = self.t_ms.saturating_sub(acc).min(f.ms);
-        let (blend_to, blend) = if sc.looped && sc.frames.len() > 1 && f.ms > BLEND_MS && into + BLEND_MS > f.ms {
-            let next = sc.frames[(i + 1) % sc.frames.len()].cell;
-            let b = (into + BLEND_MS - f.ms) as f32 / BLEND_MS as f32;
-            (Some(next), b.clamp(0.0, 1.0))
+        let (blend_to, blend) =
+            if sc.looped && sc.frames.len() > 1 && f.ms > BLEND_MS && into + BLEND_MS > f.ms {
+                let next = sc.frames[(i + 1) % sc.frames.len()].cell;
+                let b = (into + BLEND_MS - f.ms) as f32 / BLEND_MS as f32;
+                (Some(next), b.clamp(0.0, 1.0))
+            } else {
+                (None, 0.0)
+            };
+        let period = if self.scene.is_curled() {
+            4000.0
         } else {
-            (None, 0.0)
+            3200.0
         };
-        let period = if self.scene.is_curled() { 4000.0 } else { 3200.0 };
         let phase = (self.t_ms as f32 % period) / period * std::f32::consts::TAU;
-        Pick { scene: self.scene, cell: f.cell, blend_to, blend, breath: 1.0 + 0.018 * phase.sin(), t_ms: self.t_ms }
+        Pick {
+            scene: self.scene,
+            cell: f.cell,
+            blend_to,
+            blend,
+            breath: 1.0 + 0.018 * phase.sin(),
+            t_ms: self.t_ms,
+        }
     }
 
     /// Escena que corresponde al estado actual (sin considerar transiciones).
@@ -358,7 +507,11 @@ impl Engine {
         let m = self.mood;
         let curled = self.scene.is_curled();
         if m.blocked {
-            return if curled { SceneId::Bloqueo } else { SceneId::Enrolla };
+            return if curled {
+                SceneId::Bloqueo
+            } else {
+                SceneId::Enrolla
+            };
         }
         let active = m.working || m.waiting || m.petting || m.pending_bug || m.pending_success;
         if curled && (active || self.scene == SceneId::Bloqueo) {
@@ -388,7 +541,11 @@ impl Engine {
     fn next_scene(&mut self) -> SceneId {
         match self.scene {
             SceneId::Enrolla => {
-                if self.mood.blocked { SceneId::Bloqueo } else { SceneId::Duerme }
+                if self.mood.blocked {
+                    SceneId::Bloqueo
+                } else {
+                    SceneId::Duerme
+                }
             }
             SceneId::Come => {
                 self.mood.pending_bug = false;
@@ -556,11 +713,50 @@ mod tests {
     fn json_con_celda_inexistente_falla() {
         let b = r#"{"box":[{"id":0,"x":0,"y":0,"w":10,"h":10,"cx":5,"foot":9}]}"#;
         let mut s = String::from(r#"{"scenes":{"#);
-        let parts: Vec<String> = SceneId::ALL.iter().map(|id| format!(r#""{}":{{"loop":true,"frames":[[0,100]]}}"#, id.key())).collect();
+        let parts: Vec<String> = SceneId::ALL
+            .iter()
+            .map(|id| format!(r#""{}":{{"loop":true,"frames":[[0,100]]}}"#, id.key()))
+            .collect();
         s.push_str(&parts.join(","));
         s.push_str("}}");
         assert!(Library::from_json(b, &s).is_ok());
         let bad = s.replacen("[[0,100]]", "[[7,100]]", 1);
-        assert!(matches!(Library::from_json(b, &bad), Err(LoadError::UnknownCell { .. })));
+        assert!(matches!(
+            Library::from_json(b, &bad),
+            Err(LoadError::UnknownCell { .. })
+        ));
+    }
+
+    #[test]
+    fn todas_las_celdas_traen_ancla_de_piedra() {
+        let lib = Library::embedded();
+        for c in &lib.cells {
+            let g = c.gem.expect("celda sin ancla de piedra");
+            assert!(
+                g.x > 0.0 && g.x < c.w as f32 && g.y > 0.0 && g.y < c.h as f32,
+                "piedra fuera de la celda {}",
+                c.id
+            );
+        }
+    }
+
+    #[test]
+    fn la_piedra_sigue_al_estado_del_harness() {
+        let mut m = Engine::new(Library::embedded());
+        assert_eq!(m.gem(0.2).state, GemState::Idle);
+        m.signal(Signal::ToolsStarted);
+        assert_eq!(m.gem(0.2).state, GemState::Working);
+        m.signal(Signal::ApprovalRequested);
+        assert_eq!(m.gem(0.2).state, GemState::Waiting);
+        m.signal(Signal::HardBlock);
+        assert_eq!(m.gem(0.2).state, GemState::Blocked);
+    }
+
+    #[test]
+    fn el_llenado_se_limita() {
+        let m = Engine::new(Library::embedded());
+        assert_eq!(m.gem(1.7).fill, 1.0);
+        assert_eq!(m.gem(-0.3).fill, 0.0);
+        assert_eq!(m.gem(f32::NAN).fill, 0.0);
     }
 }
