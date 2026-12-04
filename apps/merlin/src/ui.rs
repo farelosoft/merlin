@@ -1,0 +1,186 @@
+//! Terminal: el texto del modelo va a stdout (se puede redirigir); tools,
+//! aprobaciones y resumen van a stderr.
+
+use merlin_core::{ApprovalRequest, Approver, Observer};
+use merlin_domain::{PermissionClass, TurnFailure, TurnState};
+use merlin_ports::{ModelEvent, ModelSink};
+use merlin_protocol::Event;
+use std::io::{BufRead, IsTerminal, Write};
+
+/// Ancho máximo de una línea de resumen de tool.
+const LINE: usize = 100;
+
+#[derive(Debug, Default)]
+pub struct Terminal {
+    /// Hay texto en stdout sin salto de línea final.
+    open_line: bool,
+    thinking_shown: bool,
+}
+
+impl Terminal {
+    fn err(&mut self, msg: &str) {
+        self.end_line();
+        let _ = writeln!(std::io::stderr().lock(), "{msg}");
+    }
+
+    fn end_line(&mut self) {
+        if self.open_line {
+            let _ = writeln!(std::io::stdout().lock());
+            self.open_line = false;
+        }
+    }
+}
+
+impl ModelSink for Terminal {
+    fn on_event(&mut self, ev: ModelEvent<'_>) {
+        match ev {
+            ModelEvent::TextDelta(t) => {
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(t.as_bytes());
+                let _ = out.flush();
+                self.open_line = !t.ends_with('\n');
+            }
+            ModelEvent::ThinkingDelta(_) if !self.thinking_shown => {
+                self.thinking_shown = true;
+                self.err("· pensando…");
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Observer for Terminal {
+    fn on_stored(&mut self, ev: &Event) {
+        match ev {
+            Event::ModelResponded { .. } => {
+                self.end_line();
+                self.thinking_shown = false;
+            }
+            Event::ToolCallProposed {
+                tool,
+                args_json,
+                paths,
+                ..
+            } => self.err(&format!("▸ {tool} {}", summary(tool, args_json, paths))),
+            Event::ToolCallFinished {
+                head,
+                total_bytes,
+                is_error,
+                ..
+            } => {
+                let mark = if *is_error { "✗" } else { "✓" };
+                let first = head.lines().next().unwrap_or_default();
+                self.err(&format!("  {mark} {} ({total_bytes} B)", clip(first)));
+            }
+            Event::ModelRetry {
+                attempt,
+                error,
+                wait_ms,
+                ..
+            } => self.err(&format!(
+                "↻ {} — reintento {attempt} en {:.1} s",
+                clip(error),
+                *wait_ms as f64 / 1000.0
+            )),
+            Event::TurnFinished { state, usage, .. } => {
+                let estado = match state {
+                    TurnState::Finished => "terminado".to_owned(),
+                    TurnState::Cancelled => "cancelado".to_owned(),
+                    TurnState::Failed(TurnFailure::StepLimit) => {
+                        "falló: se agotaron los pasos (--max-steps)".to_owned()
+                    }
+                    TurnState::Failed(TurnFailure::Error(e)) => format!("falló: {e}"),
+                    TurnState::Open => "abierto".to_owned(),
+                };
+                self.err(&format!(
+                    "— {estado} · tokens: {} entrada, {} desde caché, {} salida",
+                    usage.input, usage.cache_read, usage.output
+                ));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Lo más útil de una llamada en una línea: el comando de shell o las rutas.
+fn summary(tool: &str, args_json: &str, paths: &[String]) -> String {
+    if tool.starts_with("shell") {
+        let cmd = serde_json::from_str::<serde_json::Value>(args_json)
+            .ok()
+            .and_then(|v| v.get("command").and_then(|c| c.as_str()).map(str::to_owned));
+        if let Some(cmd) = cmd {
+            return format!("$ {}", clip(&cmd));
+        }
+    }
+    clip(&paths.join(", "))
+}
+
+fn clip(s: &str) -> String {
+    let s = s.replace('\n', " ⏎ ");
+    if s.chars().count() <= LINE {
+        return s;
+    }
+    let cut: String = s.chars().take(LINE).collect();
+    format!("{cut}…")
+}
+
+/// Aprobación por terminal. `--yes` aprueba lo de clase Write; lo
+/// Destructive siempre pregunta. Sin terminal interactiva, se deniega.
+#[derive(Debug)]
+pub struct TerminalApprover {
+    pub yes: bool,
+}
+
+impl Approver for TerminalApprover {
+    async fn approve(&mut self, req: &ApprovalRequest<'_>) -> bool {
+        if self.yes && req.class == PermissionClass::Write {
+            return true;
+        }
+        let what = summary(req.tool, req.args_json, req.paths);
+        let mut err = std::io::stderr().lock();
+        if !std::io::stdin().is_terminal() {
+            let _ = writeln!(
+                err,
+                "  ✗ {} {what}: sin terminal para aprobar; denegado{}",
+                req.tool,
+                if req.class == PermissionClass::Write {
+                    " (usa --yes para escrituras)"
+                } else {
+                    ""
+                }
+            );
+            return false;
+        }
+        let class = match req.class {
+            PermissionClass::Destructive => " [destructive]",
+            _ => "",
+        };
+        let _ = write!(err, "¿Permitir {}{class} {what}? [s/N] ", req.tool);
+        let _ = err.flush();
+        drop(err);
+        let mut line = String::new();
+        if std::io::stdin().lock().read_line(&mut line).is_err() {
+            return false;
+        }
+        matches!(
+            line.trim().to_lowercase().as_str(),
+            "s" | "si" | "sí" | "y" | "yes"
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resumen_muestra_el_comando_de_shell_o_las_rutas() {
+        assert_eq!(
+            summary("shell", r#"{"command":"cargo test"}"#, &[".".into()]),
+            "$ cargo test"
+        );
+        assert_eq!(summary("fs.write", "{}", &["src/a.rs".into()]), "src/a.rs");
+        assert!(clip(&"x".repeat(300)).ends_with('…'));
+        assert_eq!(clip("a\nb"), "a ⏎ b");
+    }
+}

@@ -1,0 +1,21 @@
+//! Núcleo de merlin: el loop del agente sobre los puertos.
+//!
+//! Un turno: el usuario pide algo; el modelo responde; si pide tools, la
+//! política decide (permitir, preguntar o denegar), las aprobadas corren en
+//! paralelo y sus resultados vuelven al modelo; así hasta que responde sin
+//! tools o se agotan los pasos. Cada hecho queda como `Event` en el store
+//! antes de mostrarse: el store es la fuente de verdad.
+//!
+//! El núcleo no depende de un runtime: los adaptadores hacen su trabajo
+//! bloqueante en hilos propios y los futuros se pueden manejar con cualquier
+//! ejecutor (la CLI usa `pollster`).
+
+mod agent;
+mod clock;
+mod context;
+
+pub use agent::{
+    Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, CoreError, Observer, TurnOutcome,
+};
+pub use clock::{SystemClock, UlidGen};
+pub use context::{AGENTS_FILE, MAX_GUIDE_BYTES, system_blocks};

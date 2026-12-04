@@ -4,11 +4,29 @@ version = "0.0.1"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "CLI y TUI de merlin (por ahora solo --version, para medir presupuestos en CI)."
+description = "CLI de merlin: `merlin run` (headless) y, en M2, la TUI."
 
 [[bin]]
 name = "merlin"
 path = "src/main.rs"
+
+[dependencies]
+merlin-domain.workspace = true
+merlin-ports.workspace = true
+merlin-protocol.workspace = true
+merlin-core.workspace = true
+merlin-store.workspace = true
+merlin-sandbox.workspace = true
+merlin-tools.workspace = true
+merlin-model-gemini.workspace = true
+anyhow.workspace = true
+pollster.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
