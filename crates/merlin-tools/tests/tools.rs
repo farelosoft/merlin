@@ -335,3 +335,48 @@ fn paths_para_la_politica() {
         ["src/a.rs"]
     );
 }
+
+#[test]
+fn fs_read_cuenta_el_total_sin_salto_final() {
+    let f = fx();
+    std::fs::write(f.ws.join("n.txt"), "a\nb\nc").expect("n");
+    let o = f.run(Builtin::FsRead, r#"{"path":"n.txt","limit":1}"#);
+    assert!(o.head.contains("líneas 2-3 sin mostrar"), "{}", o.head);
+    let o = f.run(Builtin::FsRead, r#"{"path":"n.txt","offset":3}"#);
+    assert_eq!(o.head, "     3\tc\n");
+    let o = f.run(Builtin::FsRead, r#"{"path":"n.txt","offset":9}"#);
+    assert!(o.head.contains("tiene 3 líneas"), "{}", o.head);
+}
+
+#[test]
+fn escritura_atomica_conserva_permisos_y_no_deja_temporales() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx();
+    let script = f.ws.join("run.sh");
+    std::fs::write(&script, "echo uno\n").expect("script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    f.run(
+        Builtin::FsEdit,
+        r#"{"path":"run.sh","old_string":"uno","new_string":"dos"}"#,
+    );
+    f.run(
+        Builtin::FsWrite,
+        r#"{"path":"run.sh","content":"echo tres\n"}"#,
+    );
+    let mode = std::fs::metadata(&script)
+        .expect("meta")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o755, "sigue siendo ejecutable");
+    assert_eq!(
+        std::fs::read_to_string(&script).expect("leer"),
+        "echo tres\n"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&f.ws)
+        .expect("dir")
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".merlin-"))
+        .collect();
+    assert!(leftovers.is_empty(), "temporales: {leftovers:?}");
+}

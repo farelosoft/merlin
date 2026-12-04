@@ -12,15 +12,17 @@ merlin-ports.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures-channel.workspace = true
-regex.workspace = true
 ignore.workspace = true
 globset.workspace = true
+grep-searcher.workspace = true
+grep-regex.workspace = true
+tempfile.workspace = true
+memchr.workspace = true
 
 [dev-dependencies]
 merlin-ports = { workspace = true, features = ["test-support"] }
 merlin-sandbox.workspace = true
 pollster.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true
