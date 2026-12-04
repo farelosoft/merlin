@@ -3,12 +3,15 @@
 //! Son la fuente de verdad de una sesión: el store los guarda en orden y
 //! cualquier frontend (CLI, TUI, web) puede reconstruir la sesión desde ellos.
 //!
-//! - **Persistencia:** JSON (legible con `sqlite3`). El socket del daemon (M2)
-//!   usará MessagePack sobre los mismos tipos.
+//! - **Persistencia:** JSON (legible con `sqlite3`).
+//! - **Socket del daemon:** ver [`wire`]. Los mensajes de control van en
+//!   MessagePack y los eventos viajan con los mismos bytes JSON del store.
 //! - **Deltas compactados:** los `TextDelta` del streaming no se guardan; se
 //!   guarda la respuesta completa de cada paso (`ModelResponded`).
 //! - **Evolución:** `#[non_exhaustive]` y campos nuevos siempre opcionales
 //!   (`#[serde(default)]`), para que un binario viejo lea eventos nuevos.
+
+pub mod wire;
 
 use merlin_domain::{Decision, PermissionClass, ToolCallId, TurnId, TurnState, Usage};
 use merlin_ports::{ArtifactId, Content, StopReason};

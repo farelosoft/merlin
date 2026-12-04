@@ -95,13 +95,13 @@ El dominio nunca habla con "GitHub" o "Jira": habla con capacidades. Cada servic
 
 El daemon es la única fuente de verdad. Los frontends son suscriptores sin estado propio que pueden caerse y reconectarse sin perder nada, como un cliente de tmux.
 
-- **Transporte:** socket unix en `~/.merlin/merlind.sock` con permisos `0600`, frames con prefijo de longitud y MessagePack (`rmp-serde`). JSON solo para depurar con `--json`.
-- **Handshake:** `Hello { protocol: 1, client, last_offset }`. Si la versión mayor no coincide, `Incompatible` y cierre.
-- **Sobre:** `{ session_id, offset: u64, ts, event }`. `offset` monotónico por sesión, clave del event store.
-- **Eventos:** `SessionStarted`, `TurnStarted`, `TextDelta`, `ThinkingDelta`, `ToolCallStarted`, `ToolCallFinished`, `ApprovalRequested`, `ApprovalResolved`, `UsageRecorded`, `MelbaFinding`, `PhaseChanged`, `MascotSignal`, `Error`, `TurnFinished`.
-- **Comandos:** `SendMessage`, `Approve`, `Deny`, `Cancel`, `Subscribe { session_id, from_offset }`, `ListSessions`.
-- **Replay:** desde `last_offset + 1`. Los `TextDelta` se compactan al persistir.
-- **Backpressure:** `broadcast` acotado por cliente; si se atrasa recibe `Lagged` y hace replay desde el store.
+- **Transporte:** socket unix en `~/.merlin/merlind.sock` con permisos `0600`, frames con prefijo de longitud (u32 big-endian, tope 64 MiB) y MessagePack (`rmp-serde`). JSON para depurar: el daemon detecta el codec en el primer frame.
+- **Handshake:** `Hello { protocol: 1, client }` → `Welcome` o, si la versión mayor no coincide, `Incompatible` y cierre. El offset de reanudación va en `Subscribe`.
+- **Sobre:** `EventFrame { session, offset: u64, ts, kind, payload }`. `offset` monotónico por sesión, clave del event store; `payload` son los mismos bytes JSON del store, así el replay no recodifica.
+- **Eventos:** los de `merlin-protocol` (`SessionStarted`, `TurnStarted`, `ModelResponded`, `ModelRetry`, `ToolCallProposed`, `ApprovalResolved`, `ToolCallFinished`, `TurnFinished`). El texto en streaming va como `Delta`, solo en vivo. Una aprobación pendiente es un `ToolCallProposed` con `Ask` sin su `ApprovalResolved`. Llegan después: `MelbaFinding`, `PhaseChanged`, `MascotSignal`.
+- **Comandos:** `NewSession`, `SendMessage`, `Approve`, `Deny`, `Cancel`, `Subscribe { session, from }`, `Unsubscribe`, `ListSessions`.
+- **Replay:** desde `from`. Los deltas se compactan al persistir (`ModelResponded`).
+- **Backpressure:** cola acotada por cliente; si se atrasa recibe `Lagged { last }` y vuelve a suscribirse desde el store.
 - **Evolución:** enums `#[non_exhaustive]`, campos nuevos opcionales. La web de v0.2 usa el mismo `merlin-protocol` sobre WebSocket.
 
 ## Hitos
