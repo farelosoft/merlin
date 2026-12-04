@@ -44,6 +44,7 @@ fn request() -> ModelRequest {
             role: Role::User,
             content: vec![Content::Text {
                 text: "hola".into(),
+                signature: None,
             }],
         }],
         max_tokens: 100,
@@ -55,13 +56,19 @@ fn request() -> ModelRequest {
 fn scripted_model_emite_deltas_y_registra_peticiones() {
     let resp = ModelResponse {
         content: vec![
+            Content::Thinking {
+                text: "necesito leer".into(),
+                signature: Some("firma".into()),
+            },
             Content::Text {
                 text: "leo el archivo".into(),
+                signature: None,
             },
             Content::ToolUse {
                 id: "tu1".into(),
                 name: "fs.read".into(),
                 input_json: "{}".into(),
+                signature: None,
             },
         ],
         stop: StopReason::ToolUse,
@@ -78,7 +85,14 @@ fn scripted_model_emite_deltas_y_registra_peticiones() {
     let mut sink: Vec<String> = Vec::new();
     let got = block_on(model.complete(&request(), &mut sink)).expect("primera respuesta");
     assert_eq!(got, resp);
-    assert_eq!(sink, ["text:leo el archivo", "tool:tu1:fs.read"]);
+    assert_eq!(
+        sink,
+        [
+            "thinking:necesito leer",
+            "text:leo el archivo",
+            "tool:tu1:fs.read"
+        ]
+    );
     let err = block_on(model.complete(&request(), &mut sink)).expect_err("segunda falla");
     assert!(err.is_retryable());
     assert!(
@@ -163,4 +177,25 @@ fn errores_reintentables() {
     assert!(PortError::Unavailable("503".into()).is_retryable());
     assert!(!PortError::Unauthorized("token".into()).is_retryable());
     assert!(!PortError::Denied("/etc".into()).is_retryable());
+}
+
+#[test]
+fn la_firma_se_serializa_solo_si_existe() {
+    let sin = Content::Text {
+        text: "a".into(),
+        signature: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&sin).expect("json"),
+        r#"{"type":"text","text":"a"}"#
+    );
+    let con: Content =
+        serde_json::from_str(r#"{"type":"thinking","text":"t","signature":"s"}"#).expect("json");
+    assert_eq!(
+        con,
+        Content::Thinking {
+            text: "t".into(),
+            signature: Some("s".into())
+        }
+    );
 }

@@ -1,4 +1,4 @@
-//! Puerto de modelos de lenguaje. Agnóstico: Anthropic, OpenAI-compatible, Ollama…
+//! Puerto de modelos de lenguaje. Agnóstico: Gemini, Anthropic, OpenAI-compatible, Ollama…
 
 use crate::PortError;
 use merlin_domain::{PermissionClass, Usage};
@@ -36,15 +36,31 @@ pub enum Role {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+///
+/// `signature` es una firma opaca del proveedor (p. ej. las firmas de
+/// pensamiento de Gemini o de Anthropic). El núcleo no la interpreta, pero debe
+/// devolverla intacta y **en el mismo bloque** al reenviar el historial: sin
+/// ella, el proveedor rechaza la conversación.
 pub enum Content {
     Text {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+    },
+    /// Razonamiento visible del modelo (resumen de pensamiento). Se reenvía tal
+    /// cual llegó; no se muestra como respuesta.
+    Thinking {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
     },
     /// El modelo pide una tool. `id` lo asigna el proveedor y se devuelve en el resultado.
     ToolUse {
         id: String,
         name: String,
         input_json: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
     },
     ToolResult {
         id: String,
@@ -118,7 +134,7 @@ pub trait ModelSink: Send {
 ///
 /// Cancelar = soltar el future: el adaptador no debe dejar trabajo colgado.
 pub trait ModelPort: Send + Sync {
-    /// Nombre estable del adaptador (`anthropic`, `openai_compat`…).
+    /// Nombre estable del adaptador (`gemini`, `anthropic`, `openai_compat`…).
     fn provider(&self) -> &str;
 
     fn capabilities(&self, model: &str) -> Capabilities;

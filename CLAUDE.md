@@ -6,9 +6,9 @@ Mascota: **Manolo** (armadillo). Agente adversarial: **Melba**. Flujo multiagent
 ## Estado actual
 - Versión objetivo: **v0.1 (MVP)**. Alcance, hitos y criterios de salida: `docs/mvp-v0.1.md`.
 - M0 · Esqueleto: cerrado (PR #2 fusionado con CI verde).
-- Hito en curso: **M1 · Loop headless**, en la rama `m1/headless`. Sale cuando `merlin run "..."` resuelve una tarea chica y la sesión queda en `merlin.db`.
+- Hito en curso: **M1 · Loop headless**, un PR por issue (#3 a #7; Gemini es #6, Anthropic quedó en #12). Sale cuando `merlin run "..."` resuelve una tarea chica y la sesión queda en `merlin.db`.
 - Plataformas: macOS y Linux. Windows fuera de v0.1.
-- Ya existen: `crates/manolo-core` (mascota), `crates/merlin-domain` (tipos y reglas puras), `crates/merlin-ports` (traits + fakes y contratos con la feature `test-support`), `crates/merlin-store` (event store en SQLite WAL: un hilo escritor, lectores aparte, sin tokio), `crates/merlin-sandbox` (Seatbelt en macOS, bubblewrap en Linux; lista negra de secretos y rutas protegidas), `crates/merlin-tools` (fs.read/write/edit, grep, glob, shell, shell.net, artifact.read; salidas grandes por handle), `apps/merlin` (solo `--version`).
+- Ya existen: `crates/manolo-core` (mascota), `crates/merlin-domain` (tipos y reglas puras), `crates/merlin-ports` (traits + fakes y contratos con la feature `test-support`), `crates/merlin-store` (event store en SQLite WAL: un hilo escritor, lectores aparte, sin tokio), `crates/merlin-sandbox` (Seatbelt en macOS, bubblewrap en Linux; lista negra de secretos y rutas protegidas), `crates/merlin-tools` (fs.read/write/edit, grep, glob, shell, shell.net, artifact.read; salidas grandes por handle), `crates/merlin-model-gemini` (adaptador de Gemini; key en el llavero, servicio `merlin-gemini`), `apps/merlin` (solo `--version`).
 - Presupuestos en local: `scripts/budgets.sh target/release/merlin` (requiere `hyperfine` y `jq`); licencias y advisories: `cargo deny check`.
 
 ## Dónde está cada cosa

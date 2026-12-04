@@ -93,7 +93,8 @@ impl ModelPort for ScriptedModel {
         let resp = next?;
         for c in &resp.content {
             match c {
-                Content::Text { text } => sink.on_event(ModelEvent::TextDelta(text)),
+                Content::Text { text, .. } => sink.on_event(ModelEvent::TextDelta(text)),
+                Content::Thinking { text, .. } => sink.on_event(ModelEvent::ThinkingDelta(text)),
                 Content::ToolUse { id, name, .. } => {
                     sink.on_event(ModelEvent::ToolUseStarted { id, name })
                 }
