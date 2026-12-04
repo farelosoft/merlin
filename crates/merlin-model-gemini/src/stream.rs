@@ -338,6 +338,68 @@ mod tests {
         assert!(matches!(err, Err(PortError::Unavailable(_))));
     }
 
+    // Respuestas reales grabadas con scripts/gemini-record.sh (gemini-4-hydrogen).
+
+    #[test]
+    fn fixture_real_texto_con_pensamiento() {
+        let mut sink: Vec<String> = Vec::new();
+        let r = parse_sse(include_str!("../tests/fixtures/texto.sse"), &mut sink).expect("fixture");
+        assert_eq!(r.stop, StopReason::EndTurn);
+        assert!(sink.first().is_some_and(|e| e.starts_with("thinking:")));
+        assert!(
+            matches!(&r.content[0], Content::Thinking { text, signature: None } if !text.is_empty())
+        );
+        assert!(
+            matches!(&r.content[1], Content::Text { text, signature: None } if text.contains("armadillo"))
+        );
+        // La firma llega sola, en una parte de texto vacía al final.
+        assert!(
+            matches!(&r.content[2], Content::Text { text, signature: Some(_) } if text.is_empty())
+        );
+        assert_eq!(r.content.len(), 3);
+        assert_eq!(
+            r.usage,
+            Usage {
+                input: 45,
+                output: 65 + 332,
+                cache_read: 0,
+                cache_write: 0
+            }
+        );
+    }
+
+    #[test]
+    fn fixture_real_tools_en_paralelo() {
+        let mut sink: Vec<String> = Vec::new();
+        let r = parse_sse(include_str!("../tests/fixtures/tools.sse"), &mut sink).expect("fixture");
+        assert_eq!(r.stop, StopReason::ToolUse);
+        assert_eq!(
+            r.content.len(),
+            2,
+            "la parte vacía final sin firma se descarta"
+        );
+        let calls: Vec<(&str, bool)> = r
+            .content
+            .iter()
+            .filter_map(|c| match c {
+                Content::ToolUse {
+                    input_json,
+                    signature,
+                    ..
+                } => Some((input_json.as_str(), signature.is_some())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                (r#"{"path":"a.txt"}"#, true),
+                (r#"{"path":"b.txt"}"#, false)
+            ]
+        );
+        assert_eq!(r.usage.output, 33 + 64);
+    }
+
     #[test]
     fn lineas_sse() {
         assert_eq!(sse_data("data: {}"), Some("{}"));
