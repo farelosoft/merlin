@@ -49,7 +49,7 @@ fn artifacts_sobreviven_a_reabrir_y_a_migrar_desde_v1() {
     }
     let id = {
         let store = open(&path);
-        block_on(store.put("shell.stdout", b"salida larga")).expect("put")
+        block_on(store.put("shell.stdout", b"salida larga".to_vec())).expect("put")
     };
     let store = open(&path);
     let chunk = block_on(store.get(&id, 7, 100)).expect("get");

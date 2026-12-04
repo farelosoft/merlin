@@ -190,13 +190,13 @@ impl EventStore for SqliteStore {
 const ARTIFACT_PREFIX: &str = "art-";
 
 impl ArtifactStore for SqliteStore {
-    async fn put(&self, kind: &str, bytes: &[u8]) -> Result<ArtifactId, PortError> {
+    async fn put(&self, kind: &str, bytes: Vec<u8>) -> Result<ArtifactId, PortError> {
         let (reply, rx) = oneshot::channel();
         submit(
             self.writes.as_ref(),
             WriteJob::PutArtifact {
                 kind: kind.to_owned(),
-                bytes: bytes.to_vec(),
+                bytes,
                 reply,
             },
         )?;

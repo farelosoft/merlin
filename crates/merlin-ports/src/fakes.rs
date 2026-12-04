@@ -303,9 +303,9 @@ pub struct MemArtifactStore {
 }
 
 impl ArtifactStore for MemArtifactStore {
-    async fn put(&self, _kind: &str, bytes: &[u8]) -> Result<ArtifactId, PortError> {
+    async fn put(&self, _kind: &str, bytes: Vec<u8>) -> Result<ArtifactId, PortError> {
         let mut items = lock(&self.items)?;
-        items.push(bytes.to_vec());
+        items.push(bytes);
         Ok(ArtifactId(format!("mem-{}", items.len())))
     }
 

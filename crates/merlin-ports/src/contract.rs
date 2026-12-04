@@ -90,10 +90,10 @@ pub async fn event_store<S: EventStore>(store: &S) -> Result<(), String> {
 /// Contrato de [`ArtifactStore`].
 pub async fn artifact_store<S: ArtifactStore>(store: &S) -> Result<(), String> {
     let a = store
-        .put("shell.stdout", b"0123456789")
+        .put("shell.stdout", b"0123456789".to_vec())
         .await
         .map_err(port)?;
-    let b = store.put("shell.stdout", b"").await.map_err(port)?;
+    let b = store.put("shell.stdout", Vec::new()).await.map_err(port)?;
     check(a != b, "cada put devuelve un handle distinto")?;
 
     let all = store.get(&a, 0, 100).await.map_err(port)?;

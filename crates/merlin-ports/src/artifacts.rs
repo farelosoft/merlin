@@ -17,11 +17,12 @@ pub struct ArtifactChunk {
 
 pub trait ArtifactStore: Send + Sync {
     /// Guarda `bytes` y devuelve su handle. `kind` dice de dónde salió
-    /// (p. ej. `shell.stdout`); el store no lo interpreta.
+    /// (p. ej. `shell.stdout`); el store no lo interpreta. Recibe el buffer
+    /// propio para que una salida grande no se copie en el camino.
     fn put(
         &self,
         kind: &str,
-        bytes: &[u8],
+        bytes: Vec<u8>,
     ) -> impl Future<Output = Result<ArtifactId, PortError>> + Send;
 
     /// Hasta `len` bytes desde `offset`. Más allá del final → tramo vacío.

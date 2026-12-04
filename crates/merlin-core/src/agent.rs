@@ -7,8 +7,8 @@ use merlin_domain::{
     ToolRequest, TurnId, TurnState, Usage,
 };
 use merlin_ports::{
-    Block, Clock, Content, EventStore, Message, ModelPort, ModelRequest, ModelResponse, ModelSink,
-    PortError, Role, StopReason, ToolContext, ToolOutput, ToolPort, ToolSpec,
+    Clock, Content, EventStore, Message, ModelPort, ModelRequest, ModelResponse, ModelSink,
+    PortError, Role, StopReason, ToolContext, ToolOutput, ToolPort,
 };
 use merlin_protocol::{Event, PROTOCOL_VERSION, ProtocolError};
 use std::future::Future;
@@ -113,10 +113,10 @@ pub struct Agent<M, T, E, C> {
     policy: PermissionPolicy,
     config: AgentConfig,
     workspace: PathBuf,
-    system: Vec<Block>,
-    specs: Vec<ToolSpec>,
+    /// La petición vive en el agente y crece paso a paso: el historial no se
+    /// copia para cada llamada al modelo.
+    req: ModelRequest,
     session: Session,
-    messages: Vec<Message>,
 }
 
 struct Planned {
@@ -137,9 +137,16 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         config: AgentConfig,
         obs: &mut O,
     ) -> Result<Self, CoreError> {
-        let specs = deps.tools.iter().map(|t| t.spec().clone()).collect();
-        let agent = Self {
+        let req = ModelRequest {
+            model: config.model.clone(),
             system: system_blocks(&workspace),
+            tools: deps.tools.iter().map(|t| t.spec().clone()).collect(),
+            messages: Vec::new(),
+            max_tokens: config.max_tokens,
+            thinking_tokens: config.thinking_tokens,
+        };
+        let agent = Self {
+            req,
             model: deps.model,
             tools: deps.tools,
             store: deps.store,
@@ -147,9 +154,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             policy,
             config,
             workspace,
-            specs,
             session: Session::new(id),
-            messages: Vec::new(),
         };
         agent
             .emit(
@@ -191,7 +196,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             obs,
         )
         .await?;
-        self.messages.push(Message {
+        self.req.messages.push(Message {
             role: Role::User,
             content: vec![Content::Text {
                 text: prompt.to_owned(),
@@ -230,11 +235,6 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 obs,
             )
             .await?;
-            self.messages.push(Message {
-                role: Role::Assistant,
-                content: resp.content.clone(),
-            });
-
             let uses: Vec<(String, String, String)> = resp
                 .content
                 .iter()
@@ -248,13 +248,21 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     _ => None,
                 })
                 .collect();
+            let text = if uses.is_empty() {
+                final_text(&resp)
+            } else {
+                String::new()
+            };
+            let full = self.context_full(&resp);
+            self.req.messages.push(Message {
+                role: Role::Assistant,
+                content: resp.content,
+            });
             if uses.is_empty() {
                 self.session.open_turn_mut()?.finish()?;
-                return self
-                    .close(turn, usage, final_text(&resp), last_stop, obs)
-                    .await;
+                return self.close(turn, usage, text, last_stop, obs).await;
             }
-            if self.context_full(&resp) {
+            if full {
                 self.session.open_turn_mut()?.fail(
                     "el contexto está casi lleno y la compactación aún no existe; empieza otra sesión"
                         .into(),
@@ -262,7 +270,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 return self.close(turn, usage, String::new(), last_stop, obs).await;
             }
             let results = self.run_tools(turn, &uses, approver, obs).await?;
-            self.messages.push(Message {
+            self.req.messages.push(Message {
                 role: Role::User,
                 content: results,
             });
@@ -282,17 +290,9 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         turn: TurnId,
         obs: &mut O,
     ) -> Result<Result<ModelResponse, PortError>, CoreError> {
-        let req = ModelRequest {
-            model: self.config.model.clone(),
-            system: self.system.clone(),
-            tools: self.specs.clone(),
-            messages: self.messages.clone(),
-            max_tokens: self.config.max_tokens,
-            thinking_tokens: self.config.thinking_tokens,
-        };
         let mut attempt = 0u32;
         loop {
-            match self.model.complete(&req, obs).await {
+            match self.model.complete(&self.req, obs).await {
                 Ok(resp) => return Ok(Ok(resp)),
                 Err(e) if e.is_retryable() && attempt < self.config.max_retries => {
                     attempt += 1;

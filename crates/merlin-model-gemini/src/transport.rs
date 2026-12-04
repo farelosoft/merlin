@@ -110,8 +110,7 @@ impl ModelPort for GeminiModel {
                 req.model
             )));
         }
-        let body = serde_json::to_vec(&request::build(req, thinks(&req.model))?)
-            .map_err(|e| PortError::Other(format!("no se pudo serializar la petición: {e}")))?;
+        let body = request::encode(req, thinks(&req.model))?;
         let url = format!(
             "{}/v1beta/models/{}:streamGenerateContent?alt=sse",
             self.base_url, req.model
