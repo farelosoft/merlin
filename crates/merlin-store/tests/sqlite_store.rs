@@ -61,6 +61,75 @@ fn artifacts_sobreviven_a_reabrir_y_a_migrar_desde_v1() {
     );
 }
 
+/// Bytes distinguibles por posición: un tramo mal cortado no pasa.
+fn pattern(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i % 251) as u8).collect()
+}
+
+/// Tramos que empiezan, terminan o cruzan bordes de trozo (64 KiB).
+fn check_ranges(store: &SqliteStore, id: &merlin_ports::ArtifactId, data: &[u8]) {
+    use merlin_ports::ArtifactStore;
+    const K: usize = 64 * 1024;
+    for (offset, len) in [
+        (0, 10),
+        (K - 3, 6),
+        (K, K),
+        (K - 1, 2 * K + 2),
+        (3 * K - 5, 100),
+        (0, data.len() + 1),
+        (data.len() - 1, 10),
+        (data.len(), 10),
+    ] {
+        let chunk = block_on(store.get(id, offset as u64, len)).expect("get");
+        let end = (offset + len).min(data.len());
+        assert_eq!(
+            chunk.bytes,
+            data[offset.min(end)..end],
+            "offset {offset} len {len}"
+        );
+        assert_eq!(chunk.total_bytes, data.len() as u64);
+    }
+}
+
+#[test]
+fn artifacts_grandes_se_leen_por_tramos_sin_errores_de_borde() {
+    use merlin_ports::ArtifactStore;
+    let (_dir, path) = temp_db();
+    let store = open(&path);
+    let data = pattern(3 * 64 * 1024 + 123);
+    let id = block_on(store.put("shell.stdout", data.clone())).expect("put");
+    check_ranges(&store, &id, &data);
+}
+
+#[test]
+fn migrar_desde_v2_parte_los_artifacts_existentes_en_trozos() {
+    let (_dir, path) = temp_db();
+    let data = pattern(3 * 64 * 1024 + 123);
+    {
+        let conn = rusqlite_conn(&path);
+        conn.execute_batch(
+            "CREATE TABLE events (session_id TEXT NOT NULL, event_offset INTEGER NOT NULL CHECK (event_offset > 0), ts INTEGER NOT NULL, kind TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY (session_id, event_offset)) WITHOUT ROWID;
+             CREATE TABLE sessions (session_id TEXT PRIMARY KEY, last_offset INTEGER NOT NULL CHECK (last_offset > 0), seq INTEGER NOT NULL) WITHOUT ROWID;
+             CREATE UNIQUE INDEX sessions_by_seq ON sessions (seq);
+             CREATE TABLE artifacts (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, bytes BLOB NOT NULL);
+             PRAGMA user_version = 2;",
+        )
+        .expect("esquema v2");
+        conn.execute(
+            "INSERT INTO artifacts (kind, bytes) VALUES ('shell.stdout', ?1), ('vacío', x'')",
+            [&data],
+        )
+        .expect("artifacts v2");
+    }
+    use merlin_ports::{ArtifactId, ArtifactStore};
+    let store = open(&path);
+    check_ranges(&store, &ArtifactId("art-1".into()), &data);
+    let empty = block_on(store.get(&ArtifactId("art-2".into()), 0, 10)).expect("vacío");
+    assert!(empty.bytes.is_empty() && empty.total_bytes == 0);
+    let next = block_on(store.put("x", b"nuevo".to_vec())).expect("put");
+    assert_eq!(next.0, "art-3", "los handles no se reutilizan");
+}
+
 #[test]
 fn los_futures_son_send() {
     fn assert_send<T: Send>(_: &T) {}

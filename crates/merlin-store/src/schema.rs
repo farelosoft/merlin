@@ -32,7 +32,31 @@ const MIGRATIONS: &[&str] = &[
         kind  TEXT NOT NULL,
         bytes BLOB NOT NULL
     );",
+    // v3: el contenido de cada artifact en trozos de `ARTIFACT_CHUNK` bytes.
+    // Un blob único obligaba a SQLite a recorrer su cadena de páginas desde el
+    // principio en cada lectura: leerlo por tramos era cuadrático. Con trozos,
+    // un tramo cuesta su tamaño, esté donde esté.
+    "CREATE TABLE artifact_chunks (
+        artifact_id INTEGER NOT NULL REFERENCES artifacts (id),
+        seq         INTEGER NOT NULL CHECK (seq >= 0),
+        bytes       BLOB    NOT NULL,
+        PRIMARY KEY (artifact_id, seq)
+    );
+    ALTER TABLE artifacts ADD COLUMN total_bytes INTEGER NOT NULL DEFAULT 0;
+    WITH RECURSIVE parts (id, seq, start, total) AS (
+        SELECT id, 0, 1, length(bytes) FROM artifacts WHERE length(bytes) > 0
+        UNION ALL
+        SELECT id, seq + 1, start + 65536, total FROM parts WHERE start + 65536 <= total
+    )
+    INSERT INTO artifact_chunks (artifact_id, seq, bytes)
+    SELECT parts.id, parts.seq, substr(artifacts.bytes, parts.start, 65536)
+    FROM parts JOIN artifacts ON artifacts.id = parts.id;
+    UPDATE artifacts SET total_bytes = length(bytes);
+    ALTER TABLE artifacts DROP COLUMN bytes;",
 ];
+
+/// Tamaño de un trozo de artifact. Fijo: la migración v3 lo usa literal (65536).
+pub(crate) const ARTIFACT_CHUNK: usize = 64 * 1024;
 
 /// Versión de esquema que conoce este binario.
 pub(crate) fn current_version() -> i64 {

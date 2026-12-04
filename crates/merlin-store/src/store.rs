@@ -1,7 +1,7 @@
 //! `SqliteStore`: un hilo escritor y varios lectores sobre el mismo archivo.
 
 use crate::error::{closed, db, from_sql, to_sql};
-use crate::schema;
+use crate::schema::{self, ARTIFACT_CHUNK};
 use futures_channel::oneshot;
 use merlin_domain::SessionId;
 use merlin_ports::{
@@ -55,8 +55,8 @@ enum ReadJob {
     },
     GetArtifact {
         id: i64,
-        offset: i64,
-        len: i64,
+        offset: usize,
+        len: usize,
         reply: Reply<Option<ArtifactChunk>>,
     },
 }
@@ -214,15 +214,15 @@ impl ArtifactStore for SqliteStore {
             id.0.strip_prefix(ARTIFACT_PREFIX)
                 .and_then(|n| n.parse().ok())
                 .ok_or_else(not_found)?;
-        // substr de SQLite cuenta desde 1.
-        let offset = to_sql(offset, "offset")?.saturating_add(1);
+        // Más allá de lo que cabe en un blob de SQLite (< 2 GiB) no hay datos.
+        let offset = usize::try_from(offset).unwrap_or(usize::MAX);
         let (reply, rx) = oneshot::channel();
         submit(
             self.reads.as_ref(),
             ReadJob::GetArtifact {
                 id: rowid,
                 offset,
-                len: i64::try_from(len).unwrap_or(i64::MAX),
+                len,
                 reply,
             },
         )?;
@@ -280,7 +280,7 @@ fn writer_loop(mut conn: Connection, jobs: Receiver<WriteJob>) {
                 let _ = reply.send(append(&mut conn, &session, ts, &events));
             }
             WriteJob::PutArtifact { kind, bytes, reply } => {
-                let _ = reply.send(put_artifact(&conn, &kind, &bytes));
+                let _ = reply.send(put_artifact(&mut conn, &kind, &bytes));
             }
         }
     }
@@ -423,36 +423,80 @@ fn sessions(conn: &Connection) -> Result<Vec<SessionId>, PortError> {
     .collect()
 }
 
-fn put_artifact(conn: &Connection, kind: &str, bytes: &[u8]) -> Result<ArtifactId, PortError> {
-    conn.prepare_cached("INSERT INTO artifacts (kind, bytes) VALUES (?1, ?2)")
-        .and_then(|mut st| st.execute(params![kind, bytes]))
+fn put_artifact(conn: &mut Connection, kind: &str, bytes: &[u8]) -> Result<ArtifactId, PortError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db)?;
-    Ok(ArtifactId(format!(
-        "{ARTIFACT_PREFIX}{}",
-        conn.last_insert_rowid()
-    )))
+    let total = to_sql(bytes.len() as u64, "tamaño")?;
+    tx.prepare_cached("INSERT INTO artifacts (kind, total_bytes) VALUES (?1, ?2)")
+        .and_then(|mut st| st.execute(params![kind, total]))
+        .map_err(db)?;
+    let id = tx.last_insert_rowid();
+    {
+        let mut insert = tx
+            .prepare_cached(
+                "INSERT INTO artifact_chunks (artifact_id, seq, bytes) VALUES (?1, ?2, ?3)",
+            )
+            .map_err(db)?;
+        for (seq, chunk) in bytes.chunks(ARTIFACT_CHUNK).enumerate() {
+            insert
+                .execute(params![id, to_sql(seq as u64, "trozo")?, chunk])
+                .map_err(db)?;
+        }
+    }
+    tx.commit().map_err(db)?;
+    Ok(ArtifactId(format!("{ARTIFACT_PREFIX}{id}")))
 }
 
-/// `None` si el artifact no existe. Solo se lee el tramo pedido, no el blob entero.
+/// `None` si el artifact no existe. Lee solo los trozos que cubren el tramo.
 fn get_artifact(
     conn: &Connection,
     id: i64,
-    offset: i64,
-    len: i64,
+    offset: usize,
+    len: usize,
 ) -> Result<Option<ArtifactChunk>, PortError> {
-    conn.prepare_cached("SELECT substr(bytes, ?2, ?3), length(bytes) FROM artifacts WHERE id = ?1")
-        .and_then(|mut st| {
-            st.query_row(params![id, offset, len], |r| {
-                Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, i64>(1)?))
-            })
-            .optional()
-        })
-        .map_err(db)?
-        .map(|(bytes, total)| {
-            Ok(ArtifactChunk {
-                bytes: bytes.unwrap_or_default(),
-                total_bytes: from_sql(total, "tamaño")?,
-            })
-        })
-        .transpose()
+    let total = conn
+        .prepare_cached("SELECT total_bytes FROM artifacts WHERE id = ?1")
+        .and_then(|mut st| st.query_row([id], |r| r.get::<_, i64>(0)).optional())
+        .map_err(db)?;
+    let Some(total) = total else { return Ok(None) };
+    let total_bytes = from_sql(total, "tamaño")?;
+    let end = usize::try_from(total_bytes)
+        .unwrap_or(usize::MAX)
+        .min(offset.saturating_add(len));
+    let mut bytes = Vec::with_capacity(end.saturating_sub(offset));
+    if offset < end {
+        let first = offset / ARTIFACT_CHUNK;
+        let last = (end - 1) / ARTIFACT_CHUNK;
+        let mut st = conn
+            .prepare_cached(
+                "SELECT seq, bytes FROM artifact_chunks
+                 WHERE artifact_id = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq",
+            )
+            .map_err(db)?;
+        let mut rows = st
+            .query(params![
+                id,
+                to_sql(first as u64, "trozo")?,
+                to_sql(last as u64, "trozo")?
+            ])
+            .map_err(db)?;
+        while let Some(row) = rows.next().map_err(db)? {
+            let seq = usize::try_from(row.get::<_, i64>(0).map_err(db)?).unwrap_or(0);
+            let chunk: &[u8] = row
+                .get_ref(1)
+                .and_then(|v| v.as_blob().map_err(Into::into))
+                .map_err(db)?;
+            let base = seq * ARTIFACT_CHUNK;
+            let from = offset.saturating_sub(base).min(chunk.len());
+            let to = (end - base).min(chunk.len());
+            bytes.extend_from_slice(chunk.get(from..to).unwrap_or_default());
+        }
+        if bytes.len() != end - offset {
+            return Err(PortError::Other(format!(
+                "artifact {id} incompleto en la base"
+            )));
+        }
+    }
+    Ok(Some(ArtifactChunk { bytes, total_bytes }))
 }
