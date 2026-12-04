@@ -1,5 +1,12 @@
-//! `merlin`: CLI + TUI. En M0 solo responde `--version`, para que el CI mida
-//! desde ya el tamaño del binario y el tiempo de arranque.
+//! `merlin`: CLI. En M1, `merlin run "<tarea>"` resuelve una tarea sin TUI y
+//! deja la sesión en `~/.merlin/merlin.db`.
+//!
+//! `--version` no inicializa nada: el CI mide con él el tiempo de arranque.
+
+mod args;
+mod config;
+mod run;
+mod ui;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -7,20 +14,31 @@ use std::process::ExitCode;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
-    let arg = std::env::args().nth(1);
-    let mut out = std::io::stdout().lock();
-    let res = match arg.as_deref() {
-        Some("--version" | "-V") => writeln!(out, "merlin {VERSION}"),
-        _ => {
-            let mut err = std::io::stderr().lock();
-            let _ = writeln!(err, "uso: merlin --version");
-            return ExitCode::from(2);
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match args::parse(&argv) {
+        Ok(args::Command::Version) => {
+            let res = writeln!(std::io::stdout().lock(), "merlin {VERSION}");
+            // Una tubería cerrada (`merlin --version | head -0`) no es un error.
+            match res {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            }
         }
-    };
-    // Una tubería cerrada (`merlin --version | head -0`) no es un error del usuario.
-    match res {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
+        Ok(args::Command::Help) => {
+            let _ = write!(std::io::stdout().lock(), "{}", args::USAGE);
+            ExitCode::SUCCESS
+        }
+        Ok(args::Command::Run(opts)) => match run::run(opts) {
+            Ok(code) => code,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(msg) => {
+            let _ = write!(std::io::stderr().lock(), "merlin: {msg}\n\n{}", args::USAGE);
+            ExitCode::from(2)
+        }
     }
 }

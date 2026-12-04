@@ -1,0 +1,520 @@
+#![allow(clippy::expect_used)] // tests de integración
+//! El loop del agente con modelo guionizado, store en memoria y tools falsas.
+
+use merlin_core::{Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, Observer};
+use merlin_domain::{
+    Decision, PathPattern, PermissionClass, PermissionPolicy, Rule, SessionId, TurnFailure,
+    TurnState, Usage,
+};
+use merlin_ports::fakes::{MemEventStore, ScriptedModel, StepClock};
+use merlin_ports::{
+    Content, EventStore, ModelEvent, ModelResponse, ModelSink, Offset, PortError, StopReason,
+    ToolContext, ToolOutput, ToolPort, ToolSpec,
+};
+use merlin_protocol::Event;
+use pollster::block_on;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Tool falsa: devuelve `"<nombre>:<args>"`. Con `rendezvous`, cada llamada
+/// espera (en su propio hilo) a que llegue otra: solo termina si corren a la vez.
+#[derive(Debug)]
+struct FakeTool {
+    spec: ToolSpec,
+    runs: Arc<Mutex<Vec<String>>>,
+    rendezvous: Option<Arc<AtomicUsize>>,
+}
+
+fn tool(name: &str, class: PermissionClass, runs: &Arc<Mutex<Vec<String>>>) -> FakeTool {
+    FakeTool {
+        spec: ToolSpec {
+            name: name.into(),
+            description: "falsa".into(),
+            input_schema_json: "{}".into(),
+            class,
+        },
+        runs: Arc::clone(runs),
+        rendezvous: None,
+    }
+}
+
+impl ToolPort for FakeTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn paths(&self, args_json: &str) -> Result<Vec<String>, PortError> {
+        if args_json == "inválido" {
+            return Err(PortError::Invalid("argumentos inválidos".into()));
+        }
+        Ok(vec!["src/a.rs".into()])
+    }
+
+    async fn run(&self, _ctx: ToolContext<'_>, args_json: &str) -> Result<ToolOutput, PortError> {
+        self.runs
+            .lock()
+            .expect("lock")
+            .push(format!("{}:{args_json}", self.spec.name));
+        if let Some(count) = &self.rendezvous {
+            let count = Arc::clone(count);
+            let (tx, rx) = futures_channel::oneshot::channel();
+            std::thread::spawn(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                let start = std::time::Instant::now();
+                while count.load(Ordering::SeqCst) < 2 && start.elapsed() < Duration::from_secs(3) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let _ = tx.send(count.load(Ordering::SeqCst) >= 2);
+            });
+            let together = rx.await.unwrap_or(false);
+            assert!(together, "las tools no corrieron en paralelo");
+        }
+        let head = format!("{}:{args_json}", self.spec.name);
+        Ok(ToolOutput {
+            total_bytes: head.len() as u64,
+            head,
+            artifact: None,
+            is_error: false,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct Recorder {
+    deltas: Vec<String>,
+    events: Vec<Event>,
+}
+
+impl ModelSink for Recorder {
+    fn on_event(&mut self, ev: ModelEvent<'_>) {
+        if let ModelEvent::TextDelta(t) = ev {
+            self.deltas.push(t.to_owned());
+        }
+    }
+}
+
+impl Observer for Recorder {
+    fn on_stored(&mut self, ev: &Event) {
+        self.events.push(ev.clone());
+    }
+}
+
+/// Responde siempre lo mismo y anota lo que le preguntaron.
+#[derive(Debug)]
+struct FixedApprover {
+    answer: bool,
+    asked: Vec<String>,
+}
+
+impl Approver for FixedApprover {
+    async fn approve(&mut self, req: &ApprovalRequest<'_>) -> bool {
+        self.asked
+            .push(format!("{}:{}", req.tool, req.paths.join(",")));
+        self.answer
+    }
+}
+
+fn approver(answer: bool) -> FixedApprover {
+    FixedApprover {
+        answer,
+        asked: Vec::new(),
+    }
+}
+
+fn text(t: &str) -> ModelResponse {
+    ModelResponse {
+        content: vec![Content::Text {
+            text: t.into(),
+            signature: None,
+        }],
+        stop: StopReason::EndTurn,
+        usage: Usage {
+            input: 10,
+            output: 5,
+            ..Usage::default()
+        },
+    }
+}
+
+fn uses(calls: &[(&str, &str, &str)]) -> ModelResponse {
+    ModelResponse {
+        content: calls
+            .iter()
+            .enumerate()
+            .map(|(i, (id, name, args))| Content::ToolUse {
+                id: (*id).into(),
+                name: (*name).into(),
+                input_json: (*args).into(),
+                // Solo la primera lleva firma, como Gemini con llamadas paralelas.
+                signature: (i == 0).then(|| "FIRMA".into()),
+            })
+            .collect(),
+        stop: StopReason::ToolUse,
+        usage: Usage {
+            input: 10,
+            output: 5,
+            ..Usage::default()
+        },
+    }
+}
+
+struct Harness {
+    model: Arc<ScriptedModel>,
+    store: Arc<MemEventStore>,
+    clock: Arc<StepClock>,
+    runs: Arc<Mutex<Vec<String>>>,
+}
+
+/// Envoltorios para compartir los fakes entre el agente y el test.
+#[derive(Debug)]
+struct SharedModel(Arc<ScriptedModel>);
+impl merlin_ports::ModelPort for SharedModel {
+    fn provider(&self) -> &str {
+        self.0.provider()
+    }
+    fn capabilities(&self, model: &str) -> merlin_ports::Capabilities {
+        self.0.capabilities(model)
+    }
+    async fn complete<S: ModelSink>(
+        &self,
+        req: &merlin_ports::ModelRequest,
+        sink: &mut S,
+    ) -> Result<ModelResponse, PortError> {
+        self.0.complete(req, sink).await
+    }
+}
+
+#[derive(Debug)]
+struct SharedClock(Arc<StepClock>);
+impl merlin_ports::Clock for SharedClock {
+    fn now(&self) -> merlin_ports::UnixMillis {
+        self.0.now()
+    }
+    async fn sleep(&self, ms: u64) {
+        self.0.sleep(ms).await;
+    }
+}
+
+type TestAgent = Agent<SharedModel, FakeTool, MemEventStore, SharedClock>;
+
+fn harness(
+    script: Vec<Result<ModelResponse, PortError>>,
+    policy: PermissionPolicy,
+    config: AgentConfig,
+    extra: impl FnOnce(&Arc<Mutex<Vec<String>>>) -> Vec<FakeTool>,
+) -> (Harness, TestAgent, Recorder) {
+    let h = Harness {
+        model: Arc::new(ScriptedModel::new(script)),
+        store: Arc::new(MemEventStore::default()),
+        clock: Arc::new(StepClock::new(1_000, 1)),
+        runs: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut tools = vec![
+        tool("fs.read", PermissionClass::Read, &h.runs),
+        tool("fs.write", PermissionClass::Write, &h.runs),
+    ];
+    tools.extend(extra(&h.runs));
+    let mut rec = Recorder::default();
+    let agent = block_on(Agent::start(
+        AgentDeps {
+            model: SharedModel(Arc::clone(&h.model)),
+            tools,
+            store: Arc::clone(&h.store),
+            clock: SharedClock(Arc::clone(&h.clock)),
+        },
+        SessionId::from_u128(7),
+        std::env::temp_dir(),
+        policy,
+        AgentConfig {
+            model: "m".into(),
+            ..config
+        },
+        &mut rec,
+    ))
+    .expect("start");
+    (h, agent, rec)
+}
+
+fn kinds(rec: &Recorder) -> Vec<&'static str> {
+    rec.events.iter().map(Event::kind).collect()
+}
+
+#[test]
+fn respuesta_sin_tools_cierra_el_turno_y_queda_en_el_store() {
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(text("hola"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("saluda", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert_eq!(out.text, "hola");
+    assert_eq!(out.steps, 1);
+    assert_eq!(rec.deltas, ["hola"]);
+    assert_eq!(
+        kinds(&rec),
+        [
+            "SessionStarted",
+            "TurnStarted",
+            "ModelResponded",
+            "TurnFinished"
+        ]
+    );
+    // El store tiene exactamente lo que se mostró, en orden y decodificable.
+    let stored = block_on(h.store.read(SessionId::from_u128(7), Offset(1), 100)).expect("read");
+    let decoded: Vec<Event> = stored
+        .iter()
+        .map(|e| Event::decode(&e.payload).expect("decode"))
+        .collect();
+    assert_eq!(decoded, rec.events);
+    assert!(stored.iter().zip(&decoded).all(|(s, d)| s.kind == d.kind()));
+}
+
+#[test]
+fn tool_de_lectura_corre_sin_preguntar_y_el_resultado_vuelve_con_la_firma() {
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(uses(&[("u1", "fs.read", "{}")])), Ok(text("listo"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let mut ap = approver(false);
+    let out = block_on(agent.run_turn("lee", &mut ap, &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert!(ap.asked.is_empty(), "Read no pregunta");
+    assert_eq!(*h.runs.lock().expect("lock"), ["fs.read:{}"]);
+    let reqs = h.model.requests();
+    assert_eq!(reqs.len(), 2);
+    let second = &reqs[1].messages;
+    assert!(
+        matches!(&second[1].content[0], Content::ToolUse { signature: Some(s), .. } if s == "FIRMA")
+    );
+    assert_eq!(
+        second[2].content,
+        [Content::ToolResult {
+            id: "u1".into(),
+            content: "fs.read:{}".into(),
+            is_error: false
+        }]
+    );
+    assert_eq!(out.usage.input, 20, "suma el consumo de los dos pasos");
+}
+
+#[test]
+fn escritura_pregunta_y_si_el_usuario_rechaza_no_corre() {
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(uses(&[("u1", "fs.write", "{}")])), Ok(text("ok"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let mut ap = approver(false);
+    block_on(agent.run_turn("escribe", &mut ap, &mut rec)).expect("turno");
+    assert_eq!(ap.asked, ["fs.write:src/a.rs"]);
+    assert!(h.runs.lock().expect("lock").is_empty(), "no corrió");
+    assert!(rec.events.contains(&Event::ApprovalResolved {
+        call: merlin_domain::ToolCallId::new(1),
+        approved: false
+    }));
+    let result = &h.model.requests()[1].messages[2].content[0];
+    assert!(
+        matches!(result, Content::ToolResult { is_error: true, content, .. } if content.contains("no aprobó"))
+    );
+}
+
+#[test]
+fn escritura_aprobada_corre() {
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(uses(&[("u1", "fs.write", "{}")])), Ok(text("ok"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    block_on(agent.run_turn("escribe", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(*h.runs.lock().expect("lock"), ["fs.write:{}"]);
+}
+
+#[test]
+fn la_politica_deniega_sin_preguntar() {
+    let policy = PermissionPolicy::new(vec![Rule {
+        class: None,
+        tool: None,
+        path: Some(PathPattern::new("src/**")),
+        decision: Decision::Deny,
+    }]);
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(uses(&[("u1", "fs.read", "{}")])), Ok(text("ok"))],
+        policy,
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let mut ap = approver(true);
+    block_on(agent.run_turn("lee", &mut ap, &mut rec)).expect("turno");
+    assert!(ap.asked.is_empty());
+    assert!(h.runs.lock().expect("lock").is_empty());
+    let result = &h.model.requests()[1].messages[2].content[0];
+    assert!(
+        matches!(result, Content::ToolResult { is_error: true, content, .. } if content.contains("merlin.toml"))
+    );
+}
+
+#[test]
+fn tools_en_paralelo_corren_a_la_vez_y_responden_en_orden() {
+    let (h, mut agent, mut rec) = harness(
+        vec![
+            Ok(uses(&[("u1", "lenta", "1"), ("u2", "lenta", "2")])),
+            Ok(text("ok")),
+        ],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |runs| {
+            let mut t = tool("lenta", PermissionClass::Read, runs);
+            t.rendezvous = Some(Arc::new(AtomicUsize::new(0)));
+            vec![t]
+        },
+    );
+    let out = block_on(agent.run_turn("dos", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    let results: Vec<String> = h.model.requests()[1].messages[2]
+        .content
+        .iter()
+        .map(|c| match c {
+            Content::ToolResult { id, .. } => id.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    assert_eq!(results, ["u1", "u2"]);
+}
+
+#[test]
+fn tool_desconocida_o_args_invalidos_vuelven_como_error_al_modelo() {
+    let (h, mut agent, mut rec) = harness(
+        vec![
+            Ok(uses(&[
+                ("u1", "no.existe", "{}"),
+                ("u2", "fs.read", "inválido"),
+            ])),
+            Ok(text("ok")),
+        ],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert!(h.runs.lock().expect("lock").is_empty());
+    let msgs = &h.model.requests()[1].messages[2].content;
+    assert!(
+        msgs.iter()
+            .all(|c| matches!(c, Content::ToolResult { is_error: true, .. }))
+    );
+    assert!(!kinds(&rec).contains(&"ToolCallProposed"));
+}
+
+#[test]
+fn reintenta_errores_transitorios_con_espera() {
+    let (h, mut agent, mut rec) = harness(
+        vec![
+            Err(PortError::Unavailable("503".into())),
+            Err(PortError::RateLimited {
+                retry_after_ms: 7_000,
+            }),
+            Ok(text("por fin")),
+        ],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert_eq!(h.clock.slept(), [1_000, 7_000]);
+    assert_eq!(
+        kinds(&rec).iter().filter(|k| **k == "ModelRetry").count(),
+        2
+    );
+}
+
+#[test]
+fn error_definitivo_del_modelo_falla_el_turno_sin_romper_el_agente() {
+    let (h, mut agent, mut rec) = harness(
+        vec![
+            Err(PortError::Unauthorized("key inválida".into())),
+            Ok(text("segundo turno")),
+        ],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
+    assert!(
+        matches!(out.state, TurnState::Failed(TurnFailure::Error(ref m)) if m.contains("key inválida"))
+    );
+    assert!(
+        h.clock.slept().is_empty(),
+        "no se reintenta lo no reintentable"
+    );
+    let out = block_on(agent.run_turn("otra vez", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+}
+
+#[test]
+fn se_agotan_los_reintentos() {
+    let (_h, mut agent, mut rec) = harness(
+        vec![
+            Err(PortError::Unavailable("1".into())),
+            Err(PortError::Unavailable("2".into())),
+            Err(PortError::Unavailable("3".into())),
+        ],
+        PermissionPolicy::default(),
+        AgentConfig {
+            max_retries: 2,
+            ..AgentConfig::default()
+        },
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
+    assert!(matches!(
+        out.state,
+        TurnState::Failed(TurnFailure::Error(_))
+    ));
+}
+
+#[test]
+fn limite_de_pasos() {
+    let (_h, mut agent, mut rec) = harness(
+        vec![
+            Ok(uses(&[("u1", "fs.read", "{}")])),
+            Ok(uses(&[("u2", "fs.read", "{}")])),
+            Ok(uses(&[("u3", "fs.read", "{}")])),
+        ],
+        PermissionPolicy::default(),
+        AgentConfig {
+            max_steps: 2,
+            ..AgentConfig::default()
+        },
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Failed(TurnFailure::StepLimit));
+    assert_eq!(out.steps, 2);
+    assert_eq!(kinds(&rec).last(), Some(&"TurnFinished"));
+}
+
+#[test]
+fn contexto_casi_lleno_corta_el_turno() {
+    let mut big = uses(&[("u1", "fs.read", "{}")]);
+    big.usage.input = 190_000; // ventana del fake: 200k
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(big)],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
+    assert!(
+        matches!(out.state, TurnState::Failed(TurnFailure::Error(ref m)) if m.contains("contexto"))
+    );
+    assert!(h.runs.lock().expect("lock").is_empty());
+}

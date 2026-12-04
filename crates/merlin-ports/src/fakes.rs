@@ -11,11 +11,13 @@ fn lock<T>(m: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, PortError> {
         .map_err(|_| PortError::Other("mutex envenenado".into()))
 }
 
-/// Reloj que avanza `step` ms en cada lectura.
+/// Reloj que avanza `step` ms en cada lectura. `sleep` no espera: adelanta
+/// el reloj y anota cuánto se pidió.
 #[derive(Debug)]
 pub struct StepClock {
     now: AtomicU64,
     step: u64,
+    slept: Mutex<Vec<u64>>,
 }
 
 impl StepClock {
@@ -23,13 +25,26 @@ impl StepClock {
         Self {
             now: AtomicU64::new(start),
             step,
+            slept: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Esperas pedidas, en orden.
+    pub fn slept(&self) -> Vec<u64> {
+        lock(&self.slept).map(|s| s.clone()).unwrap_or_default()
     }
 }
 
 impl Clock for StepClock {
     fn now(&self) -> UnixMillis {
         UnixMillis(self.now.fetch_add(self.step, Ordering::Relaxed))
+    }
+
+    async fn sleep(&self, ms: u64) {
+        self.now.fetch_add(ms, Ordering::Relaxed);
+        if let Ok(mut s) = lock(&self.slept) {
+            s.push(ms);
+        }
     }
 }
 

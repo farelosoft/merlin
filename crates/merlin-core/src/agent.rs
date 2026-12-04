@@ -1,0 +1,569 @@
+//! El loop del agente.
+
+use crate::context::system_blocks;
+use futures_util::future::join_all;
+use merlin_domain::{
+    Decision, DomainError, PermissionClass, PermissionPolicy, Session, SessionId, ToolCallId,
+    ToolRequest, TurnId, TurnState, Usage,
+};
+use merlin_ports::{
+    Block, Clock, Content, EventStore, Message, ModelPort, ModelRequest, ModelResponse, ModelSink,
+    PortError, Role, StopReason, ToolContext, ToolOutput, ToolPort, ToolSpec,
+};
+use merlin_protocol::{Event, PROTOCOL_VERSION, ProtocolError};
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Espera máxima entre reintentos del modelo.
+const MAX_BACKOFF_MS: u64 = 30_000;
+/// Un error que vuelve al dominio como motivo de fallo se recorta.
+const MAX_REASON_BYTES: usize = 300;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentConfig {
+    pub model: String,
+    /// Llamadas al modelo por turno antes de cortar.
+    pub max_steps: u32,
+    pub max_tokens: u32,
+    pub thinking_tokens: Option<u32>,
+    /// Bytes de una salida de tool que ve el modelo; el resto, por artifact.
+    pub head_bytes: usize,
+    /// Tiempo máximo de una tool (shell).
+    pub tool_timeout_ms: u64,
+    /// Reintentos ante errores reintentables del modelo (429, 5xx, cortes).
+    pub max_retries: u32,
+    /// Fracción de la ventana de contexto a partir de la cual se corta el
+    /// turno. Sin compactación todavía: mejor un error claro que un 400.
+    pub context_limit: f32,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            max_steps: 40,
+            max_tokens: 16_384,
+            thinking_tokens: None,
+            head_bytes: 16 * 1024,
+            tool_timeout_ms: 120_000,
+            max_retries: 4,
+            context_limit: 0.85,
+        }
+    }
+}
+
+/// Lo que se pregunta al humano cuando la política dice `Ask`.
+#[derive(Debug, Clone, Copy)]
+pub struct ApprovalRequest<'a> {
+    pub tool: &'a str,
+    pub class: PermissionClass,
+    pub paths: &'a [String],
+    pub args_json: &'a str,
+}
+
+pub trait Approver: Send {
+    fn approve(&mut self, req: &ApprovalRequest<'_>) -> impl Future<Output = bool> + Send;
+}
+
+/// Recibe los deltas del streaming (vía `ModelSink`) y cada evento ya
+/// guardado en el store.
+pub trait Observer: ModelSink {
+    fn on_stored(&mut self, ev: &Event);
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CoreError {
+    /// No se pudo guardar en el store: sin fuente de verdad no se sigue.
+    #[error("store: {0}")]
+    Store(#[from] PortError),
+    #[error(transparent)]
+    Domain(#[from] DomainError),
+    #[error(transparent)]
+    Protocol(#[from] ProtocolError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnOutcome {
+    pub turn: TurnId,
+    pub state: TurnState,
+    /// Texto final del modelo (sin el pensamiento).
+    pub text: String,
+    pub usage: Usage,
+    pub steps: u32,
+    /// Motivo de parada del último paso (p. ej. `MaxTokens` si se cortó).
+    pub last_stop: Option<StopReason>,
+}
+
+/// Dependencias del agente (adaptadores ya construidos).
+#[derive(Debug)]
+pub struct AgentDeps<M, T, E, C> {
+    pub model: M,
+    pub tools: Vec<T>,
+    pub store: Arc<E>,
+    pub clock: C,
+}
+
+#[derive(Debug)]
+pub struct Agent<M, T, E, C> {
+    model: M,
+    tools: Vec<T>,
+    store: Arc<E>,
+    clock: C,
+    policy: PermissionPolicy,
+    config: AgentConfig,
+    workspace: PathBuf,
+    system: Vec<Block>,
+    specs: Vec<ToolSpec>,
+    session: Session,
+    messages: Vec<Message>,
+}
+
+struct Planned {
+    slot: usize,
+    call: ToolCallId,
+    tool: usize,
+    tool_use_id: String,
+    args: String,
+}
+
+impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
+    /// Abre una sesión nueva y registra `SessionStarted`.
+    pub async fn start<O: Observer>(
+        deps: AgentDeps<M, T, E, C>,
+        id: SessionId,
+        workspace: PathBuf,
+        policy: PermissionPolicy,
+        config: AgentConfig,
+        obs: &mut O,
+    ) -> Result<Self, CoreError> {
+        let specs = deps.tools.iter().map(|t| t.spec().clone()).collect();
+        let agent = Self {
+            system: system_blocks(&workspace),
+            model: deps.model,
+            tools: deps.tools,
+            store: deps.store,
+            clock: deps.clock,
+            policy,
+            config,
+            workspace,
+            specs,
+            session: Session::new(id),
+            messages: Vec::new(),
+        };
+        agent
+            .emit(
+                Event::SessionStarted {
+                    protocol: PROTOCOL_VERSION,
+                    workspace: agent.workspace.display().to_string(),
+                    provider: agent.model.provider().to_owned(),
+                    model: agent.config.model.clone(),
+                },
+                obs,
+            )
+            .await?;
+        Ok(agent)
+    }
+
+    pub fn session_id(&self) -> SessionId {
+        self.session.id
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// Ejecuta un turno completo. Los fallos del modelo o el límite de pasos
+    /// cierran el turno como `Failed` (no son `Err`); `Err` es solo cuando no
+    /// se puede registrar en el store o se rompe una regla del dominio.
+    pub async fn run_turn<A: Approver, O: Observer>(
+        &mut self,
+        prompt: &str,
+        approver: &mut A,
+        obs: &mut O,
+    ) -> Result<TurnOutcome, CoreError> {
+        let turn = self.session.start_turn(self.config.max_steps)?;
+        self.emit(
+            Event::TurnStarted {
+                turn,
+                prompt: prompt.to_owned(),
+            },
+            obs,
+        )
+        .await?;
+        self.messages.push(Message {
+            role: Role::User,
+            content: vec![Content::Text {
+                text: prompt.to_owned(),
+                signature: None,
+            }],
+        });
+
+        let mut usage = Usage::default();
+        let mut last_stop = None;
+        loop {
+            let step = match self.session.open_turn_mut()?.begin_step() {
+                Ok(step) => step,
+                // El dominio ya cerró el turno como Failed(StepLimit).
+                Err(DomainError::StepLimit(_)) => {
+                    return self.close(turn, usage, String::new(), last_stop, obs).await;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let resp = match self.complete(turn, obs).await? {
+                Ok(resp) => resp,
+                Err(e) => {
+                    self.session.open_turn_mut()?.fail(short(&e.to_string()))?;
+                    return self.close(turn, usage, String::new(), last_stop, obs).await;
+                }
+            };
+            usage += resp.usage;
+            last_stop = Some(resp.stop);
+            self.emit(
+                Event::ModelResponded {
+                    turn,
+                    step,
+                    content: resp.content.clone(),
+                    stop: resp.stop,
+                    usage: resp.usage,
+                },
+                obs,
+            )
+            .await?;
+            self.messages.push(Message {
+                role: Role::Assistant,
+                content: resp.content.clone(),
+            });
+
+            let uses: Vec<(String, String, String)> = resp
+                .content
+                .iter()
+                .filter_map(|c| match c {
+                    Content::ToolUse {
+                        id,
+                        name,
+                        input_json,
+                        ..
+                    } => Some((id.clone(), name.clone(), input_json.clone())),
+                    _ => None,
+                })
+                .collect();
+            if uses.is_empty() {
+                self.session.open_turn_mut()?.finish()?;
+                return self
+                    .close(turn, usage, final_text(&resp), last_stop, obs)
+                    .await;
+            }
+            if self.context_full(&resp) {
+                self.session.open_turn_mut()?.fail(
+                    "el contexto está casi lleno y la compactación aún no existe; empieza otra sesión"
+                        .into(),
+                )?;
+                return self.close(turn, usage, String::new(), last_stop, obs).await;
+            }
+            let results = self.run_tools(turn, &uses, approver, obs).await?;
+            self.messages.push(Message {
+                role: Role::User,
+                content: results,
+            });
+        }
+    }
+
+    fn context_full(&self, resp: &ModelResponse) -> bool {
+        let window = f64::from(self.model.capabilities(&self.config.model).ctx_window);
+        let used = resp.usage.input.saturating_add(resp.usage.cache_read) as f64;
+        window > 0.0 && used >= window * f64::from(self.config.context_limit)
+    }
+
+    /// Llama al modelo reintentando lo reintentable. `Ok(Err(_))` = el modelo
+    /// falló de forma definitiva (cierra el turno, no el agente).
+    async fn complete<O: Observer>(
+        &self,
+        turn: TurnId,
+        obs: &mut O,
+    ) -> Result<Result<ModelResponse, PortError>, CoreError> {
+        let req = ModelRequest {
+            model: self.config.model.clone(),
+            system: self.system.clone(),
+            tools: self.specs.clone(),
+            messages: self.messages.clone(),
+            max_tokens: self.config.max_tokens,
+            thinking_tokens: self.config.thinking_tokens,
+        };
+        let mut attempt = 0u32;
+        loop {
+            match self.model.complete(&req, obs).await {
+                Ok(resp) => return Ok(Ok(resp)),
+                Err(e) if e.is_retryable() && attempt < self.config.max_retries => {
+                    attempt += 1;
+                    let wait_ms = match e {
+                        PortError::RateLimited { retry_after_ms } => {
+                            retry_after_ms.min(MAX_BACKOFF_MS)
+                        }
+                        _ => backoff_ms(attempt),
+                    };
+                    self.emit(
+                        Event::ModelRetry {
+                            turn,
+                            attempt,
+                            error: short(&e.to_string()),
+                            wait_ms,
+                        },
+                        obs,
+                    )
+                    .await?;
+                    self.clock.sleep(wait_ms).await;
+                }
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+    }
+
+    /// Propone cada tool use al dominio, pide aprobación si toca, corre en
+    /// paralelo las aprobadas y devuelve los resultados en el orden pedido.
+    async fn run_tools<A: Approver, O: Observer>(
+        &mut self,
+        turn: TurnId,
+        uses: &[(String, String, String)],
+        approver: &mut A,
+        obs: &mut O,
+    ) -> Result<Vec<Content>, CoreError> {
+        let mut results: Vec<Option<Content>> = vec![None; uses.len()];
+        let mut planned = Vec::new();
+        for (slot, (use_id, name, args)) in uses.iter().enumerate() {
+            let Some(idx) = self.tools.iter().position(|t| t.spec().name == *name) else {
+                results[slot] = Some(tool_result(
+                    use_id,
+                    &format!("no existe la tool `{name}`"),
+                    true,
+                ));
+                continue;
+            };
+            let class = self.tools[idx].spec().class;
+            let paths = match self.tools[idx].paths(args) {
+                Ok(p) => p,
+                Err(e) => {
+                    results[slot] = Some(tool_result(use_id, &e.to_string(), true));
+                    continue;
+                }
+            };
+            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let (call, decision) = self.session.propose_tool(
+                &self.policy,
+                &ToolRequest {
+                    tool: name,
+                    class,
+                    paths: &refs,
+                },
+                args.clone(),
+            )?;
+            self.emit(
+                Event::ToolCallProposed {
+                    turn,
+                    call,
+                    tool_use_id: use_id.clone(),
+                    tool: name.clone(),
+                    class,
+                    args_json: args.clone(),
+                    paths: paths.clone(),
+                    decision,
+                },
+                obs,
+            )
+            .await?;
+            let approved = match decision {
+                Decision::Allow => true,
+                Decision::Deny => false,
+                Decision::Ask => {
+                    let ok = approver
+                        .approve(&ApprovalRequest {
+                            tool: name,
+                            class,
+                            paths: &paths,
+                            args_json: args,
+                        })
+                        .await;
+                    self.session.open_turn_mut()?.resolve_approval(call, ok)?;
+                    self.emit(Event::ApprovalResolved { call, approved: ok }, obs)
+                        .await?;
+                    ok
+                }
+            };
+            if !approved {
+                let why = if decision == Decision::Deny {
+                    "denegada por la política del repositorio (merlin.toml)"
+                } else {
+                    "el usuario no aprobó esta llamada"
+                };
+                let out = ToolOutput {
+                    head: why.to_owned(),
+                    artifact: None,
+                    total_bytes: why.len() as u64,
+                    is_error: true,
+                };
+                self.finished(call, use_id, &out, obs).await?;
+                results[slot] = Some(tool_result(use_id, why, true));
+                continue;
+            }
+            self.session.open_turn_mut()?.start_call(call)?;
+            planned.push(Planned {
+                slot,
+                call,
+                tool: idx,
+                tool_use_id: use_id.clone(),
+                args: args.clone(),
+            });
+        }
+
+        let ctx = ToolContext {
+            workspace: &self.workspace,
+            head_bytes: self.config.head_bytes,
+            timeout_ms: self.config.tool_timeout_ms,
+        };
+        let outputs = join_all(planned.iter().map(|p| self.tools[p.tool].run(ctx, &p.args))).await;
+
+        for (p, out) in planned.into_iter().zip(outputs) {
+            let out = out.unwrap_or_else(|e| {
+                let head = e.to_string();
+                ToolOutput {
+                    total_bytes: head.len() as u64,
+                    head,
+                    artifact: None,
+                    is_error: true,
+                }
+            });
+            let result = if out.is_error {
+                Err(short(&out.head))
+            } else {
+                Ok(())
+            };
+            self.session.open_turn_mut()?.finish_call(p.call, result)?;
+            self.finished(p.call, &p.tool_use_id, &out, obs).await?;
+            results[p.slot] = Some(tool_result(&p.tool_use_id, &out.head, out.is_error));
+        }
+        Ok(results.into_iter().flatten().collect())
+    }
+
+    async fn finished<O: Observer>(
+        &self,
+        call: ToolCallId,
+        tool_use_id: &str,
+        out: &ToolOutput,
+        obs: &mut O,
+    ) -> Result<(), CoreError> {
+        self.emit(
+            Event::ToolCallFinished {
+                call,
+                tool_use_id: tool_use_id.to_owned(),
+                head: out.head.clone(),
+                artifact: out.artifact.clone(),
+                total_bytes: out.total_bytes,
+                is_error: out.is_error,
+            },
+            obs,
+        )
+        .await
+    }
+
+    async fn close<O: Observer>(
+        &self,
+        turn: TurnId,
+        usage: Usage,
+        text: String,
+        last_stop: Option<StopReason>,
+        obs: &mut O,
+    ) -> Result<TurnOutcome, CoreError> {
+        let t = self
+            .session
+            .turns()
+            .iter()
+            .find(|t| t.id == turn)
+            .ok_or(DomainError::NoOpenTurn)?;
+        let state = t.state().clone();
+        let steps = t.steps();
+        self.emit(
+            Event::TurnFinished {
+                turn,
+                state: state.clone(),
+                usage,
+            },
+            obs,
+        )
+        .await?;
+        Ok(TurnOutcome {
+            turn,
+            state,
+            text,
+            usage,
+            steps,
+            last_stop,
+        })
+    }
+
+    /// Guarda el evento y solo después lo muestra.
+    async fn emit<O: Observer>(&self, ev: Event, obs: &mut O) -> Result<(), CoreError> {
+        let bytes = ev.encode()?;
+        self.store
+            .append(self.session.id, self.clock.now(), &[(ev.kind(), &bytes)])
+            .await?;
+        obs.on_stored(&ev);
+        Ok(())
+    }
+}
+
+fn tool_result(id: &str, content: &str, is_error: bool) -> Content {
+    Content::ToolResult {
+        id: id.to_owned(),
+        content: content.to_owned(),
+        is_error,
+    }
+}
+
+fn final_text(resp: &ModelResponse) -> String {
+    resp.content
+        .iter()
+        .filter_map(|c| match c {
+            Content::Text { text, .. } if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 1 s, 2 s, 4 s… hasta 30 s.
+fn backoff_ms(attempt: u32) -> u64 {
+    1_000u64
+        .saturating_mul(1u64 << attempt.saturating_sub(1).min(16))
+        .min(MAX_BACKOFF_MS)
+}
+
+fn short(s: &str) -> String {
+    if s.len() <= MAX_REASON_BYTES {
+        return s.to_owned();
+    }
+    let mut cut = MAX_REASON_BYTES;
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}…", &s[..cut])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_crece_y_se_acota() {
+        assert_eq!(
+            (1..=7).map(backoff_ms).collect::<Vec<_>>(),
+            [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]
+        );
+    }
+
+    #[test]
+    fn short_respeta_utf8() {
+        let s = "ñ".repeat(400);
+        let r = short(&s);
+        assert!(r.ends_with('…') && r.len() <= MAX_REASON_BYTES + 3);
+    }
+}
