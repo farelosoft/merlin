@@ -38,3 +38,9 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+
+# webpki-roots es la lista de CAs de Mozilla (datos, no código), bajo
+# CDLA-Permissive-2.0: permisiva y compatible. Excepción solo para ese crate.
+[[licenses.exceptions]]
+crate = "webpki-roots"
+allow = ["CDLA-Permissive-2.0"]
