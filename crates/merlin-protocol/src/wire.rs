@@ -1,0 +1,513 @@
+//! Protocolo del socket del daemon (v1).
+//!
+//! - **Frames:** 4 bytes big-endian con el largo del cuerpo y luego el cuerpo.
+//!   Un largo mayor que [`MAX_FRAME`] es un error: nadie reserva memoria a
+//!   ciegas por un header roto o malicioso.
+//! - **Codec:** MessagePack por defecto; JSON para depurar. El servidor lo
+//!   detecta en el primer frame del cliente ([`Codec::sniff`]) y responde igual.
+//! - **Eventos:** viajan con los mismos bytes JSON que guarda el store
+//!   ([`EventFrame::payload`]). El replay no decodifica ni recodifica nada:
+//!   lee del store y escribe en el socket.
+//! - **Deltas:** el texto en streaming ([`ServerMsg::Delta`]) no se persiste ni
+//!   tiene offset; tras reconectar llega compactado en `ModelResponded`.
+//! - **Aprobaciones:** un `ToolCallProposed` con decisión `Ask` sin su
+//!   `ApprovalResolved` es una aprobación pendiente; un frontend que reconecta
+//!   la reconstruye desde el replay, sin evento aparte.
+//!
+//! Este módulo no hace I/O asíncrona: da el codec y helpers sobre
+//! `Read`/`Write`, y el daemon arma su lectura async con [`frame_len`] y
+//! [`Codec::decode`].
+
+use crate::{Event, PROTOCOL_VERSION, ProtocolError};
+use merlin_domain::{SessionId, ToolCallId, TurnId};
+use merlin_ports::{Offset, UnixMillis};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::io::{self, Read, Write};
+
+/// Tope de un frame. Holgado para una respuesta grande del modelo (las
+/// salidas de tools grandes van por artifact y no viajan enteras).
+pub const MAX_FRAME: usize = 64 << 20;
+
+/// Del frontend al daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ClientMsg {
+    /// Primer mensaje de toda conexión.
+    Hello {
+        protocol: u32,
+        client: String,
+    },
+    /// Abre una sesión nueva en `workspace`; responde `SessionCreated`.
+    NewSession {
+        workspace: String,
+        #[serde(default)]
+        model: Option<String>,
+    },
+    /// Replay desde `from` (inclusive) y luego eventos en vivo.
+    Subscribe {
+        session: SessionId,
+        from: Offset,
+    },
+    Unsubscribe {
+        session: SessionId,
+    },
+    SendMessage {
+        session: SessionId,
+        text: String,
+    },
+    Approve {
+        session: SessionId,
+        call: ToolCallId,
+    },
+    Deny {
+        session: SessionId,
+        call: ToolCallId,
+    },
+    /// Corta el turno en curso (y mata los procesos que haya lanzado).
+    Cancel {
+        session: SessionId,
+    },
+    ListSessions,
+}
+
+/// Del daemon al frontend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ServerMsg {
+    Welcome {
+        protocol: u32,
+        server: String,
+    },
+    /// Versión mayor distinta: el daemon cierra la conexión después.
+    Incompatible {
+        protocol: u32,
+    },
+    SessionCreated {
+        session: SessionId,
+    },
+    Event(EventFrame),
+    /// Texto en streaming de un paso del modelo; solo en vivo.
+    Delta {
+        session: SessionId,
+        turn: TurnId,
+        thinking: bool,
+        text: String,
+    },
+    /// El cliente se atrasó y se perdió eventos en vivo: debe volver a
+    /// suscribirse desde su último offset (replay desde el store).
+    Lagged {
+        session: SessionId,
+        last: Offset,
+    },
+    Sessions {
+        sessions: Vec<SessionInfo>,
+    },
+    /// Error de un comando (sesión desconocida, aprobación ya resuelta…).
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventFrame {
+    pub session: SessionId,
+    pub offset: Offset,
+    pub ts: UnixMillis,
+    /// Nombre del evento, para filtrar sin decodificar el payload.
+    pub kind: String,
+    /// El evento en JSON, tal como está en el store.
+    #[serde(with = "serde_bytes")]
+    pub payload: Vec<u8>,
+}
+
+impl EventFrame {
+    pub fn event(&self) -> Result<Event, ProtocolError> {
+        Event::decode(&self.payload)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub session: SessionId,
+    pub last_offset: Offset,
+}
+
+impl ClientMsg {
+    pub fn hello(client: impl Into<String>) -> Self {
+        ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            client: client.into(),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WireError {
+    #[error("E/S del socket: {0}")]
+    Io(#[from] io::Error),
+    #[error("frame de {len} bytes supera el máximo de {MAX_FRAME}")]
+    TooLarge { len: usize },
+    #[error("la conexión se cortó a mitad de un frame")]
+    Truncated,
+    #[error("frame inválido: {0}")]
+    Decode(String),
+    #[error("no se pudo codificar el mensaje: {0}")]
+    Encode(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    MsgPack,
+    Json,
+}
+
+impl Codec {
+    /// Un cuerpo JSON empieza con `{` o `"` (variante sin campos); en
+    /// MessagePack esos bytes no abren ningún mensaje válido.
+    pub fn sniff(body: &[u8]) -> Codec {
+        match body.iter().find(|b| !b.is_ascii_whitespace()) {
+            Some(b'{' | b'"') => Codec::Json,
+            _ => Codec::MsgPack,
+        }
+    }
+
+    /// Escribe header + cuerpo al final de `out` (sin vaciarlo: se pueden
+    /// acumular varios frames y mandarlos con una sola escritura).
+    pub fn encode<T: Serialize>(self, msg: &T, out: &mut Vec<u8>) -> Result<(), WireError> {
+        let start = out.len();
+        out.extend_from_slice(&[0; 4]);
+        match self {
+            Codec::MsgPack => rmp_serde::encode::write_named(out, msg)
+                .map_err(|e| WireError::Encode(e.to_string()))?,
+            Codec::Json => serde_json::to_writer(&mut *out, msg)
+                .map_err(|e| WireError::Encode(e.to_string()))?,
+        }
+        let len = out.len() - start - 4;
+        if len > MAX_FRAME {
+            out.truncate(start);
+            return Err(WireError::TooLarge { len });
+        }
+        let header = u32::try_from(len)
+            .map_err(|_| WireError::TooLarge { len })?
+            .to_be_bytes();
+        if let Some(h) = out.get_mut(start..start + 4) {
+            h.copy_from_slice(&header);
+        }
+        Ok(())
+    }
+
+    pub fn decode<T: DeserializeOwned>(self, body: &[u8]) -> Result<T, WireError> {
+        match self {
+            Codec::MsgPack => {
+                rmp_serde::from_slice(body).map_err(|e| WireError::Decode(e.to_string()))
+            }
+            Codec::Json => {
+                serde_json::from_slice(body).map_err(|e| WireError::Decode(e.to_string()))
+            }
+        }
+    }
+}
+
+/// Largo del cuerpo según el header, validado contra [`MAX_FRAME`].
+pub fn frame_len(header: [u8; 4]) -> Result<usize, WireError> {
+    let len = usize::try_from(u32::from_be_bytes(header))
+        .map_err(|_| WireError::TooLarge { len: usize::MAX })?;
+    if len > MAX_FRAME {
+        return Err(WireError::TooLarge { len });
+    }
+    Ok(len)
+}
+
+/// Lee el cuerpo de un frame. `Ok(None)` si la conexión se cerró limpia
+/// entre frames.
+pub fn read_body<R: Read>(r: &mut R, buf: &mut Vec<u8>) -> Result<Option<()>, WireError> {
+    let mut header = [0u8; 4];
+    let mut got = 0;
+    while got < 4 {
+        let n = match r.read(header.get_mut(got..).unwrap_or_default()) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if n == 0 {
+            return if got == 0 {
+                Ok(None)
+            } else {
+                Err(WireError::Truncated)
+            };
+        }
+        got += n;
+    }
+    let len = frame_len(header)?;
+    buf.clear();
+    buf.resize(len, 0);
+    r.read_exact(buf).map_err(|e| match e.kind() {
+        io::ErrorKind::UnexpectedEof => WireError::Truncated,
+        _ => WireError::Io(e),
+    })?;
+    Ok(Some(()))
+}
+
+/// Lee y decodifica un frame entero (clientes síncronos, tests).
+pub fn read_frame<R: Read, T: DeserializeOwned>(
+    codec: Codec,
+    r: &mut R,
+) -> Result<Option<T>, WireError> {
+    let mut buf = Vec::new();
+    match read_body(r, &mut buf)? {
+        Some(()) => codec.decode(&buf).map(Some),
+        None => Ok(None),
+    }
+}
+
+pub fn write_frame<W: Write, T: Serialize>(
+    codec: Codec,
+    w: &mut W,
+    msg: &T,
+) -> Result<(), WireError> {
+    let mut out = Vec::new();
+    codec.encode(msg, &mut out)?;
+    w.write_all(&out)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merlin_domain::{TurnState, Usage};
+    use std::io::Cursor;
+
+    fn sid() -> SessionId {
+        SessionId::from_u128(7)
+    }
+
+    fn client_msgs() -> Vec<ClientMsg> {
+        vec![
+            ClientMsg::hello("tui"),
+            ClientMsg::NewSession {
+                workspace: "/ws".into(),
+                model: Some("gemini-4-hydrogen".into()),
+            },
+            ClientMsg::NewSession {
+                workspace: "/ws".into(),
+                model: None,
+            },
+            ClientMsg::Subscribe {
+                session: sid(),
+                from: Offset(1),
+            },
+            ClientMsg::Unsubscribe { session: sid() },
+            ClientMsg::SendMessage {
+                session: sid(),
+                text: "arregla el test ñandú 🦔".into(),
+            },
+            ClientMsg::Approve {
+                session: sid(),
+                call: ToolCallId::new(3),
+            },
+            ClientMsg::Deny {
+                session: sid(),
+                call: ToolCallId::new(4),
+            },
+            ClientMsg::Cancel { session: sid() },
+            ClientMsg::ListSessions,
+        ]
+    }
+
+    fn server_msgs() -> Vec<ServerMsg> {
+        let ev = Event::TurnFinished {
+            turn: TurnId::new(1),
+            state: TurnState::Finished,
+            usage: Usage::default(),
+        };
+        vec![
+            ServerMsg::Welcome {
+                protocol: PROTOCOL_VERSION,
+                server: "merlind 0.1".into(),
+            },
+            ServerMsg::Incompatible { protocol: 2 },
+            ServerMsg::SessionCreated { session: sid() },
+            ServerMsg::Event(EventFrame {
+                session: sid(),
+                offset: Offset(9),
+                ts: UnixMillis(1_700_000_000_000),
+                kind: ev.kind().into(),
+                payload: ev.encode().expect("encode"),
+            }),
+            ServerMsg::Delta {
+                session: sid(),
+                turn: TurnId::new(1),
+                thinking: true,
+                text: "pienso".into(),
+            },
+            ServerMsg::Lagged {
+                session: sid(),
+                last: Offset(42),
+            },
+            ServerMsg::Sessions {
+                sessions: vec![SessionInfo {
+                    session: sid(),
+                    last_offset: Offset(42),
+                }],
+            },
+            ServerMsg::Error {
+                message: "sesión desconocida".into(),
+            },
+        ]
+    }
+
+    fn roundtrip<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(msgs: Vec<T>) {
+        for codec in [Codec::MsgPack, Codec::Json] {
+            let mut out = Vec::new();
+            for m in &msgs {
+                codec.encode(m, &mut out).expect("encode");
+            }
+            let mut r = Cursor::new(out);
+            for m in &msgs {
+                let got: T = read_frame(codec, &mut r).expect("read").expect("frame");
+                assert_eq!(&got, m, "{codec:?}");
+            }
+            assert!(read_frame::<_, T>(codec, &mut r).expect("eof").is_none());
+        }
+    }
+
+    #[test]
+    fn ida_y_vuelta_de_todos_los_mensajes_en_ambos_codecs() {
+        roundtrip(client_msgs());
+        roundtrip(server_msgs());
+    }
+
+    #[test]
+    fn el_evento_viaja_con_los_bytes_del_store() {
+        let ServerMsg::Event(frame) = &server_msgs()[3] else {
+            unreachable!()
+        };
+        assert!(matches!(
+            frame.event().expect("event"),
+            Event::TurnFinished { .. }
+        ));
+        // En MessagePack el payload va como binario, no como array de enteros.
+        let mut out = Vec::new();
+        Codec::MsgPack
+            .encode(&server_msgs()[3], &mut out)
+            .expect("encode");
+        assert!(out.len() < frame.payload.len() + 128, "{}", out.len());
+    }
+
+    #[test]
+    fn detecta_el_codec_por_el_primer_frame() {
+        for msg in client_msgs() {
+            for codec in [Codec::MsgPack, Codec::Json] {
+                let mut out = Vec::new();
+                codec.encode(&msg, &mut out).expect("encode");
+                assert_eq!(Codec::sniff(out.get(4..).unwrap_or_default()), codec);
+            }
+        }
+    }
+
+    #[test]
+    fn frames_rotos_son_error_y_no_reservan_memoria() {
+        // Header que anuncia 4 GB.
+        let mut r = Cursor::new(vec![0xff, 0xff, 0xff, 0xff, 1, 2]);
+        assert!(matches!(
+            read_frame::<_, ClientMsg>(Codec::MsgPack, &mut r),
+            Err(WireError::TooLarge { .. })
+        ));
+        // Corte a mitad del header y a mitad del cuerpo.
+        let mut r = Cursor::new(vec![0, 0]);
+        assert!(matches!(
+            read_frame::<_, ClientMsg>(Codec::MsgPack, &mut r),
+            Err(WireError::Truncated)
+        ));
+        let mut r = Cursor::new(vec![0, 0, 0, 10, 1, 2, 3]);
+        assert!(matches!(
+            read_frame::<_, ClientMsg>(Codec::MsgPack, &mut r),
+            Err(WireError::Truncated)
+        ));
+        // Cuerpo que no es un mensaje.
+        let mut r = Cursor::new(vec![0, 0, 0, 3, 0xc1, 0xc1, 0xc1]);
+        assert!(matches!(
+            read_frame::<_, ClientMsg>(Codec::MsgPack, &mut r),
+            Err(WireError::Decode(_))
+        ));
+        let mut r = Cursor::new(b"\0\0\0\x02{}".to_vec());
+        assert!(matches!(
+            read_frame::<_, ClientMsg>(Codec::Json, &mut r),
+            Err(WireError::Decode(_))
+        ));
+    }
+
+    #[test]
+    fn un_mensaje_demasiado_grande_no_se_codifica() {
+        let msg = ClientMsg::SendMessage {
+            session: sid(),
+            text: "x".repeat(MAX_FRAME + 1),
+        };
+        let mut out = vec![9];
+        assert!(matches!(
+            Codec::MsgPack.encode(&msg, &mut out),
+            Err(WireError::TooLarge { .. })
+        ));
+        assert_eq!(out, vec![9], "no deja un frame a medias");
+    }
+
+    #[test]
+    fn json_legible_para_depurar() {
+        let mut out = Vec::new();
+        Codec::Json
+            .encode(&ClientMsg::ListSessions, &mut out)
+            .expect("encode");
+        assert_eq!(out.get(4..), Some(&b"\"ListSessions\""[..]));
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use merlin_ports::Content;
+
+    /// `cargo test --release -p merlin-protocol bench_ -- --ignored --nocapture`
+    #[test]
+    #[ignore = "medición, no prueba"]
+    #[allow(clippy::print_stderr)]
+    fn bench_replay_10k_eventos() {
+        let ev = Event::ModelResponded {
+            turn: TurnId::new(1),
+            step: 1,
+            content: vec![Content::Text {
+                text: "una respuesta mediana del modelo ".repeat(30),
+                signature: None,
+            }],
+            stop: merlin_ports::StopReason::EndTurn,
+            usage: merlin_domain::Usage::default(),
+        };
+        let payload = ev.encode().expect("encode");
+        let frames: Vec<EventFrame> = (1..=10_000)
+            .map(|i| EventFrame {
+                session: SessionId::from_u128(1),
+                offset: Offset(i),
+                ts: UnixMillis(i),
+                kind: ev.kind().into(),
+                payload: payload.clone(),
+            })
+            .collect();
+        let mut best = f64::MAX;
+        let mut size = 0;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let mut out = Vec::with_capacity(frames.len() * (payload.len() + 64));
+            for f in &frames {
+                Codec::MsgPack
+                    .encode(&ServerMsg::Event(f.clone()), &mut out)
+                    .expect("encode");
+            }
+            best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+            size = out.len();
+        }
+        eprintln!(
+            "10k eventos ({:.1} MB): {best:.2} ms en codificar el replay",
+            size as f64 / 1e6
+        );
+    }
+}

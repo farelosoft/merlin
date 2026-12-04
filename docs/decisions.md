@@ -8,6 +8,9 @@ Registro corto de decisiones cerradas. Una línea por decisión, la más recient
 | 2026-12-03 | Primer adaptador de modelos: Gemini nativo (`streamGenerateContent`, historial en el cliente), modelo por defecto `gemini-4-hydrogen` (único Gemini 4 con plan gratuito). Anthropic sigue en el MVP, después (#12). `Content` lleva firmas opacas del proveedor y un bloque `Thinking` | `crates/merlin-model-gemini` |
 | 2026-12-03 | Sandbox: lectura libre salvo lista negra de secretos; `.git/hooks`, `.git/config` y `merlin.toml` de solo lectura; red None/Full (Hosts espera un proxy). Linux solo bubblewrap; landlock + seccomp en #9 | `crates/merlin-sandbox` |
 | 2026-12-03 | `shell` es Write y sin red; `shell.net` es Destructive (siempre pide aprobación) | `crates/merlin-tools` |
+| 2026-12-03 | Daemon con tokio `current_thread` solo en `apps/merlind`; dominio, store y adaptadores siguen sin runtime | #19 |
+| 2026-12-03 | Socket: control en MessagePack, eventos con los mismos bytes JSON del store (replay sin recodificar); codec detectado en el primer frame | `crates/merlin-protocol/src/wire.rs` |
+| 2026-12-03 | Compactación (#14) después de M2; API Interactions de Gemini en evaluación aparte (#22) | — |
 | 2026-12-03 | Store sin tokio: un hilo escritor + lectores, async por oneshot | `crates/merlin-store` |
 | 2026-12-03 | Repo público en GitHub. Licencia: será abierta, aún sin elegir; mientras tanto nada se publica en crates.io (`publish = false`). Dependencias solo con licencias permisivas (`deny.toml`) | `deny.toml` |
 | 2026-12-03 | CI desde M0: fmt, clippy, tests (Linux y macOS), `cargo deny` y presupuestos (binario musl < 40 MB, arranque p95 < 50 ms) | `.github/workflows/ci.yml`, `scripts/budgets.sh` |

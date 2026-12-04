@@ -7,7 +7,7 @@ Mascota: **Manolo** (armadillo). Agente adversarial: **Melba**. Flujo multiagent
 - Versión objetivo: **v0.1 (MVP)**. Alcance, hitos y criterios de salida: `docs/mvp-v0.1.md`.
 - M0 · Esqueleto: cerrado (PR #2 fusionado con CI verde).
 - M1 · Loop headless: completo con el PR de #7 (`merlin run` resolvió una tarea real; la sesión queda en `merlin.db`). Pendientes que no bloquean: Anthropic (#12), landlock + seccomp (#9), compactación (#14).
-- Siguiente: **M2 · Daemon + TUI**. Sale cuando `merlin run "..."` resuelve una tarea chica y la sesión queda en `merlin.db`.
+- En curso: **M2 · Daemon + TUI** (#18 protocolo, #19 merlind, #20 TUI, #21 salida). Sale cuando se puede cerrar la TUI a mitad de un turno y volver sin perder nada.
 - Plataformas: macOS y Linux. Windows fuera de v0.1.
 - Ya existen: `crates/manolo-core` (mascota), `crates/merlin-domain` (tipos y reglas puras), `crates/merlin-ports` (traits + fakes y contratos con la feature `test-support`), `crates/merlin-store` (event store en SQLite WAL: un hilo escritor, lectores aparte, sin tokio), `crates/merlin-sandbox` (Seatbelt en macOS, bubblewrap en Linux; lista negra de secretos y rutas protegidas), `crates/merlin-tools` (fs.read/write/edit, grep, glob, shell, shell.net, artifact.read; salidas grandes por handle), `crates/merlin-model-gemini` (adaptador de Gemini; key en el llavero, servicio `merlin-gemini`), `crates/merlin-protocol` (eventos v1, JSON en el store), `crates/merlin-core` (loop del agente, contexto v0, reintentos), `apps/merlin` (`merlin run`).
 - Rendimiento de tools: `cargo run --release -p merlin-tools --example bench -- <dir grande>` (comparar contra `rg`). El rendimiento es la bandera del proyecto: toda pieza se mide contra su referencia.
