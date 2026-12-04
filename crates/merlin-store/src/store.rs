@@ -4,7 +4,10 @@ use crate::error::{closed, db, from_sql, to_sql};
 use crate::schema;
 use futures_channel::oneshot;
 use merlin_domain::SessionId;
-use merlin_ports::{EventStore, Offset, PortError, StoredEvent, UnixMillis};
+use merlin_ports::{
+    ArtifactChunk, ArtifactId, ArtifactStore, EventStore, Offset, PortError, StoredEvent,
+    UnixMillis,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -29,6 +32,11 @@ enum WriteJob {
         events: Vec<(String, Vec<u8>)>,
         reply: Reply<Offset>,
     },
+    PutArtifact {
+        kind: String,
+        bytes: Vec<u8>,
+        reply: Reply<ArtifactId>,
+    },
 }
 
 enum ReadJob {
@@ -44,6 +52,12 @@ enum ReadJob {
     },
     Sessions {
         reply: Reply<Vec<SessionId>>,
+    },
+    GetArtifact {
+        id: i64,
+        offset: i64,
+        len: i64,
+        reply: Reply<Option<ArtifactChunk>>,
     },
 }
 
@@ -172,6 +186,50 @@ impl EventStore for SqliteStore {
     }
 }
 
+/// Prefijo de los handles: `art-<rowid>`.
+const ARTIFACT_PREFIX: &str = "art-";
+
+impl ArtifactStore for SqliteStore {
+    async fn put(&self, kind: &str, bytes: &[u8]) -> Result<ArtifactId, PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(
+            self.writes.as_ref(),
+            WriteJob::PutArtifact {
+                kind: kind.to_owned(),
+                bytes: bytes.to_vec(),
+                reply,
+            },
+        )?;
+        answer(rx).await
+    }
+
+    async fn get(
+        &self,
+        id: &ArtifactId,
+        offset: u64,
+        len: usize,
+    ) -> Result<ArtifactChunk, PortError> {
+        let not_found = || PortError::NotFound(format!("artifact {}", id.0));
+        let rowid: i64 =
+            id.0.strip_prefix(ARTIFACT_PREFIX)
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(not_found)?;
+        // substr de SQLite cuenta desde 1.
+        let offset = to_sql(offset, "offset")?.saturating_add(1);
+        let (reply, rx) = oneshot::channel();
+        submit(
+            self.reads.as_ref(),
+            ReadJob::GetArtifact {
+                id: rowid,
+                offset,
+                len: i64::try_from(len).unwrap_or(i64::MAX),
+                reply,
+            },
+        )?;
+        answer(rx).await?.ok_or_else(not_found)
+    }
+}
+
 fn configure_writer(conn: &Connection) -> Result<(), PortError> {
     let mode: String = conn
         .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
@@ -221,6 +279,9 @@ fn writer_loop(mut conn: Connection, jobs: Receiver<WriteJob>) {
                 // Si el llamador ya no espera, el resultado se descarta.
                 let _ = reply.send(append(&mut conn, &session, ts, &events));
             }
+            WriteJob::PutArtifact { kind, bytes, reply } => {
+                let _ = reply.send(put_artifact(&conn, &kind, &bytes));
+            }
         }
     }
 }
@@ -246,6 +307,14 @@ fn reader_loop(conn: Connection, jobs: Arc<Mutex<Receiver<ReadJob>>>) {
             }
             ReadJob::Sessions { reply } => {
                 let _ = reply.send(sessions(&conn));
+            }
+            ReadJob::GetArtifact {
+                id,
+                offset,
+                len,
+                reply,
+            } => {
+                let _ = reply.send(get_artifact(&conn, id, offset, len));
             }
         }
     }
@@ -352,4 +421,38 @@ fn sessions(conn: &Connection) -> Result<Vec<SessionId>, PortError> {
             .map_err(|_| PortError::Other(format!("id de sesión inválido en la base: {id}")))
     })
     .collect()
+}
+
+fn put_artifact(conn: &Connection, kind: &str, bytes: &[u8]) -> Result<ArtifactId, PortError> {
+    conn.prepare_cached("INSERT INTO artifacts (kind, bytes) VALUES (?1, ?2)")
+        .and_then(|mut st| st.execute(params![kind, bytes]))
+        .map_err(db)?;
+    Ok(ArtifactId(format!(
+        "{ARTIFACT_PREFIX}{}",
+        conn.last_insert_rowid()
+    )))
+}
+
+/// `None` si el artifact no existe. Solo se lee el tramo pedido, no el blob entero.
+fn get_artifact(
+    conn: &Connection,
+    id: i64,
+    offset: i64,
+    len: i64,
+) -> Result<Option<ArtifactChunk>, PortError> {
+    conn.prepare_cached("SELECT substr(bytes, ?2, ?3), length(bytes) FROM artifacts WHERE id = ?1")
+        .and_then(|mut st| {
+            st.query_row(params![id, offset, len], |r| {
+                Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, i64>(1)?))
+            })
+            .optional()
+        })
+        .map_err(db)?
+        .map(|(bytes, total)| {
+            Ok(ArtifactChunk {
+                bytes: bytes.unwrap_or_default(),
+                total_bytes: from_sql(total, "tamaño")?,
+            })
+        })
+        .transpose()
 }

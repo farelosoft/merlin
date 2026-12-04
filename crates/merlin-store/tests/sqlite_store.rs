@@ -26,6 +26,42 @@ fn cumple_el_contrato_de_event_store() {
 }
 
 #[test]
+fn cumple_el_contrato_de_artifact_store() {
+    let (_dir, path) = temp_db();
+    block_on(contract::artifact_store(&open(&path))).expect("contrato de ArtifactStore");
+}
+
+#[test]
+fn artifacts_sobreviven_a_reabrir_y_a_migrar_desde_v1() {
+    use merlin_ports::ArtifactStore;
+    let (_dir, path) = temp_db();
+    // Base creada por un binario que solo conocía v1.
+    {
+        let conn = rusqlite_conn(&path);
+        conn.execute_batch(
+            "CREATE TABLE events (session_id TEXT NOT NULL, event_offset INTEGER NOT NULL CHECK (event_offset > 0), ts INTEGER NOT NULL, kind TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY (session_id, event_offset)) WITHOUT ROWID;
+             CREATE TABLE sessions (session_id TEXT PRIMARY KEY, last_offset INTEGER NOT NULL CHECK (last_offset > 0), seq INTEGER NOT NULL) WITHOUT ROWID;
+             CREATE UNIQUE INDEX sessions_by_seq ON sessions (seq);
+             INSERT INTO sessions VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 1, 1);
+             PRAGMA user_version = 1;",
+        )
+        .expect("esquema v1");
+    }
+    let id = {
+        let store = open(&path);
+        block_on(store.put("shell.stdout", b"salida larga")).expect("put")
+    };
+    let store = open(&path);
+    let chunk = block_on(store.get(&id, 7, 100)).expect("get");
+    assert_eq!(chunk.bytes, b"larga");
+    assert_eq!(
+        block_on(store.sessions()).expect("sessions").len(),
+        1,
+        "los datos de v1 siguen ahí"
+    );
+}
+
+#[test]
 fn los_futures_son_send() {
     fn assert_send<T: Send>(_: &T) {}
     let (_dir, path) = temp_db();

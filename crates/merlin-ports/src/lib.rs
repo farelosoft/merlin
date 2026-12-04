@@ -14,6 +14,7 @@
 //! - Con la feature `test-support`: fakes en memoria ([`fakes`]) y suites de
 //!   contrato ([`contract`]) que todo adaptador nuevo debe pasar.
 
+mod artifacts;
 mod code_host;
 mod error;
 mod events;
@@ -27,6 +28,7 @@ pub mod contract;
 #[cfg(feature = "test-support")]
 pub mod fakes;
 
+pub use artifacts::{ArtifactChunk, ArtifactStore};
 pub use code_host::{
     CI_RERUN_CLASS, CheckConclusion, CheckRun, CheckStatus, CiProvider, CodeHost, NewPullRequest,
     OPEN_PR_CLASS, PUSH_CLASS, PullRequest, RepoRef,

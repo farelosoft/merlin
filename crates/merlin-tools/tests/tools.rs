@@ -1,0 +1,337 @@
+#![allow(clippy::expect_used)] // tests de integración
+//! Tools contra el sandbox real y el artifact store en memoria.
+
+use merlin_ports::fakes::MemArtifactStore;
+use merlin_ports::{PortError, ToolContext, ToolOutput, ToolPort};
+use merlin_sandbox::{NativeSandbox, SandboxConfig};
+use merlin_tools::{Builtin, BuiltinTool, builtin_tools};
+use pollster::block_on;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+struct Fx {
+    _dir: tempfile::TempDir,
+    ws: PathBuf,
+    sb: Arc<NativeSandbox>,
+    art: Arc<MemArtifactStore>,
+}
+
+fn fx() -> Fx {
+    let dir = tempfile::tempdir().expect("ws");
+    let ws = dir.path().canonicalize().expect("canon");
+    std::fs::create_dir_all(ws.join("src")).expect("src");
+    std::fs::write(
+        ws.join("src/main.rs"),
+        "fn main() {\n    println!(\"hola\");\n}\n",
+    )
+    .expect("main");
+    std::fs::write(ws.join("src/lib.rs"), "pub fn suma() {}\n// TODO: hola\n").expect("lib");
+    std::fs::write(ws.join("README.md"), "Hola mundo\n").expect("readme");
+    std::fs::write(ws.join(".gitignore"), "target/\n").expect("gitignore");
+    std::fs::create_dir_all(ws.join("target")).expect("target");
+    std::fs::write(ws.join("target/gen.rs"), "hola generado\n").expect("gen");
+    let sb = NativeSandbox::new(SandboxConfig::new(&ws, None), None).expect("sandbox");
+    Fx {
+        _dir: dir,
+        ws,
+        sb: Arc::new(sb),
+        art: Arc::new(MemArtifactStore::default()),
+    }
+}
+
+impl Fx {
+    fn tool(&self, kind: Builtin) -> BuiltinTool<NativeSandbox, MemArtifactStore> {
+        BuiltinTool::new(kind, Arc::clone(&self.sb), Arc::clone(&self.art))
+    }
+
+    fn run_with(
+        &self,
+        kind: Builtin,
+        args: &str,
+        head_bytes: usize,
+    ) -> Result<ToolOutput, PortError> {
+        let ctx = ToolContext {
+            workspace: &self.ws,
+            head_bytes,
+            timeout_ms: 10_000,
+        };
+        block_on(self.tool(kind).run(ctx, args))
+    }
+
+    fn run(&self, kind: Builtin, args: &str) -> ToolOutput {
+        self.run_with(kind, args, 16 * 1024).expect("run")
+    }
+}
+
+#[test]
+fn registra_todas_las_tools_con_su_spec() {
+    let f = fx();
+    let tools = builtin_tools(Arc::clone(&f.sb), Arc::clone(&f.art));
+    let names: Vec<&str> = tools.iter().map(|t| t.spec().name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "fs.read",
+            "fs.write",
+            "fs.edit",
+            "grep",
+            "glob",
+            "shell",
+            "shell.net",
+            "artifact.read"
+        ]
+    );
+}
+
+#[test]
+fn fs_read_numera_y_pagina() {
+    let f = fx();
+    let o = f.run(Builtin::FsRead, r#"{"path":"src/main.rs"}"#);
+    assert!(!o.is_error);
+    assert_eq!(
+        o.head,
+        "     1\tfn main() {\n     2\t    println!(\"hola\");\n     3\t}\n"
+    );
+    let o = f.run(
+        Builtin::FsRead,
+        r#"{"path":"src/main.rs","offset":2,"limit":1}"#,
+    );
+    assert!(o.head.starts_with("     2\t"), "{}", o.head);
+    assert!(o.head.contains("offset=3"), "{}", o.head);
+}
+
+#[test]
+fn fs_read_errores_que_el_modelo_puede_corregir() {
+    let f = fx();
+    std::fs::write(f.ws.join("bin.dat"), [0u8, 1, 2]).expect("bin");
+    for (args, msg) in [
+        (r#"{"path":"no-existe.txt"}"#, "no-existe.txt"),
+        (r#"{"path":"src"}"#, "directorio"),
+        (r#"{"path":"bin.dat"}"#, "binario"),
+    ] {
+        let o = f.run(Builtin::FsRead, args);
+        assert!(o.is_error && o.head.contains(msg), "{args}: {}", o.head);
+    }
+}
+
+#[test]
+fn fs_read_fuera_del_workspace_es_denied() {
+    let f = fx();
+    for args in [r#"{"path":"../x"}"#, r#"{"path":"/etc/passwd"}"#] {
+        assert!(matches!(
+            f.run_with(Builtin::FsRead, args, 100),
+            Err(PortError::Denied(_))
+        ));
+    }
+}
+
+#[test]
+fn salida_grande_va_por_handle_y_se_lee_con_artifact_read() {
+    let f = fx();
+    let big: String = (0..500).map(|i| format!("línea {i}\n")).collect();
+    std::fs::write(f.ws.join("big.txt"), &big).expect("big");
+    let o = f
+        .run_with(Builtin::FsRead, r#"{"path":"big.txt"}"#, 200)
+        .expect("read");
+    let id = o.artifact.clone().expect("artifact");
+    assert!(o.head.len() < 400, "{}", o.head.len());
+    assert!(o.head.contains(&format!("artifact.read id={}", id.0)));
+    let args = format!(r#"{{"id":"{}","offset":0,"limit":50}}"#, id.0);
+    let chunk = f
+        .run_with(Builtin::ArtifactRead, &args, 200)
+        .expect("artifact.read");
+    assert!(chunk.head.starts_with("     1\tlínea 0"), "{}", chunk.head);
+    assert!(chunk.head.contains("sigue con offset=50"), "{}", chunk.head);
+    // limit nunca supera head_bytes.
+    let args = format!(r#"{{"id":"{}","limit":100000}}"#, id.0);
+    let chunk = f
+        .run_with(Builtin::ArtifactRead, &args, 200)
+        .expect("artifact.read");
+    assert!(chunk.head.len() < 300);
+    let o = f.run(Builtin::ArtifactRead, r#"{"id":"mem-99"}"#);
+    assert!(o.is_error);
+}
+
+#[test]
+fn fs_write_crea_directorios_y_reemplaza() {
+    let f = fx();
+    let o = f.run(
+        Builtin::FsWrite,
+        r#"{"path":"nuevo/dir/a.txt","content":"uno"}"#,
+    );
+    assert!(!o.is_error && o.head.contains("creado"), "{}", o.head);
+    let o = f.run(
+        Builtin::FsWrite,
+        r#"{"path":"nuevo/dir/a.txt","content":"dos"}"#,
+    );
+    assert!(o.head.contains("reemplazado"), "{}", o.head);
+    assert_eq!(
+        std::fs::read_to_string(f.ws.join("nuevo/dir/a.txt")).expect("a"),
+        "dos"
+    );
+}
+
+#[test]
+fn fs_write_no_toca_rutas_protegidas_ni_fuera() {
+    let f = fx();
+    for args in [
+        r#"{"path":"merlin.toml","content":"x"}"#,
+        r#"{"path":".git/hooks/pre-commit","content":"x"}"#,
+        r#"{"path":"../fuera.txt","content":"x"}"#,
+    ] {
+        assert!(
+            matches!(
+                f.run_with(Builtin::FsWrite, args, 100),
+                Err(PortError::Denied(_))
+            ),
+            "{args}"
+        );
+    }
+    assert!(!f.ws.join("merlin.toml").exists());
+}
+
+#[test]
+fn fs_edit_exige_fragmento_unico() {
+    let f = fx();
+    std::fs::write(f.ws.join("e.txt"), "a b a").expect("e");
+    let o = f.run(
+        Builtin::FsEdit,
+        r#"{"path":"e.txt","old_string":"a","new_string":"z"}"#,
+    );
+    assert!(o.is_error && o.head.contains("2 veces"), "{}", o.head);
+    let o = f.run(
+        Builtin::FsEdit,
+        r#"{"path":"e.txt","old_string":"b","new_string":"y"}"#,
+    );
+    assert!(!o.is_error, "{}", o.head);
+    let o = f.run(
+        Builtin::FsEdit,
+        r#"{"path":"e.txt","old_string":"a","new_string":"z","replace_all":true}"#,
+    );
+    assert!(o.head.contains("2 reemplazos"), "{}", o.head);
+    assert_eq!(
+        std::fs::read_to_string(f.ws.join("e.txt")).expect("e"),
+        "z y z"
+    );
+    for args in [
+        r#"{"path":"e.txt","old_string":"nada","new_string":"x"}"#,
+        r#"{"path":"e.txt","old_string":"","new_string":"x"}"#,
+        r#"{"path":"no.txt","old_string":"a","new_string":"x"}"#,
+    ] {
+        assert!(f.run(Builtin::FsEdit, args).is_error, "{args}");
+    }
+}
+
+#[test]
+fn grep_respeta_gitignore_y_filtra_por_glob() {
+    let f = fx();
+    let o = f.run(Builtin::Grep, r#"{"pattern":"hola"}"#);
+    assert!(o.head.contains("src/main.rs:2:"), "{}", o.head);
+    assert!(o.head.contains("src/lib.rs:2:"), "{}", o.head);
+    assert!(!o.head.contains("target/"), "ignora .gitignore: {}", o.head);
+    let o = f.run(
+        Builtin::Grep,
+        r#"{"pattern":"HOLA","case_insensitive":true,"glob":"**/*.md"}"#,
+    );
+    assert_eq!(o.head, "README.md:1:Hola mundo\n");
+    let o = f.run(Builtin::Grep, r#"{"pattern":"hola","max_results":1}"#);
+    assert!(o.head.contains("se cortó en 1"), "{}", o.head);
+    assert_eq!(
+        f.run(Builtin::Grep, r#"{"pattern":"zzz"}"#).head,
+        "sin coincidencias"
+    );
+    assert!(matches!(
+        f.run_with(Builtin::Grep, r#"{"pattern":"("}"#, 100),
+        Err(PortError::Invalid(_))
+    ));
+}
+
+#[test]
+fn grep_y_glob_no_siguen_symlinks_hacia_fuera() {
+    let f = fx();
+    let out = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("fuera");
+    std::fs::write(out.path().join("secreto.rs"), "hola secreto").expect("secreto");
+    std::os::unix::fs::symlink(out.path(), f.ws.join("link")).expect("dir link");
+    std::os::unix::fs::symlink(out.path().join("secreto.rs"), f.ws.join("src/s.rs"))
+        .expect("file link");
+    let o = f.run(Builtin::Grep, r#"{"pattern":"secreto"}"#);
+    assert_eq!(o.head, "sin coincidencias");
+    let o = f.run(Builtin::Glob, r#"{"pattern":"**/*.rs"}"#);
+    assert!(
+        !o.head.contains("secreto") && !o.head.contains("s.rs"),
+        "{}",
+        o.head
+    );
+}
+
+#[test]
+fn glob_lista_ordenado_y_relativo_al_workspace() {
+    let f = fx();
+    let o = f.run(Builtin::Glob, r#"{"pattern":"**/*.rs"}"#);
+    assert_eq!(o.head, "src/lib.rs\nsrc/main.rs");
+    let o = f.run(Builtin::Glob, r#"{"pattern":"*.rs","path":"src"}"#);
+    assert_eq!(o.head, "src/lib.rs\nsrc/main.rs");
+    let o = f.run(Builtin::Glob, r#"{"pattern":"*.rs"}"#);
+    assert_eq!(o.head, "sin coincidencias", "* no cruza directorios");
+}
+
+#[test]
+fn shell_corre_sin_red_en_el_workspace() {
+    let f = fx();
+    let o = f.run(Builtin::Shell, r#"{"command":"ls src && echo err >&2"}"#);
+    assert!(!o.is_error, "{}", o.head);
+    assert_eq!(o.head, "lib.rs\nmain.rs\n[stderr]\nerr\n[exit 0]");
+    let o = f.run(Builtin::Shell, r#"{"command":"exit 4"}"#);
+    assert!(o.is_error && o.head.ends_with("[exit 4]"));
+    let o = f.run(Builtin::Shell, r#"{"command":"pwd","cwd":"src"}"#);
+    assert!(
+        o.head.starts_with(&format!("{}/src", f.ws.display())),
+        "{}",
+        o.head
+    );
+}
+
+#[test]
+fn shell_timeout_lo_acota_el_harness() {
+    let f = fx();
+    let ctx = ToolContext {
+        workspace: &f.ws,
+        head_bytes: 1000,
+        timeout_ms: 300,
+    };
+    // Pide 60 s, pero el harness da 300 ms.
+    let o = block_on(
+        f.tool(Builtin::Shell)
+            .run(ctx, r#"{"command":"sleep 5","timeout_ms":60000}"#),
+    )
+    .expect("run");
+    assert!(
+        o.is_error && o.head.contains("timeout tras 300 ms"),
+        "{}",
+        o.head
+    );
+}
+
+#[test]
+fn shell_no_acepta_parametro_de_red() {
+    let f = fx();
+    assert!(matches!(
+        f.run_with(
+            Builtin::Shell,
+            r#"{"command":"true","network":"full"}"#,
+            100
+        ),
+        Err(PortError::Invalid(_))
+    ));
+}
+
+#[test]
+fn paths_para_la_politica() {
+    let f = fx();
+    let t = f.tool(Builtin::FsEdit);
+    assert_eq!(
+        t.paths(r#"{"path":"./src/../src/a.rs","old_string":"a","new_string":"b"}"#)
+            .expect("paths"),
+        ["src/a.rs"]
+    );
+}
