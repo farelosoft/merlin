@@ -1,19 +1,9 @@
-//! Formato JSON de la API (camelCase). Solo los campos que usa el adaptador;
-//! lo desconocido se ignora para tolerar campos nuevos.
+//! Formato JSON de las respuestas de la API (camelCase). Solo los campos que
+//! usa el adaptador; lo desconocido se ignora para tolerar campos nuevos.
+//! Las peticiones se serializan prestadas desde `out.rs`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct GenerateRequest {
-    pub contents: Vec<WireContent>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub system_instruction: Option<WireContent>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<WireTool>,
-    pub generation_config: GenerationConfig,
-}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,37 +48,6 @@ pub(crate) struct FunctionResponse {
     pub id: Option<String>,
     pub name: String,
     pub response: Value,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WireTool {
-    pub function_declarations: Vec<FunctionDeclaration>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct FunctionDeclaration {
-    pub name: String,
-    pub description: String,
-    /// JSON Schema completo (no el subconjunto OpenAPI de `parameters`).
-    pub parameters_json_schema: Value,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct GenerationConfig {
-    pub max_output_tokens: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub thinking_config: Option<ThinkingConfig>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ThinkingConfig {
-    pub include_thoughts: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub thinking_level: Option<&'static str>,
 }
 
 /// Un fragmento del stream (o la respuesta entera sin streaming).

@@ -417,6 +417,7 @@ dependencies = [
  "merlin-domain",
  "merlin-ports",
  "merlin-protocol",
+ "merlin-store",
  "pollster",
  "tempfile",
  "thiserror",

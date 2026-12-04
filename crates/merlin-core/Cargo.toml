@@ -16,6 +16,7 @@ thiserror.workspace = true
 ulid.workspace = true
 
 [dev-dependencies]
+merlin-store.workspace = true
 merlin-ports = { workspace = true, features = ["test-support"] }
 pollster.workspace = true
 tempfile.workspace = true

@@ -1,11 +1,11 @@
-//! `ModelRequest` → cuerpo de `streamGenerateContent`.
+//! `ModelRequest` → cuerpo de `streamGenerateContent`, prestado (ver `out.rs`).
 
-use crate::wire::{
-    FunctionCall, FunctionDeclaration, FunctionResponse, GenerateRequest, GenerationConfig, Part,
-    ThinkingConfig, WireContent, WireTool,
+use crate::out::{
+    CallOut, ContentOut, DeclOut, GenerationConfig, PartOut, Payload, Request, ResponseOut,
+    ThinkingConfig, ToolOut,
 };
 use merlin_ports::{Content, ModelRequest, PortError, Role};
-use serde_json::{Value, json};
+use serde_json::value::RawValue;
 use std::collections::HashMap;
 
 /// Ids que inventa el adaptador cuando el modelo no envía uno (Gemini 2.5).
@@ -22,7 +22,49 @@ pub(crate) fn thinking_level(budget: Option<u32>) -> Option<&'static str> {
     })
 }
 
-pub(crate) fn build(req: &ModelRequest, thinking: bool) -> Result<GenerateRequest, PortError> {
+/// Tamaño aproximado del cuerpo, para reservar el buffer de una vez: los
+/// textos más un margen por escapes y estructura.
+pub(crate) fn size_hint(req: &ModelRequest) -> usize {
+    let text: usize = req
+        .messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .map(|c| match c {
+            Content::Text { text, signature } | Content::Thinking { text, signature } => {
+                text.len() + signature.as_ref().map_or(0, String::len)
+            }
+            Content::ToolUse {
+                input_json,
+                signature,
+                ..
+            } => input_json.len() + signature.as_ref().map_or(0, String::len) + 64,
+            Content::ToolResult { content, .. } => content.len() + 64,
+        })
+        .sum();
+    let fixed: usize = req.system.iter().map(|b| b.text.len()).sum::<usize>()
+        + req
+            .tools
+            .iter()
+            .map(|t| t.description.len() + t.input_schema_json.len() + 64)
+            .sum::<usize>();
+    (text + fixed) / 8 * 9 + 1024
+}
+
+/// Serializa el cuerpo completo en un solo buffer reservado.
+pub(crate) fn encode(req: &ModelRequest, thinking: bool) -> Result<Vec<u8>, PortError> {
+    let body = build(req, thinking)?;
+    let mut out = Vec::with_capacity(size_hint(req));
+    serde_json::to_writer(&mut out, &body)
+        .map_err(|e| PortError::Other(format!("no se pudo serializar la petición: {e}")))?;
+    Ok(out)
+}
+
+/// JSON ya escrito, validado pero no parseado a árbol.
+fn raw(json: &str, what: impl FnOnce() -> String) -> Result<&RawValue, PortError> {
+    serde_json::from_str(json).map_err(|e| PortError::Invalid(format!("{}: {e}", what())))
+}
+
+pub(crate) fn build(req: &ModelRequest, thinking: bool) -> Result<Request<'_>, PortError> {
     // functionResponse exige el nombre de la función: sale del tool_use previo.
     let names: HashMap<&str, &str> = req
         .messages
@@ -46,21 +88,21 @@ pub(crate) fn build(req: &ModelRequest, thinking: bool) -> Result<GenerateReques
             .map(|c| part(c, &names))
             .collect::<Result<Vec<_>, _>>()?;
         if !parts.is_empty() {
-            contents.push(WireContent {
-                role: Some(role.into()),
+            contents.push(ContentOut {
+                role: Some(role),
                 parts,
             });
         }
     }
 
-    let system_instruction = (!req.system.is_empty()).then(|| WireContent {
+    let system_instruction = (!req.system.is_empty()).then(|| ContentOut {
         role: None,
         parts: req
             .system
             .iter()
-            .map(|b| Part {
-                text: Some(b.text.clone()),
-                ..Part::default()
+            .map(|b| PartOut {
+                text: Some(&b.text),
+                ..PartOut::default()
             })
             .collect(),
     });
@@ -69,25 +111,24 @@ pub(crate) fn build(req: &ModelRequest, thinking: bool) -> Result<GenerateReques
         .tools
         .iter()
         .map(|t| {
-            let schema: Value = serde_json::from_str(&t.input_schema_json).map_err(|e| {
-                PortError::Invalid(format!("esquema inválido de la tool {}: {e}", t.name))
-            })?;
-            Ok(FunctionDeclaration {
-                name: t.name.clone(),
-                description: t.description.clone(),
-                parameters_json_schema: schema,
+            Ok(DeclOut {
+                name: &t.name,
+                description: &t.description,
+                parameters_json_schema: raw(&t.input_schema_json, || {
+                    format!("esquema inválido de la tool {}", t.name)
+                })?,
             })
         })
         .collect::<Result<Vec<_>, PortError>>()?;
     let tools = if declarations.is_empty() {
         Vec::new()
     } else {
-        vec![WireTool {
+        vec![ToolOut {
             function_declarations: declarations,
         }]
     };
 
-    Ok(GenerateRequest {
+    Ok(Request {
         contents,
         system_instruction,
         tools,
@@ -101,42 +142,39 @@ pub(crate) fn build(req: &ModelRequest, thinking: bool) -> Result<GenerateReques
     })
 }
 
-fn real_id(id: &str) -> Option<String> {
-    (!id.starts_with(SYNTHETIC_ID_PREFIX)).then(|| id.to_owned())
+fn real_id(id: &str) -> Option<&str> {
+    (!id.starts_with(SYNTHETIC_ID_PREFIX)).then_some(id)
 }
 
-fn part(c: &Content, names: &HashMap<&str, &str>) -> Result<Part, PortError> {
+fn part<'a>(c: &'a Content, names: &HashMap<&str, &'a str>) -> Result<PartOut<'a>, PortError> {
     Ok(match c {
-        Content::Text { text, signature } => Part {
-            text: Some(text.clone()),
-            thought_signature: signature.clone(),
-            ..Part::default()
+        Content::Text { text, signature } => PartOut {
+            text: Some(text),
+            thought_signature: signature.as_deref(),
+            ..PartOut::default()
         },
-        Content::Thinking { text, signature } => Part {
-            text: Some(text.clone()),
+        Content::Thinking { text, signature } => PartOut {
+            text: Some(text),
             thought: true,
-            thought_signature: signature.clone(),
-            ..Part::default()
+            thought_signature: signature.as_deref(),
+            ..PartOut::default()
         },
         Content::ToolUse {
             id,
             name,
             input_json,
             signature,
-        } => {
-            let args: Value = serde_json::from_str(input_json).map_err(|e| {
-                PortError::Invalid(format!("argumentos inválidos en el tool_use {id}: {e}"))
-            })?;
-            Part {
-                function_call: Some(FunctionCall {
-                    id: real_id(id),
-                    name: name.clone(),
-                    args,
-                }),
-                thought_signature: signature.clone(),
-                ..Part::default()
-            }
-        }
+        } => PartOut {
+            function_call: Some(CallOut {
+                id: real_id(id),
+                name,
+                args: raw(input_json, || {
+                    format!("argumentos inválidos en el tool_use {id}")
+                })?,
+            }),
+            thought_signature: signature.as_deref(),
+            ..PartOut::default()
+        },
         Content::ToolResult {
             id,
             content,
@@ -145,18 +183,23 @@ fn part(c: &Content, names: &HashMap<&str, &str>) -> Result<Part, PortError> {
             let name = names.get(id.as_str()).ok_or_else(|| {
                 PortError::Invalid(format!("tool_result {id} sin tool_use previo"))
             })?;
-            let response = if *is_error {
-                json!({ "error": content })
-            } else {
-                json!({ "output": content })
-            };
-            Part {
-                function_response: Some(FunctionResponse {
+            PartOut {
+                function_response: Some(ResponseOut {
                     id: real_id(id),
-                    name: (*name).to_owned(),
-                    response,
+                    name,
+                    response: if *is_error {
+                        Payload {
+                            output: None,
+                            error: Some(content),
+                        }
+                    } else {
+                        Payload {
+                            output: Some(content),
+                            error: None,
+                        }
+                    },
                 }),
-                ..Part::default()
+                ..PartOut::default()
             }
         }
     })
@@ -167,6 +210,7 @@ mod tests {
     use super::*;
     use merlin_domain::PermissionClass;
     use merlin_ports::{Block, Message, ToolSpec};
+    use serde_json::json;
 
     fn request() -> ModelRequest {
         ModelRequest {
@@ -291,5 +335,57 @@ mod tests {
             *input_json = "no json".into();
         }
         assert!(matches!(build(&req, true), Err(PortError::Invalid(_))));
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use merlin_ports::Message;
+
+    /// `cargo test --release -p merlin-model-gemini bench_ -- --ignored --nocapture`
+    #[test]
+    #[ignore = "medición, no prueba"]
+    #[allow(clippy::print_stderr)]
+    fn bench_serializar_conversacion_grande() {
+        let mut req = ModelRequest {
+            model: "m".into(),
+            system: vec![],
+            tools: vec![],
+            messages: vec![],
+            max_tokens: 1,
+            thinking_tokens: None,
+        };
+        for i in 0..300 {
+            req.messages.push(Message {
+                role: Role::Assistant,
+                content: vec![Content::ToolUse {
+                    id: format!("u{i}"),
+                    name: "fs.read".into(),
+                    input_json: r#"{"path":"src/main.rs"}"#.into(),
+                    signature: Some("s".repeat(400)),
+                }],
+            });
+            req.messages.push(Message {
+                role: Role::User,
+                content: vec![Content::ToolResult {
+                    id: format!("u{i}"),
+                    content: "    let valor = calcular(\"entrada\");\n".repeat(400),
+                    is_error: false,
+                }],
+            });
+        }
+        let mut best = f64::MAX;
+        let mut size = 0;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let body = encode(&req, true).expect("encode");
+            best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+            size = body.len();
+        }
+        eprintln!(
+            "cuerpo de {:.1} MB: {best:.2} ms por paso",
+            size as f64 / 1e6
+        );
     }
 }

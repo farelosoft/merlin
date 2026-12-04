@@ -22,12 +22,15 @@ pub(crate) async fn finish<A: ArtifactStore>(
             is_error,
         });
     }
-    let id = artifacts.put(kind, text.as_bytes()).await?;
+    // El principio se copia (es chico) y el texto entero se entrega al store
+    // sin duplicarlo.
     let cut = floor_char_boundary(&text, head_bytes);
-    let mut head = text.get(..cut).unwrap_or_default().to_owned();
+    let mut head = String::with_capacity(cut + 96);
+    head.push_str(text.get(..cut).unwrap_or_default());
+    let rest = text.len() - cut;
+    let id = artifacts.put(kind, text.into_bytes()).await?;
     head.push_str(&format!(
-        "\n[… {} bytes más. Sigue con artifact.read id={} offset={cut}]",
-        text.len() - cut,
+        "\n[… {rest} bytes más. Sigue con artifact.read id={} offset={cut}]",
         id.0
     ));
     Ok(ToolOutput {

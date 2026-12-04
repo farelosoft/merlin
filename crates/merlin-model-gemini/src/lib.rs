@@ -14,6 +14,7 @@
 //! - **Cancelación:** soltar el futuro corta la conexión.
 
 mod error;
+mod out;
 mod request;
 mod stream;
 mod transport;
