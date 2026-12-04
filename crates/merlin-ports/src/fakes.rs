@@ -280,3 +280,40 @@ impl CiProvider for FakeCi {
         Ok(())
     }
 }
+
+/// Artifact store en memoria. Los handles son `mem-<n>`.
+#[derive(Debug, Default)]
+pub struct MemArtifactStore {
+    items: Mutex<Vec<Vec<u8>>>,
+}
+
+impl ArtifactStore for MemArtifactStore {
+    async fn put(&self, _kind: &str, bytes: &[u8]) -> Result<ArtifactId, PortError> {
+        let mut items = lock(&self.items)?;
+        items.push(bytes.to_vec());
+        Ok(ArtifactId(format!("mem-{}", items.len())))
+    }
+
+    async fn get(
+        &self,
+        id: &ArtifactId,
+        offset: u64,
+        len: usize,
+    ) -> Result<ArtifactChunk, PortError> {
+        let items = lock(&self.items)?;
+        let item =
+            id.0.strip_prefix("mem-")
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|i| items.get(i))
+                .ok_or_else(|| PortError::NotFound(format!("artifact {}", id.0)))?;
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(item.len());
+        let end = start.saturating_add(len).min(item.len());
+        Ok(ArtifactChunk {
+            bytes: item.get(start..end).unwrap_or_default().to_vec(),
+            total_bytes: item.len() as u64,
+        })
+    }
+}

@@ -87,6 +87,47 @@ pub async fn event_store<S: EventStore>(store: &S) -> Result<(), String> {
     Ok(())
 }
 
+/// Contrato de [`ArtifactStore`].
+pub async fn artifact_store<S: ArtifactStore>(store: &S) -> Result<(), String> {
+    let a = store
+        .put("shell.stdout", b"0123456789")
+        .await
+        .map_err(port)?;
+    let b = store.put("shell.stdout", b"").await.map_err(port)?;
+    check(a != b, "cada put devuelve un handle distinto")?;
+
+    let all = store.get(&a, 0, 100).await.map_err(port)?;
+    check(
+        all.bytes == b"0123456789",
+        "get devuelve el contenido intacto",
+    )?;
+    check(all.total_bytes == 10, "get informa el tamaño total")?;
+    let mid = store.get(&a, 3, 4).await.map_err(port)?;
+    check(mid.bytes == b"3456", "get respeta offset y len")?;
+    let past = store.get(&a, 50, 4).await.map_err(port)?;
+    check(
+        past.bytes.is_empty() && past.total_bytes == 10,
+        "más allá del final devuelve vacío con el total",
+    )?;
+    check(
+        store.get(&a, 0, 0).await.map_err(port)?.bytes.is_empty(),
+        "len 0 devuelve vacío",
+    )?;
+    let empty = store.get(&b, 0, 10).await.map_err(port)?;
+    check(
+        empty.bytes.is_empty() && empty.total_bytes == 0,
+        "un artifact vacío es válido",
+    )?;
+    check(
+        matches!(
+            store.get(&ArtifactId("no-existe".into()), 0, 1).await,
+            Err(PortError::NotFound(_))
+        ),
+        "un handle desconocido da NotFound",
+    )?;
+    Ok(())
+}
+
 /// Contrato de [`Sandbox::resolve`]: nada fuera del workspace.
 ///
 /// El llamador prepara un workspace con un archivo `inside.txt` y un symlink

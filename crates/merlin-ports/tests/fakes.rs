@@ -14,6 +14,12 @@ fn mem_event_store_cumple_el_contrato() {
 }
 
 #[test]
+fn mem_artifact_store_cumple_el_contrato() {
+    block_on(contract::artifact_store(&MemArtifactStore::default()))
+        .expect("contrato de ArtifactStore");
+}
+
+#[test]
 fn los_futures_de_los_puertos_son_send() {
     // El núcleo los lanza en tokio multi-hilo: si dejan de ser Send, esto no compila.
     let store = MemEventStore::default();

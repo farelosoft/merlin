@@ -15,11 +15,15 @@ thiserror = "2"
 pollster = "0.4"
 merlin-domain = { path = "crates/merlin-domain" }
 merlin-ports = { path = "crates/merlin-ports" }
+merlin-sandbox = { path = "crates/merlin-sandbox" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 futures-core = "0.3"
 futures-channel = { version = "0.3", default-features = false, features = ["std"] }
 tempfile = "3"
+regex = "1"
+ignore = "0.4"
+globset = "0.4"
 rustix = { version = "1", default-features = false, features = ["std", "process"] }
 ulid = { version = "1", default-features = false, features = ["std", "serde"] }
 
