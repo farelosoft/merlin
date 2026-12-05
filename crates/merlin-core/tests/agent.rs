@@ -273,6 +273,30 @@ fn respuesta_sin_tools_cierra_el_turno_y_queda_en_el_store() {
 }
 
 #[test]
+fn project_y_task_quedan_en_session_started() {
+    let (h, _agent, rec) = harness(
+        vec![],
+        PermissionPolicy::default(),
+        AgentConfig {
+            project: Some("pagos".into()),
+            task: Some("HU-12".into()),
+            ..AgentConfig::default()
+        },
+        |_| vec![],
+    );
+    let stored = block_on(h.store.read(SessionId::from_u128(7), Offset(1), 1)).expect("read");
+    let first = Event::decode(&stored[0].payload).expect("decode");
+    assert!(
+        matches!(
+            &first,
+            Event::SessionStarted { project: Some(p), task: Some(t), .. } if p == "pagos" && t == "HU-12"
+        ),
+        "{first:?}"
+    );
+    assert_eq!(rec.events, [first]);
+}
+
+#[test]
 fn tool_de_lectura_corre_sin_preguntar_y_el_resultado_vuelve_con_la_firma() {
     let (h, mut agent, mut rec) = harness(
         vec![Ok(uses(&[("u1", "fs.read", "{}")])), Ok(text("listo"))],
