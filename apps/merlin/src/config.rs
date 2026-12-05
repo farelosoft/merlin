@@ -15,12 +15,7 @@ pub fn home_dir() -> Option<PathBuf> {
 
 /// `$MERLIN_HOME` o `~/.merlin`, creado con permisos 0700.
 pub fn merlin_dir() -> Result<PathBuf> {
-    let dir = match std::env::var_os("MERLIN_HOME") {
-        Some(d) => PathBuf::from(d),
-        None => home_dir()
-            .context("no se encontró el directorio home")?
-            .join(".merlin"),
-    };
+    let dir = merlin_protocol::wire::merlin_home().context("no se encontró el directorio home")?;
     std::fs::create_dir_all(&dir).with_context(|| format!("creando {}", dir.display()))?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))

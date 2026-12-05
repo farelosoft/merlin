@@ -1,0 +1,51 @@
+# El daemon (`merlind`)
+
+merlin trabaja con un proceso de fondo, `merlind`, que guarda las sesiones y
+(desde M2) corre los agentes. Las interfaces (`merlin`, la TUI y luego la web)
+se conectan a él. Así puedes cerrar una ventana sin perder el trabajo.
+
+## No tienes que lanzarlo
+
+Cualquier comando de `merlin` que lo necesite lo levanta si no está corriendo:
+
+```sh
+merlin sessions     # lista las sesiones; la primera vez arranca el daemon
+```
+
+Hay **un solo daemon por usuario**. Si se lanza otro, termina enseguida con un
+mensaje y el que ya corría sigue igual:
+
+```text
+merlind: ya hay un daemon corriendo (pid 4242) en /Users/tu/.merlin; este termina y el otro sigue
+```
+
+## Dónde vive
+
+Todo está en `~/.merlin` (o en `$MERLIN_HOME`), una carpeta que solo tu
+usuario puede leer (`0700`):
+
+| Archivo | Qué es |
+| --- | --- |
+| `merlind.sock` | Socket por donde hablan las interfaces. Permisos `0600`: solo tu usuario. |
+| `merlind.lock` | Garantiza un solo daemon; guarda su pid. |
+| `merlind.log` | Mensajes del daemon cuando lo levanta `merlin`. |
+| `merlin.db` | Sesiones y eventos (SQLite). |
+
+Si el daemon muere de golpe, deja el socket; el siguiente lo reemplaza solo.
+Si en esa ruta hay un archivo que no es un socket, el daemon no lo borra y te
+pide moverlo.
+
+## Detenerlo
+
+```sh
+kill "$(cat ~/.merlin/merlind.lock)"
+```
+
+Termina limpio: borra el socket y suelta el lock. El próximo comando de
+`merlin` lo vuelve a levantar.
+
+## Variables
+
+- `MERLIN_HOME`: carpeta de merlin (por defecto `~/.merlin`).
+- `MERLIN_DAEMON`: ruta del binario `merlind` (por defecto, el que está junto a
+  `merlin` o el del `PATH`).

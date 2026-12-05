@@ -54,6 +54,7 @@ flowchart LR
 
 - Hoy `merlin run` lleva el loop dentro de su propio proceso. Con M2 el loop pasa al daemon y todas las interfaces se conectan por el socket (ADR-0003).
 - Las interfaces se reconectan pidiendo los eventos desde su último *offset*.
+- Un solo `merlind` por usuario: un `flock` sobre `~/.merlin/merlind.lock`. Quien tiene el lock crea el socket (`0600`), así que un socket que ya existe es huérfano y se reemplaza. La CLI conecta y, si nadie escucha, lanza `merlind` y reintenta (#46; guía en [`guia/daemon.md`](guia/daemon.md)).
 
 ## 3. Componentes (C4 nivel 3): hexagonal
 
@@ -65,6 +66,7 @@ flowchart TB
         a1["apps/merlin"]
         a2["apps/merlind (M2)"]
     end
+    cl["merlin-client<br/>conecta o levanta el daemon"]
     subgraph adapters["Adaptadores"]
         g["merlin-model-gemini"]
         st["merlin-store"]
@@ -77,6 +79,8 @@ flowchart TB
     dom["merlin-domain<br/>Session, Turn, ToolCall, PermissionPolicy"]
 
     a1 --> core
+    a1 --> cl
+    cl --> proto
     a2 --> core
     a2 --> proto
     core --> ports
@@ -94,6 +98,7 @@ flowchart TB
 | `merlin-domain` | Reglas: estados de turno, límite de pasos, política de permisos | No |
 | `merlin-ports` | Interfaces, fakes y tests de contrato | No |
 | `merlin-protocol` | Eventos versionados y formato del socket | No |
+| `merlin-client` | Cliente síncrono del socket; levanta `merlind` si no corre | Sí, socket |
 | `merlin-core` | Loop del agente, reintentos, ensamblado de contexto | Solo por puertos |
 | `merlin-store` | Event store y artifacts en SQLite | Sí |
 | `merlin-sandbox` | Aislamiento de procesos por SO | Sí |

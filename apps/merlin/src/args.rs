@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 pub const USAGE: &str = "uso:
   merlin run [opciones] <tarea…>   resuelve una tarea en el directorio actual
+  merlin sessions                  lista las sesiones (levanta el daemon si no corre)
   merlin --version
   merlin --help
 
@@ -22,6 +23,7 @@ pub enum Command {
     Version,
     Help,
     Run(RunOpts),
+    Sessions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +41,10 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         Some("--version" | "-V") => Ok(Command::Version),
         Some("--help" | "-h" | "help") | None => Ok(Command::Help),
         Some("run") => parse_run(it),
+        Some("sessions") => match it.next() {
+            None => Ok(Command::Sessions),
+            Some(a) => Err(format!("sessions no lleva argumentos: {a}")),
+        },
         Some(other) => Err(format!("comando desconocido: {other}")),
     }
 }
@@ -112,6 +118,8 @@ mod tests {
         assert_eq!(p(&["--version"]), Ok(Command::Version));
         assert_eq!(p(&[]), Ok(Command::Help));
         assert!(p(&["nada"]).is_err());
+        assert_eq!(p(&["sessions"]), Ok(Command::Sessions));
+        assert!(p(&["sessions", "x"]).is_err());
     }
 
     #[test]

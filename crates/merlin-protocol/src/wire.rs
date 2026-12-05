@@ -25,6 +25,20 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
+/// Socket del daemon dentro del directorio de merlin (`~/.merlin`).
+pub const SOCKET_FILE: &str = "merlind.sock";
+/// Lock que garantiza un solo daemon por directorio de merlin; guarda el pid.
+pub const LOCK_FILE: &str = "merlind.lock";
+
+/// `$MERLIN_HOME` o `~/.merlin`. No toca el disco: crear el directorio (0700)
+/// le toca a quien lo usa.
+pub fn merlin_home() -> Option<std::path::PathBuf> {
+    match std::env::var_os("MERLIN_HOME") {
+        Some(d) if !d.is_empty() => Some(d.into()),
+        _ => std::env::home_dir().map(|h| h.join(".merlin")),
+    }
+}
+
 /// Tope de un frame. Holgado para una respuesta grande del modelo (las
 /// salidas de tools grandes van por artifact y no viajan enteras).
 pub const MAX_FRAME: usize = 64 << 20;
