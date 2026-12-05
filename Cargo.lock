@@ -409,10 +409,8 @@ dependencies = [
  "merlin-store",
  "merlin-tools",
  "pollster",
- "serde",
  "serde_json",
  "tempfile",
- "toml",
 ]
 
 [[package]]
@@ -434,8 +432,10 @@ dependencies = [
  "merlin-protocol",
  "merlin-store",
  "pollster",
+ "serde",
  "tempfile",
  "thiserror",
+ "toml",
  "ulid",
 ]
 
@@ -536,11 +536,17 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "merlin-client",
+ "merlin-core",
+ "merlin-domain",
+ "merlin-model-gemini",
  "merlin-ports",
  "merlin-protocol",
+ "merlin-sandbox",
  "merlin-store",
+ "merlin-tools",
  "rustix",
  "tempfile",
+ "thiserror",
  "tokio",
 ]
 

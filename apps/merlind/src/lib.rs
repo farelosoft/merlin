@@ -1,0 +1,92 @@
+//! Núcleo de `merlind` (ADR-0003): sesiones vivas, fan-out de eventos y
+//! conexiones. El binario (`main.rs`) solo arma el lock, el socket y el
+//! [`Backend`] real; los tests montan el mismo servidor con un modelo falso.
+//!
+//! ## Fan-out
+//!
+//! Cada sesión tiene un canal `broadcast` acotado ([`hub::Hub`]). El agente
+//! publica sin esperar a nadie: un cliente lento solo se atrasa a sí mismo y
+//! recibe `Lagged { last }`. Suscribirse es (1) engancharse al canal, (2)
+//! reproducir desde el store y (3) seguir en vivo descartando por offset lo
+//! que ya llegó en el replay: sin huecos ni duplicados.
+
+mod backend;
+mod conn;
+mod hub;
+mod session;
+
+pub use backend::{Backend, DEFAULT_MODEL, GeminiBackend, Parts};
+
+use merlin_store::SqliteStore;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Límites del daemon. Los tests los achican para forzar atrasos.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Mensajes en vivo que una suscripción puede tener sin leer antes de
+    /// recibir `Lagged`.
+    pub live_queue: usize,
+    /// Mensajes pendientes de escribir por conexión.
+    pub out_queue: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            live_queue: 1024,
+            out_queue: 256,
+        }
+    }
+}
+
+/// Estado compartido por todas las conexiones.
+#[derive(Debug)]
+pub(crate) struct State<B> {
+    pub store: Arc<SqliteStore>,
+    pub backend: B,
+    pub hub: hub::Hub,
+    pub sessions: session::Sessions,
+    pub limits: Limits,
+}
+
+/// Atiende el socket hasta que `shutdown` se resuelve.
+pub async fn serve<B: Backend>(
+    listener: std::os::unix::net::UnixListener,
+    store: SqliteStore,
+    backend: B,
+    limits: Limits,
+    shutdown: impl Future<Output = ()>,
+) -> std::io::Result<()> {
+    let listener = tokio::net::UnixListener::from_std(listener)?;
+    let state = Arc::new(State {
+        store: Arc::new(store),
+        backend,
+        hub: hub::Hub::new(limits.live_queue),
+        sessions: session::Sessions::default(),
+        limits,
+    });
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            res = listener.accept() => match res {
+                Ok((stream, _)) => {
+                    tokio::spawn(conn::connection(stream, Arc::clone(&state)));
+                }
+                // Error de una conexión (p. ej. sin descriptores): se sigue
+                // atendiendo; no tumba el daemon.
+                Err(e) => {
+                    log(&format!("accept: {e}"));
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            },
+            () = &mut shutdown => return Ok(()),
+        }
+    }
+}
+
+pub(crate) fn log(msg: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "merlind: {msg}");
+}

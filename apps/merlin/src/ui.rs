@@ -50,7 +50,7 @@ impl ModelSink for Terminal {
 }
 
 impl Observer for Terminal {
-    fn on_stored(&mut self, ev: &Event) {
+    fn on_stored(&mut self, ev: &Event, _: merlin_core::Stored<'_>) {
         match ev {
             Event::ModelResponded { .. } => {
                 self.end_line();

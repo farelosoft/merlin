@@ -19,6 +19,15 @@ mensaje y el que ya corría sigue igual:
 merlind: ya hay un daemon corriendo (pid 4242) en /Users/tu/.merlin; este termina y el otro sigue
 ```
 
+## Varias ventanas a la vez
+
+Puedes seguir la misma sesión desde varias interfaces (por ejemplo, la TUI y
+otra terminal): todas ven los mismos eventos, en el mismo orden. Si una se
+queda atrás (una terminal pausada, una conexión lenta), solo esa se atrasa:
+el agente y las demás siguen a su ritmo. Cuando vuelve, se pone al día desde
+la base de datos sin perder ni repetir nada. El texto que el modelo va
+escribiendo en vivo se ve mientras llega; al reconectar aparece ya completo.
+
 ## Dónde vive
 
 Todo está en `~/.merlin` (o en `$MERLIN_HOME`), una carpeta que solo tu

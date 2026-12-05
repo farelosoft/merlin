@@ -1,0 +1,391 @@
+//! Una conexión: saludo (`Hello` → `Welcome` o `Incompatible`), un bucle que
+//! lee comandos, una tarea que escribe y una tarea por suscripción.
+//!
+//! ```text
+//! socket ─► lector ─► comandos ─┐
+//!                               ├─► cola acotada ─► escritor ─► socket
+//! broadcast ─► suscripción(es) ─┘
+//! ```
+//!
+//! Si el cliente no lee, se llena su cola y se detienen solo sus
+//! suscripciones; el `broadcast` las marca atrasadas y reciben `Lagged`.
+
+use crate::backend::Backend;
+use crate::hub::Live;
+use crate::{State, log, session};
+use merlin_domain::SessionId;
+use merlin_ports::{EventStore, Offset, PortError};
+use merlin_protocol::wire::{
+    ClientMsg, Codec, EventFrame, MAX_FRAME, ServerMsg, SessionInfo, frame_len,
+};
+use merlin_protocol::{Event, PROTOCOL_VERSION};
+use merlin_store::SqliteStore;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::{broadcast, mpsc};
+use tokio::task::AbortHandle;
+
+/// Plazo para que un cliente salude; uno que conecta y calla no ocupa nada
+/// para siempre.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Tope del primer frame: un `Hello` cabe de sobra. Antes del saludo nadie
+/// reserva los 64 MiB de [`MAX_FRAME`].
+const HELLO_MAX: usize = 4 << 10;
+/// Capacidad que conserva un buffer entre frames; uno grande se devuelve
+/// para no inflar el RSS en idle.
+const KEEP_BUF: usize = 64 << 10;
+/// Eventos por lectura del store durante el replay.
+const REPLAY_PAGE: usize = 256;
+
+const SERVER: &str = concat!("merlind ", env!("CARGO_PKG_VERSION"));
+
+type Out = mpsc::Sender<Live>;
+
+pub async fn connection<B: Backend>(stream: UnixStream, state: Arc<State<B>>) {
+    if let Err(e) = handle(stream, state).await {
+        log(&format!("conexión: {e}"));
+    }
+}
+
+async fn handle<B: Backend>(stream: UnixStream, state: Arc<State<B>>) -> std::io::Result<()> {
+    let (mut rd, mut wr) = stream.into_split();
+    let mut buf = Vec::new();
+
+    let first = tokio::time::timeout(HELLO_TIMEOUT, read_body(&mut rd, &mut buf, HELLO_MAX)).await;
+    let Ok(Some(())) = first.unwrap_or(Ok(None)) else {
+        return Ok(());
+    };
+    let codec = Codec::sniff(&buf);
+    let mut scratch = Vec::new();
+    match codec.decode::<ClientMsg>(&buf) {
+        Ok(ClientMsg::Hello { protocol, .. }) if protocol == PROTOCOL_VERSION => {
+            let welcome = ServerMsg::Welcome {
+                protocol: PROTOCOL_VERSION,
+                server: SERVER.into(),
+            };
+            write_now(&mut wr, codec, &welcome, &mut scratch).await?;
+        }
+        Ok(ClientMsg::Hello { .. }) => {
+            let msg = ServerMsg::Incompatible {
+                protocol: PROTOCOL_VERSION,
+            };
+            return write_now(&mut wr, codec, &msg, &mut scratch).await;
+        }
+        _ => {
+            let msg = error("el primer mensaje debe ser Hello");
+            return write_now(&mut wr, codec, &msg, &mut scratch).await;
+        }
+    }
+
+    let (out, rx) = mpsc::channel(state.limits.out_queue.max(1));
+    let writer = tokio::spawn(writer(wr, codec, rx));
+    let mut subs: HashMap<SessionId, AbortHandle> = HashMap::new();
+
+    let res = loop {
+        match read_body(&mut rd, &mut buf, MAX_FRAME).await {
+            Ok(Some(())) => {}
+            Ok(None) => break Ok(()),
+            Err(e) => break Err(e),
+        }
+        let msg = codec.decode::<ClientMsg>(&buf);
+        if buf.capacity() > KEEP_BUF {
+            buf = Vec::new();
+        }
+        let reply = match msg {
+            Ok(msg) => command(msg, &state, &out, &mut subs).await,
+            Err(e) => Some(error(&e.to_string())),
+        };
+        if let Some(reply) = reply
+            && out.send(Arc::new(reply)).await.is_err()
+        {
+            break Ok(()); // el escritor terminó: el socket se cerró
+        }
+    };
+
+    for (session, sub) in subs.drain() {
+        sub.abort();
+        state.hub.release(session, state.sessions.is_live(session));
+    }
+    drop(out);
+    let _ = writer.await;
+    res
+}
+
+/// Atiende un comando; `None` si no lleva respuesta directa (sus efectos
+/// llegan como eventos).
+async fn command<B: Backend>(
+    msg: ClientMsg,
+    state: &Arc<State<B>>,
+    out: &Out,
+    subs: &mut HashMap<SessionId, AbortHandle>,
+) -> Option<ServerMsg> {
+    match msg {
+        ClientMsg::ListSessions => Some(match list_sessions(&state.store).await {
+            Ok(sessions) => ServerMsg::Sessions { sessions },
+            Err(e) => error(&format!("leyendo sesiones: {e}")),
+        }),
+        ClientMsg::NewSession {
+            workspace,
+            model,
+            project,
+            task,
+        } => Some(
+            match session::create(state, workspace, model, project, task).await {
+                Ok(session) => ServerMsg::SessionCreated { session },
+                Err(e) => error(&e),
+            },
+        ),
+        ClientMsg::SendMessage { session, text } => {
+            state.sessions.send(session, text).err().map(error)
+        }
+        ClientMsg::Subscribe { session, from } => {
+            // Primero el canal y después el store: lo que se guarde mientras
+            // tanto llega por los dos lados y se descarta por offset.
+            let live = state.hub.subscribe(session);
+            let task = tokio::spawn(forward(
+                Arc::clone(&state.store),
+                session,
+                from,
+                live,
+                out.clone(),
+            ));
+            if let Some(old) = subs.insert(session, task.abort_handle()) {
+                old.abort();
+            }
+            None
+        }
+        ClientMsg::Unsubscribe { session } => {
+            if let Some(sub) = subs.remove(&session) {
+                sub.abort();
+            }
+            state.hub.release(session, state.sessions.is_live(session));
+            None
+        }
+        ClientMsg::Hello { .. } => Some(error("Hello repetido")),
+        _ => Some(error("comando aún no disponible en este daemon")),
+    }
+}
+
+/// Una suscripción: replay desde el store y luego en vivo, sin huecos ni
+/// duplicados. Termina con `Lagged` si el cliente se atrasa.
+async fn forward(
+    store: Arc<SqliteStore>,
+    session: SessionId,
+    from: Offset,
+    mut live: broadcast::Receiver<Live>,
+    out: Out,
+) {
+    // Siguiente offset que le falta al cliente.
+    let mut next = from.0.max(1);
+    if replay(&store, session, &mut next, &out).await.is_err() {
+        return;
+    }
+
+    // Lo que se acumuló en el canal durante el replay: los eventos hasta el
+    // último ya reproducido son duplicados, y los deltas anteriores a él son
+    // de pasos que el cliente ya tiene completos.
+    let mut backlog = Vec::with_capacity(live.len());
+    loop {
+        match live.try_recv() {
+            Ok(m) => backlog.push(m),
+            Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                let _ = lagged(session, next, &out).await;
+                return;
+            }
+            Err(_) => break,
+        }
+    }
+    let stale = backlog
+        .iter()
+        .rposition(|m| matches!(&**m, ServerMsg::Event(f) if f.offset.0 < next))
+        .map_or(0, |i| i + 1);
+    for m in backlog.drain(..).skip(stale) {
+        if deliver(&store, session, m, &mut next, &out).await.is_err() {
+            return;
+        }
+    }
+    drop(backlog);
+
+    loop {
+        let m = match live.recv().await {
+            Ok(m) => m,
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                let _ = lagged(session, next, &out).await;
+                return;
+            }
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        if deliver(&store, session, m, &mut next, &out).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Manda los eventos del store desde `next` hasta el final.
+async fn replay(
+    store: &SqliteStore,
+    session: SessionId,
+    next: &mut u64,
+    out: &Out,
+) -> Result<(), ()> {
+    loop {
+        let page = match store.read(session, Offset(*next), REPLAY_PAGE).await {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = out.send(Arc::new(error(&format!("replay: {e}")))).await;
+                return Err(());
+            }
+        };
+        let n = page.len();
+        for e in page {
+            *next = e.offset.0 + 1;
+            let frame = EventFrame {
+                session,
+                offset: e.offset,
+                ts: e.ts,
+                kind: e.kind,
+                payload: e.payload,
+            };
+            out.send(Arc::new(ServerMsg::Event(frame)))
+                .await
+                .map_err(drop)?;
+        }
+        if n < REPLAY_PAGE {
+            return Ok(());
+        }
+    }
+}
+
+/// Entrega un mensaje en vivo respetando el orden por offset.
+async fn deliver(
+    store: &SqliteStore,
+    session: SessionId,
+    m: Live,
+    next: &mut u64,
+    out: &Out,
+) -> Result<(), ()> {
+    if let ServerMsg::Event(f) = &*m {
+        if f.offset.0 < *next {
+            return Ok(()); // ya llegó en el replay
+        }
+        if f.offset.0 > *next {
+            // No debería pasar (el agente publica en orden tras guardar),
+            // pero si pasa el store tiene lo que falta.
+            replay(store, session, next, out).await?;
+            return Ok(());
+        }
+        *next += 1;
+    }
+    out.send(m).await.map_err(drop)
+}
+
+async fn lagged(session: SessionId, next: u64, out: &Out) -> Result<(), ()> {
+    let last = Offset(next.saturating_sub(1));
+    out.send(Arc::new(ServerMsg::Lagged { session, last }))
+        .await
+        .map_err(drop)
+}
+
+/// Escribe lo que llega a la cola; junta en una sola escritura lo que ya
+/// esté esperando.
+async fn writer(mut wr: OwnedWriteHalf, codec: Codec, mut rx: mpsc::Receiver<Live>) {
+    let mut buf = Vec::new();
+    while let Some(first) = rx.recv().await {
+        buf.clear();
+        let mut ok = encode(codec, &first, &mut buf);
+        while ok && buf.len() < KEEP_BUF {
+            match rx.try_recv() {
+                Ok(m) => ok = encode(codec, &m, &mut buf),
+                Err(_) => break,
+            }
+        }
+        if wr.write_all(&buf).await.is_err() {
+            return;
+        }
+        if buf.capacity() > KEEP_BUF {
+            buf = Vec::new();
+        }
+    }
+}
+
+fn encode(codec: Codec, msg: &ServerMsg, buf: &mut Vec<u8>) -> bool {
+    match codec.encode(msg, buf) {
+        Ok(()) => true,
+        Err(e) => {
+            log(&format!("codificando: {e}"));
+            false
+        }
+    }
+}
+
+/// Sesiones con su último offset y, si los tiene, proyecto y tarea (del
+/// `SessionStarted`, que es siempre el primer evento).
+async fn list_sessions(store: &SqliteStore) -> Result<Vec<SessionInfo>, PortError> {
+    let ids = store.sessions().await?;
+    let mut out = Vec::with_capacity(ids.len());
+    for session in ids {
+        let last_offset = store.last_offset(session).await?;
+        let first = store.read(session, Offset(0), 1).await?;
+        let (project, task) = first
+            .first()
+            .and_then(|e| Event::decode(&e.payload).ok())
+            .and_then(|ev| match ev {
+                Event::SessionStarted { project, task, .. } => Some((project, task)),
+                _ => None,
+            })
+            .unwrap_or_default();
+        out.push(SessionInfo {
+            session,
+            last_offset,
+            project,
+            task,
+        });
+    }
+    Ok(out)
+}
+
+/// Lee un frame en `buf`. `Ok(None)` si el cliente cerró entre frames.
+async fn read_body(
+    rd: &mut OwnedReadHalf,
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<Option<()>> {
+    let mut header = [0u8; 4];
+    match rd.read_exact(&mut header).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = frame_len(header).map_err(std::io::Error::other)?;
+    if len > max {
+        return Err(std::io::Error::other(format!(
+            "frame de {len} bytes supera el máximo de {max}"
+        )));
+    }
+    buf.clear();
+    buf.resize(len, 0);
+    rd.read_exact(buf).await?;
+    Ok(Some(()))
+}
+
+/// Escritura directa, antes de que exista el escritor (saludo).
+async fn write_now(
+    wr: &mut OwnedWriteHalf,
+    codec: Codec,
+    msg: &ServerMsg,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    buf.clear();
+    codec.encode(msg, buf).map_err(std::io::Error::other)?;
+    wr.write_all(buf).await
+}
+
+fn error(message: &str) -> ServerMsg {
+    ServerMsg::Error {
+        message: message.to_owned(),
+    }
+}

@@ -115,7 +115,7 @@ impl ModelSink for Quiet {
     fn on_event(&mut self, _: ModelEvent<'_>) {}
 }
 impl Observer for Quiet {
-    fn on_stored(&mut self, _: &Event) {}
+    fn on_stored(&mut self, _: &Event, _: merlin_core::Stored<'_>) {}
 }
 struct Yes;
 impl Approver for Yes {

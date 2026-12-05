@@ -95,7 +95,7 @@ impl ModelSink for Recorder {
 }
 
 impl Observer for Recorder {
-    fn on_stored(&mut self, ev: &Event) {
+    fn on_stored(&mut self, ev: &Event, _: merlin_core::Stored<'_>) {
         self.events.push(ev.clone());
     }
 }
