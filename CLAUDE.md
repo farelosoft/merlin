@@ -17,7 +17,10 @@ Mascota: **Manolo** (armadillo). Agente adversarial: **Melba**. Flujo multiagent
 | Tema | Documento |
 | --- | --- |
 | Alcance MVP, workspace, protocolo daemon, conectores, hitos | `docs/mvp-v0.1.md` |
-| Decisiones cerradas (ADR corto) | `docs/decisions.md` |
+| Mapa de la documentación y glosario | `docs/README.md` |
+| Decisiones de arquitectura (ADR) | `docs/adr/` (índice en `docs/adr/README.md`) |
+| Diseño de alto nivel con diagramas | `docs/hld.md` |
+| Bitácora corta de decisiones | `docs/decisions.md` |
 | Arquitectura completa (memoria, Melba, context packs) | `docs/design/architecture.md` |
 | Bob configurable, separación harness/modelo | `docs/design/bob.md`, `docs/design/bob-melba-analysis.md` |
 | Monitor de consumo | `docs/design/monitor.md` |
@@ -26,7 +29,7 @@ Mascota: **Manolo** (armadillo). Agente adversarial: **Melba**. Flujo multiagent
 | UI y tendencias de harness engineering | `docs/design/ui-and-trends.md` |
 | Manolo | `docs/design/manolo.md`, `crates/manolo-core/README.md` |
 
-Lee solo el documento del tema que vas a tocar. Los de `docs/design/` describen la visión completa; si contradicen a `docs/mvp-v0.1.md`, manda el MVP.
+Toda decisión difícil de revertir pasa por un ADR antes de implementarse; si cambia la forma del sistema, el mismo PR actualiza `docs/hld.md`. Lee solo el documento del tema que vas a tocar. Los de `docs/design/` describen la visión completa; si contradicen a `docs/mvp-v0.1.md`, manda el MVP.
 
 ## Reglas de arquitectura
 - Hexagonal + DDD. Las dependencias apuntan a `merlin-domain`, que no tiene I/O ni conoce SQLite, HTTP ni ratatui.

@@ -4,6 +4,7 @@ Registro corto de decisiones cerradas. Una línea por decisión, la más recient
 
 | Fecha | Decisión | Detalle |
 | --- | --- | --- |
+| 2026-12-05 | Documentación de arquitectura: ADR en `docs/adr/` (0001–0006 aceptados retroactivos; 0007–0012 propuestos: context pack, ventana de trabajo, tareas retomables, puerta de preparación, perfil por proyecto, multiproyecto con worktrees, 0013 guardrails deterministas, 0014 sala de diseño web) y HLD con diagramas | `docs/adr/README.md`, `docs/hld.md` |
 | 2026-12-03 | `merlin run`: aprueba en la terminal; `--yes` aprueba solo clase Write; Destructive siempre pregunta y sin terminal se deniega. Eventos en el store como JSON (MessagePack solo en el socket de M2). Compactación diferida (#14): el turno se corta al 85 % de la ventana | `crates/merlin-core`, `apps/merlin` |
 | 2026-12-03 | Primer adaptador de modelos: Gemini nativo (`streamGenerateContent`, historial en el cliente), modelo por defecto `gemini-4-hydrogen` (único Gemini 4 con plan gratuito). Anthropic sigue en el MVP, después (#12). `Content` lleva firmas opacas del proveedor y un bloque `Thinking` | `crates/merlin-model-gemini` |
 | 2026-12-03 | Sandbox: lectura libre salvo lista negra de secretos; `.git/hooks`, `.git/config` y `merlin.toml` de solo lectura; red None/Full (Hosts espera un proxy). Linux solo bubblewrap; landlock + seccomp en #9 | `crates/merlin-sandbox` |

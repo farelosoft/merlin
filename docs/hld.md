@@ -1,0 +1,194 @@
+# merlin — HLD (diseño de alto nivel)
+
+- **Fecha:** 2026-12-05
+- **Estado:** refleja `main` al cierre de M1 y el protocolo de M2 (#18). Lo que todavía no existe está marcado como *(objetivo)*.
+- Decisiones de fondo: [`adr/`](adr/README.md). Alcance: [`mvp-v0.1.md`](mvp-v0.1.md).
+
+## 1. Contexto (C4 nivel 1)
+
+Quién usa merlin y con qué sistemas habla.
+
+```mermaid
+flowchart TB
+    dev(["Desarrollador<br/>dirige, aprueba, decide"])
+    merlin["merlin<br/>harness de agentes de código"]
+    llm["Proveedores de modelos<br/>Gemini · Anthropic · OpenAI-compat"]
+    repo[("Repositorios del usuario<br/>en disco")]
+    gh["GitHub<br/>CodeHost, CI, issues"]
+    other["Jira · AWS · Railway<br/>(objetivo)"]
+    kc["Llavero del SO<br/>API keys"]
+
+    dev -->|"HU, prompts, aprobaciones"| merlin
+    merlin -->|"peticiones con contexto ensamblado"| llm
+    merlin -->|"lee y edita dentro del sandbox"| repo
+    merlin -->|"ramas, PR, checks (M4)"| gh
+    merlin -.->|"adaptadores por capacidad"| other
+    merlin -->|"lee punteros, nunca guarda secretos"| kc
+```
+
+## 2. Contenedores (C4 nivel 2)
+
+Procesos y almacenes que corren en la máquina del desarrollador.
+
+```mermaid
+flowchart LR
+    subgraph clientes["Interfaces (sin estado propio)"]
+        cli["merlin run<br/>CLI headless (hoy)"]
+        tui["TUI ratatui<br/>(M2, #20)"]
+        web["Web<br/>(v0.2)"]
+    end
+    subgraph daemon["merlind (M2, #19)"]
+        core["merlin-core<br/>loop del agente"]
+    end
+    sock{{"socket unix 0600<br/>protocolo v1"}}
+    db[("~/.merlin/merlin.db<br/>SQLite WAL: eventos, artifacts")]
+    sbx["Sandbox<br/>Seatbelt / bubblewrap"]
+
+    tui <--> sock
+    web <--> sock
+    sock <--> core
+    cli --> core
+    core -->|"append antes de mostrar"| db
+    core -->|"cada comando"| sbx
+```
+
+- Hoy `merlin run` lleva el loop dentro de su propio proceso. Con M2 el loop pasa al daemon y todas las interfaces se conectan por el socket (ADR-0003).
+- Las interfaces se reconectan pidiendo los eventos desde su último *offset*.
+
+## 3. Componentes (C4 nivel 3): hexagonal
+
+Las flechas son dependencias de código. Todas apuntan hacia el dominio (ADR-0001).
+
+```mermaid
+flowchart TB
+    subgraph apps["Apps"]
+        a1["apps/merlin"]
+        a2["apps/merlind (M2)"]
+    end
+    subgraph adapters["Adaptadores"]
+        g["merlin-model-gemini"]
+        st["merlin-store"]
+        sb["merlin-sandbox"]
+        t["merlin-tools"]
+    end
+    core["merlin-core<br/>Agent, context pack"]
+    proto["merlin-protocol<br/>eventos v1, wire"]
+    ports["merlin-ports<br/>ModelPort, ToolPort, EventStore, Clock"]
+    dom["merlin-domain<br/>Session, Turn, ToolCall, PermissionPolicy"]
+
+    a1 --> core
+    a2 --> core
+    a2 --> proto
+    core --> ports
+    core --> proto
+    g --> ports
+    st --> ports
+    t --> ports
+    t --> sb
+    ports --> dom
+    proto --> dom
+```
+
+| Crate | Responsabilidad | Hace I/O |
+| --- | --- | --- |
+| `merlin-domain` | Reglas: estados de turno, límite de pasos, política de permisos | No |
+| `merlin-ports` | Interfaces, fakes y tests de contrato | No |
+| `merlin-protocol` | Eventos versionados y formato del socket | No |
+| `merlin-core` | Loop del agente, reintentos, ensamblado de contexto | Solo por puertos |
+| `merlin-store` | Event store y artifacts en SQLite | Sí |
+| `merlin-sandbox` | Aislamiento de procesos por SO | Sí |
+| `merlin-tools` | `fs.*`, `grep`, `glob`, `shell`, `artifact.read` | Sí, dentro del sandbox |
+| `merlin-model-gemini` | Adaptador de Gemini con streaming | Sí, red |
+
+## 4. Un turno (diagrama de secuencia)
+
+Es el corazón del sistema: `Agent::run_turn` en `crates/merlin-core/src/agent.rs`.
+
+```mermaid
+sequenceDiagram
+    actor U as Usuario
+    participant A as Agent (core)
+    participant D as Dominio
+    participant S as Store
+    participant M as Modelo
+    participant T as Tools + Sandbox
+
+    U->>A: prompt
+    A->>D: start_turn
+    A->>S: TurnStarted
+    loop cada paso (máx. max_steps)
+        A->>D: begin_step
+        A->>M: system + tools + historial completo
+        M-->>A: texto y/o pedidos de tools
+        A->>S: ModelResponded
+        alt no pidió tools
+            A->>S: TurnFinished
+            A-->>U: respuesta final
+        else pidió tools
+            A->>D: propose_tool → Allow / Ask / Deny
+            Note over A,D: objetivo (ADR-0013): guardrails pre_tool aquí,<br/>post_tool tras ejecutar y pre_finish antes de cerrar
+            opt Ask
+                A->>U: ¿apruebas?
+                U-->>A: sí / no
+            end
+            A->>T: ejecutar aprobadas (en paralelo)
+            T-->>A: head + handle de la salida
+            A->>S: ToolCallFinished
+            Note over A: resultados al historial y otra vuelta
+        end
+    end
+```
+
+Hay dos invariantes que se cumplen siempre:
+
+1. **Primero se guarda y después se muestra.** Si algo se cae, el store tiene la verdad.
+2. **El modelo solo pide; el harness decide y ejecuta.** El permiso lo aplican el dominio y el sandbox, no el prompt.
+
+*(Objetivo, ADR-0013)*: la misma idea se extiende a toda regla verificable. Los guardrails corren en `pre_tool`, `post_tool`, `pre_finish` y `phase_gate`; "terminé" solo cierra el turno si pasan los sensores del perfil.
+
+## 5. Contexto que ve el modelo
+
+| Hoy (context pack v0, `context.rs`) | Objetivo (ADR-0007) |
+| --- | --- |
+| tools → instrucciones base → `AGENTS.md` → conversación completa | tools → rol → perfil → artefactos de la HU → registro de la tarea → lecciones → conversación reciente |
+| Corte duro al 85 % de la ventana del modelo | Pausa al 85 % de la ventana de trabajo de merlin, con acciones: limpiar, compactar, dividir, ampliar (ADR-0008) |
+
+## 6. Hacia dónde va *(objetivo)*
+
+Modelo de trabajo que proponen los ADR 0009 a 0012:
+
+```mermaid
+flowchart LR
+    P["Proyecto<br/>merlin.toml = perfil"] --> H["HU<br/>issue en GitHub / Jira"]
+    H --> T["Tarea"]
+    T --> F1["Definir"] --> F2["Diseñar"] --> G{"Puerta<br/>¿criterios, ADR, HLD<br/>aprobados?"}
+    G -->|"sí"| F3["Construir<br/>en su worktree"] --> F4["Verificar<br/>sensores + Melba"] --> F5["Entregar<br/>PR"]
+    G -->|"no"| F2
+    T -.->|"registro vivo:<br/>obligaciones, decisiones,<br/>siguiente paso"| R[("Store")]
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> Borrador
+    Borrador --> Lista: pasa la puerta
+    Lista --> EnCurso: agente asignado
+    EnCurso --> Pausada: cierre, contexto al 85 %, fin del día
+    Pausada --> EnCurso: retomar con context pack
+    EnCurso --> EnRevision: PR abierto
+    EnRevision --> EnCurso: cambios pedidos
+    EnRevision --> Hecha: merge
+    Borrador --> Descartada
+    Hecha --> [*]
+```
+
+## 7. Presupuestos de rendimiento
+
+El CI falla si se pasan. Cada pieza se mide contra su referencia (ver `CLAUDE.md`).
+
+| Métrica | Presupuesto | Dónde se mide |
+| --- | --- | --- |
+| Arranque de la CLI | < 50 ms | `scripts/budgets.sh` |
+| Daemon en idle | < 50 MB RSS | #21 |
+| Binario | < 40 MB | `scripts/budgets.sh` |
+| Overhead del harness por turno | < 5 ms | `--example overhead -p merlin-core` |
+| Replay de 10.000 eventos | < 200 ms | #21 |
