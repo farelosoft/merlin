@@ -50,6 +50,13 @@ pub struct ToolCard {
     pub result: Option<ToolResult>,
 }
 
+impl ToolCard {
+    /// Pide aprobación y nadie respondió todavía.
+    pub fn waiting(&self) -> bool {
+        self.decision == Decision::Ask && self.approved.is_none() && self.result.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolResult {
     pub head: String,
@@ -87,6 +94,20 @@ impl Transcript {
 
     pub fn version(&self, i: usize) -> u64 {
         self.versions.get(i).copied().unwrap_or_default()
+    }
+
+    /// La llamada que espera aprobación, si hay una. El agente pregunta de a
+    /// una y siempre en el turno en curso: basta mirar desde el final.
+    pub fn pending_approval(&self) -> Option<&ToolCard> {
+        if !self.running {
+            return None;
+        }
+        self.blocks.iter().rev().find_map(|b| match b {
+            Block::Tool(c) if c.waiting() => Some(Some(&**c)),
+            // Más atrás ya es otro turno.
+            Block::User(_) => Some(None),
+            _ => None,
+        })?
     }
 
     pub fn last_offset(&self) -> u64 {

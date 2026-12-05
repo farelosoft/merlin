@@ -37,6 +37,8 @@ pub struct App {
     fold_thinking: bool,
     /// Último error del daemon o de la conexión; se borra al escribir.
     notice: Option<String>,
+    /// Se pulsó ctrl-c una vez: la siguiente sale.
+    quit_armed: bool,
 }
 
 impl App {
@@ -51,6 +53,7 @@ impl App {
             page: 10,
             fold_thinking: true,
             notice: None,
+            quit_armed: false,
         }
     }
 
@@ -92,9 +95,37 @@ impl App {
             return None;
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let armed = std::mem::take(&mut self.quit_armed);
         match k.code {
-            KeyCode::Char('c' | 'd') if ctrl => return Some(Action::Quit),
+            KeyCode::Char('c') if ctrl => {
+                if armed {
+                    return Some(Action::Quit);
+                }
+                self.quit_armed = true;
+                self.notice =
+                    Some("ctrl-c otra vez para salir (el agente sigue en el daemon)".into());
+            }
+            KeyCode::Char('d') if ctrl && self.input.is_empty() => return Some(Action::Quit),
             KeyCode::Char('t') if ctrl => self.fold_thinking = !self.fold_thinking,
+            KeyCode::Char(c @ ('y' | 'n'))
+                if !ctrl
+                    && self.input.is_empty()
+                    && self.transcript.pending_approval().is_some() =>
+            {
+                let call = self.transcript.pending_approval().map(|p| p.call)?;
+                self.notice = None;
+                let session = self.session;
+                return Some(Action::Send(if c == 'y' {
+                    ClientMsg::Approve { session, call }
+                } else {
+                    ClientMsg::Deny { session, call }
+                }));
+            }
+            KeyCode::Esc if self.transcript.running => {
+                return Some(Action::Send(ClientMsg::Cancel {
+                    session: self.session,
+                }));
+            }
             KeyCode::Char(c) if !ctrl => {
                 self.notice = None;
                 self.input.push(c);
@@ -159,7 +190,13 @@ impl App {
         f.render_widget(Paragraph::new(lines), body);
         f.render_widget(Paragraph::new(self.header()), head);
 
-        let hint = " Enter envía · ctrl-t pensamiento · PgUp/PgDn · ctrl-c sale ";
+        let hint = if self.transcript.pending_approval().is_some() && self.input.is_empty() {
+            " y aprueba · n niega · Esc cancela el turno · ctrl-c ctrl-c sale "
+        } else if self.transcript.running {
+            " Enter encola · Esc cancela el turno · ctrl-t pensamiento · ctrl-c ctrl-c sale "
+        } else {
+            " Enter envía · ctrl-t pensamiento · PgUp/PgDn · ctrl-d sale "
+        };
         let width = usize::from(input.width.saturating_sub(2));
         // Se ve el final de lo que se escribe.
         let mut shown = self.input.as_str();
@@ -348,6 +385,80 @@ pub(crate) mod tests {
         assert!(app.input.is_empty());
         app.on_paste("a\nb");
         assert_eq!(app.input, "a b");
+    }
+
+    fn pidiendo_aprobacion() -> App {
+        app_with(vec![
+            Event::TurnStarted {
+                turn: TurnId::new(1),
+                prompt: "p".into(),
+            },
+            Event::ToolCallProposed {
+                turn: TurnId::new(1),
+                call: ToolCallId::new(3),
+                tool_use_id: "u".into(),
+                tool: "fs.write".into(),
+                class: PermissionClass::Write,
+                args_json: "{}".into(),
+                paths: vec!["src/a.rs".into()],
+                decision: Decision::Ask,
+            },
+        ])
+    }
+
+    #[test]
+    fn y_y_n_responden_la_pregunta_solo_con_la_entrada_vacia() {
+        let s = SessionId::from_u128(1);
+        let call = ToolCallId::new(3);
+        let mut app = pidiendo_aprobacion();
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('y'))),
+            Some(Action::Send(ClientMsg::Approve { session: s, call }))
+        );
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('n'))),
+            Some(Action::Send(ClientMsg::Deny { session: s, call }))
+        );
+        // Escribiendo un mensaje, la y es una letra más.
+        app.on_key(key(KeyCode::Char('h')));
+        assert_eq!(app.on_key(key(KeyCode::Char('y'))), None);
+        assert_eq!(app.input, "hy");
+        // Sin pregunta pendiente, también.
+        let mut app = App::new(s);
+        assert_eq!(app.on_key(key(KeyCode::Char('y'))), None);
+        assert_eq!(app.input, "y");
+    }
+
+    #[test]
+    fn esc_cancela_solo_con_turno_en_curso() {
+        let s = SessionId::from_u128(1);
+        let mut app = pidiendo_aprobacion();
+        assert_eq!(
+            app.on_key(key(KeyCode::Esc)),
+            Some(Action::Send(ClientMsg::Cancel { session: s }))
+        );
+        let mut app = app_with(turn("hola", vec![text("listo")]));
+        assert_eq!(app.on_key(key(KeyCode::Esc)), None);
+    }
+
+    #[test]
+    fn salir_pide_ctrl_c_dos_veces_y_no_cancela() {
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        let mut app = pidiendo_aprobacion();
+        assert_eq!(app.on_key(ctrl('c')), None);
+        let s = text_of(&screen(&mut app, 100, 10));
+        assert!(s.contains("ctrl-c otra vez para salir"), "{s}");
+        assert_eq!(app.on_key(ctrl('c')), Some(Action::Quit));
+        // Otra tecla en medio desarma.
+        let mut app = pidiendo_aprobacion();
+        app.on_key(ctrl('c'));
+        app.on_key(key(KeyCode::PageUp));
+        assert_eq!(app.on_key(ctrl('c')), None);
+        // ctrl-d sale solo con la entrada vacía.
+        app.on_key(key(KeyCode::Char('h')));
+        assert_eq!(app.on_key(ctrl('d')), None);
+        app.on_key(key(KeyCode::Backspace));
+        assert_eq!(app.on_key(ctrl('d')), Some(Action::Quit));
     }
 
     #[test]

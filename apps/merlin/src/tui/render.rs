@@ -186,6 +186,18 @@ fn tool_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
         Span::styled(verdict, vst),
         Span::styled("]", Style::new().add_modifier(Modifier::DIM)),
     ])];
+    if c.waiting() {
+        out.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                "¿Permitir? y aprueba · n niega",
+                Style::new()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    }
     if let Some(r) = &c.result {
         let (mark, st) = if r.is_error {
             ("✗ ", Style::new().fg(Color::Red))

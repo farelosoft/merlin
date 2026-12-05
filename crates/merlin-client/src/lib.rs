@@ -107,6 +107,12 @@ impl ClientTx {
     pub fn send(&mut self, msg: &ClientMsg) -> Result<(), ClientError> {
         send(&self.stream, msg)
     }
+
+    /// Cierra la conexión en los dos sentidos: el daemon ve al cliente irse
+    /// y `ClientRx::recv` devuelve `Closed`.
+    pub fn close(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
 }
 
 /// Mitad de [`Client`] que lee lo que manda el daemon.
