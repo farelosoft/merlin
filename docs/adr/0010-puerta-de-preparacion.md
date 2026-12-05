@@ -1,6 +1,6 @@
 # ADR-0010: Sin artefactos de diseño no se construye (puerta de preparación)
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-05)
 - **Fecha:** 2026-12-05
 - **Decide:** Fabio
 - **Relacionado:** ADR-0007, ADR-0009, ADR-0011, `design/architecture.md#6` (SDD → BDD → TDD), `design/bob.md`
@@ -17,7 +17,7 @@ Hoy nada lo impide: `merlin run "..."` empieza a escribir código de inmediato.
 2. **Puerta en el harness**: una tarea no pasa a construcción si no existen los artefactos que exige el proyecto, aprobados por un humano.
 3. **Puerta rígida igual para todo**: hasta un typo necesitaría ADR. Genera fricción y la gente la evita.
 
-## Decisión (propuesta)
+## Decisión
 
 Opción 2, proporcional al tamaño del cambio. Es determinista ("lo verificable lo hace el harness"):
 
@@ -34,6 +34,8 @@ Opción 2, proporcional al tamaño del cambio. Es determinista ("lo verificable 
 
 **Qué verifica el harness**: que el archivo exista y que tenga las secciones obligatorias (contexto, opciones, decisión…). La calidad del contenido **no** la juzga el harness, sino el humano al aprobar.
 
+**Jerarquía**: Épica → Feature/Spike → HU. Toda HU cuelga de una Feature o un Spike que enlaza sus ADR, HLD y diagramas; sin padre, la HU no pasa a *Lista*.
+
 **Quién hace qué**: el agente redacta un borrador de criterios, ADR y diagrama. El humano los revisa, los corrige y los aprueba. La aprobación queda como evento, con fecha y autor.
 
 **Escape**: el humano puede saltar la puerta de forma explícita. Queda registrado como evento con el motivo y se ve en el PR.
@@ -46,8 +48,11 @@ Opción 2, proporcional al tamaño del cambio. Es determinista ("lo verificable 
 - Los tipos de tarea y sus exigencias se configuran por proyecto, no en el código de merlin.
 - Verificación: en un repo real, contar cuántas tareas con puerta necesitan rehacer la implementación frente a las que no la tienen.
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-1. ¿Quién clasifica el tipo de tarea: el humano al crearla, o el agente propone y el humano confirma?
-2. ¿Dónde viven los artefactos de una HU: `docs/adr/` del repo del proyecto, una carpeta por HU, o el issue tracker?
-3. ¿El escape se permite siempre o el proyecto puede prohibirlo?
+Respuestas a las preguntas abiertas (#37, 2026-12-05). Mandan sobre el resto del documento si algo choca.
+
+- **Tipo de tarea:** el agente lo propone con su motivo (qué módulos toca) y el humano confirma o cambia.
+- **Dónde viven los artefactos:** ADR y HLD/diagramas como archivos en el repo del proyecto (`docs/adr/`, `docs/hld.md`), versionados y legibles por los agentes. Los criterios de aceptación van en la HU.
+- **Jerarquía obligatoria: no hay HU sueltas.** La jerarquía es Épica → Feature/Spike → HU. Toda HU tiene como padre una **Feature** o un **Spike**, que da el contexto global y enlaza los ADR, el HLD y los diagramas. Una HU sin padre no puede pasar a *Lista*: lo verifica la puerta como guardrail `phase_gate` (ADR-0013).
+- **Escape:** permitido por defecto, siempre con motivo, registrado como evento y visible en el PR. El `merlin.toml` puede prohibirlo por tipo de tarea.

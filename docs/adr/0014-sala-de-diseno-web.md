@@ -1,6 +1,6 @@
 # ADR-0014: La documentación se navega en la web de merlin (sala de diseño), con el Markdown como fuente de verdad
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-05)
 - **Fecha:** 2026-12-05
 - **Decide:** Fabio
 - **Relacionado:** ADR-0003, ADR-0007, ADR-0010, ADR-0012, `mvp-v0.1.md` (web en v0.2)
@@ -21,7 +21,7 @@ Al mismo tiempo, esos archivos cumplen dos funciones que no se pueden perder:
 3. **Servidor HTTP permanente dentro del daemon**: siempre disponible, pero gasta memoria contra el presupuesto de idle (< 50 MB) y abre una superficie de red que hoy no existe (todo va por un socket unix `0600`).
 4. **El Markdown sigue siendo la fuente y la web de v0.2 lo muestra**, levantada bajo demanda, solo en localhost, y ampliada a los documentos de cada proyecto.
 
-## Decisión (propuesta)
+## Decisión
 
 Opción 4.
 
@@ -45,8 +45,10 @@ Opción 4.
 - Escribir desde la web a un `.md` exige resolver conflictos si el archivo cambió en disco. Se usa el mismo mecanismo que un commit en la rama de la tarea.
 - Verificación: aprobar un ADR desde la web genera el evento, el commit en la rama y el cambio de estado en el `.md`; el daemon idle con `merlin web` apagado sigue < 50 MB.
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-1. ¿Editar desde la web se limita a responder preguntas y aprobar, o también se pueden redactar documentos completos ahí?
-2. ¿La guía de uso de merlin se escribe ya (en `docs/guia/`), o cuando exista la TUI?
-3. ¿La web puede ser accesible desde otra máquina (por ejemplo, el celular en la misma red) o queda siempre solo en localhost?
+Respuestas a las preguntas abiertas (#43, 2026-12-05). Mandan sobre el resto del documento si algo choca.
+
+- **Edición desde la web:** responder preguntas abiertas, comentar y aprobar o rechazar. Los documentos completos se redactan en el repo y se revisan en PR. Cada acción web se escribe como commit en la rama de la tarea.
+- **Guía de uso:** empieza con M2. Desde el daemon y la TUI, cada PR que agregue algo que use una persona trae su página en `docs/guia/`, como parte de la definición de listo.
+- **Acceso:** solo localhost (con token) en v0.2. La red local se evalúa después, con TLS y autenticación real.

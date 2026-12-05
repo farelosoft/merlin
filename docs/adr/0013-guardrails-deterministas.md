@@ -1,6 +1,6 @@
 # ADR-0013: Lo que se puede verificar con código lo hace cumplir el harness (guardrails deterministas)
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-05)
 - **Fecha:** 2026-12-05
 - **Decide:** Fabio
 - **Relacionado:** ADR-0004, ADR-0007, ADR-0010, ADR-0011, `design/pains-and-opportunities.md` (ideas C y F), `crates/merlin-core/src/agent.rs`, `crates/merlin-core/src/context.rs`
@@ -23,7 +23,7 @@ El principio de merlin ya lo dice: *lo determinista y verificable lo hace el har
 2. **Juez LLM** (otro modelo revisa si se cumplió): sigue siendo probabilístico y además agrega costo y latencia.
 3. **Guardrails deterministas en el loop**: reglas ejecutables que el harness evalúa en puntos fijos, con el mismo veredicto para la misma entrada.
 
-## Decisión (propuesta)
+## Decisión
 
 Opción 3. Un **guardrail** es una regla con un punto de control, una condición verificable y una acción.
 
@@ -83,8 +83,10 @@ action = "deny"
 - Riesgo de falsos positivos: una regla mal escrita puede bloquear trabajo legítimo. Por eso cada regla tiene `id`, sus disparos se ven en la status line y el humano puede apagarla para la tarea (queda como evento).
 - Verificación: en el benchmark de tareas (#28 o las evals de v0.2), medir cuántas violaciones de las tres reglas de `context.rs` llegan al resultado final con y sin guardrails. Con guardrails deben ser cero.
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-1. ¿Empezamos solo con las reglas de merlin (las tres de `context.rs` y `pre_finish` con tests) antes de abrir las reglas por proyecto?
-2. Los patrones, ¿con regex sobre el diff (simple, ya tenemos el motor de ripgrep) o con consultas sobre el árbol de sintaxis (`ast-grep`, más preciso pero más pesado)?
-3. ¿Un humano puede apagar cualquier regla, o las de seguridad (secretos, rutas protegidas) quedan fijas?
+Respuestas a las preguntas abiertas (#37, 2026-12-05). Mandan sobre el resto del documento si algo choca.
+
+- **Por dónde empezar:** primero las reglas de merlin: las tres de `context.rs` y `pre_finish` con tests en verde. Las reglas por proyecto en `merlin.toml` vienen después.
+- **Patrones:** regex sobre el diff con el motor de ripgrep (entra en los < 5 ms por turno). El tipo de regla admite `ast-grep` como otro buscador cuando una regla dé falsos positivos.
+- **Apagar reglas:** los guardrails de calidad se pueden apagar para una tarea (queda como evento). Los de seguridad (secretos, rutas protegidas, `merlin.toml` de solo lectura) son fijos.

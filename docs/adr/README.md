@@ -14,18 +14,18 @@ Un ADR por decisión difícil de revertir. Plantilla: [`0000-plantilla.md`](0000
 | [0004](0004-sandbox-y-permisos.md) | Sandbox nativo y permisos definidos por el puerto | Aceptado |
 | [0005](0005-agnostico-al-modelo.md) | Agnóstico al proveedor de modelos | Aceptado |
 | [0006](0006-conectores-por-capacidad.md) | Servicios externos como puertos por capacidad | Aceptado |
-| [0007](0007-context-engineering-como-diferencial.md) | El contexto se ensambla, se mide y se versiona | Propuesto |
-| [0008](0008-ventana-de-trabajo-propia.md) | Ventana de trabajo propia y acciones al 85 % | Propuesto |
-| [0009](0009-tareas-retomables.md) | La tarea es la unidad de trabajo; se pausa y se retoma | Propuesto |
-| [0010](0010-puerta-de-preparacion.md) | Sin artefactos de diseño no se construye | Propuesto |
-| [0011](0011-perfil-por-proyecto.md) | Agnóstico al stack: perfil por proyecto | Propuesto |
-| [0012](0012-multiproyecto-y-worktrees.md) | Varios proyectos; cada tarea en su worktree | Propuesto |
-| [0013](0013-guardrails-deterministas.md) | Lo verificable lo hace cumplir el harness (guardrails) | Propuesto |
-| [0014](0014-sala-de-diseno-web.md) | La documentación se navega en la web (sala de diseño); el MD es la fuente | Propuesto |
+| [0007](0007-context-engineering-como-diferencial.md) | El contexto se ensambla, se mide y se versiona | Aceptado |
+| [0008](0008-ventana-de-trabajo-propia.md) | Ventana de trabajo propia y acciones al 85 % | Aceptado |
+| [0009](0009-tareas-retomables.md) | La tarea es la unidad de trabajo; se pausa y se retoma | Aceptado |
+| [0010](0010-puerta-de-preparacion.md) | Sin artefactos de diseño no se construye | Aceptado |
+| [0011](0011-perfil-por-proyecto.md) | Agnóstico al stack: perfil por proyecto | Aceptado |
+| [0012](0012-multiproyecto-y-worktrees.md) | Varios proyectos; cada tarea en su worktree | Aceptado |
+| [0013](0013-guardrails-deterministas.md) | Lo verificable lo hace cumplir el harness (guardrails) | Aceptado |
+| [0014](0014-sala-de-diseno-web.md) | La documentación se navega en la web (sala de diseño); el MD es la fuente | Aceptado |
 
 Las decisiones menores siguen en [`../decisions.md`](../decisions.md), una línea cada una.
 
-## Cómo se conectan los propuestos
+## Cómo se conectan (0007–0014)
 
 ```mermaid
 flowchart LR

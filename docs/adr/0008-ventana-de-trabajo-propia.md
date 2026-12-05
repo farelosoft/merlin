@@ -1,6 +1,6 @@
 # ADR-0008: merlin trabaja con una ventana propia, más chica que la del modelo
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-05)
 - **Fecha:** 2026-12-05
 - **Decide:** Fabio
 - **Relacionado:** ADR-0007, ADR-0009, #14 (compactación), #28 (simulador de costo)
@@ -19,11 +19,11 @@ Hoy el turno se corta al 85 % de la ventana **del modelo** (`AgentConfig::contex
 2. **Ventana de trabajo de merlin** configurable (por ejemplo 200k aunque el modelo acepte 1M) y, al llegar al umbral, **ofrecer acciones** en vez de cortar.
 3. **Compactar siempre en automático** sin preguntar: cómodo, pero el resumen puede perder justo lo importante sin que nadie lo note.
 
-## Decisión (propuesta)
+## Decisión
 
 Opción 2.
 
-- `ventana_de_trabajo = min(ventana del modelo, presupuesto del proyecto o de la tarea)`. El valor por defecto sale de medir con #28.
+- `ventana_de_trabajo = min(ventana del modelo, valor de la tarea, del proyecto o global)`: manda el más específico. El valor global por defecto sale de medir con #28.
 - Al **85 % de la ventana de trabajo**, el turno no falla: queda **en pausa** (un estado nuevo del turno, guardado como evento) y merlin ofrece las acciones que apliquen, cada una con su costo estimado:
 
 | Acción | Qué hace | Cuándo conviene |
@@ -33,7 +33,7 @@ Opción 2.
 | **Dividir** | Cierra un trozo de la tarea con su paquete de traspaso y abre una subtarea con contexto limpio (ADR-0009) | La tarea creció más de lo previsto |
 | **Ampliar** | Sube la ventana de trabajo hasta el tope del modelo, mostrando el costo extra | Excepción consciente |
 
-- En modo autónomo (sin humano mirando), la política del proyecto elige la acción por defecto (por ejemplo, limpiar y luego compactar).
+- En modo autónomo (sin humano mirando): limpiar y, si no alcanza, pausar y esperar al humano.
 - El límite duro del modelo se mantiene como red de seguridad.
 
 ## Consecuencias
@@ -43,8 +43,10 @@ Opción 2.
 - Cambia el dominio: `TurnState` gana un estado de pausa por presupuesto, y el protocolo, un evento para ofrecer y resolver la acción (campos opcionales; v1 sigue siendo compatible).
 - Verificación: en #28, para las mismas tareas, comparar costo y éxito con ventana del modelo vs. ventana de trabajo.
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-1. ¿La ventana de trabajo se define por proyecto, por tarea o por ambos (el de la tarea manda)?
-2. En modo autónomo, ¿qué acción es la segura por defecto?
-3. ¿Esto entra en M2 (el daemon ya tiene que saber pausar) o se deja el corte actual y se hace junto con #14?
+Respuestas a las preguntas abiertas (#33, 2026-12-05). Mandan sobre el resto del documento si algo choca.
+
+- **Dónde se configura:** tres niveles, global por defecto, `merlin.toml` del proyecto y la tarea. Manda el más específico, y nunca supera la ventana del modelo.
+- **Modo autónomo:** primero limpiar (sin pérdida: las salidas siguen en `artifacts`). Si no alcanza, la tarea se pausa con su registro al día y espera al humano. Nunca se compacta sin que alguien lo vea.
+- **Alcance en M2:** pausa mínima. El turno gana el estado de pausa y el protocolo, el evento para ofrecer y resolver la acción, con solo **Ampliar** y **Terminar** (abrir una sesión nueva). Limpiar, compactar y dividir llegan después con #14 y las tareas, sin volver a tocar el protocolo.
