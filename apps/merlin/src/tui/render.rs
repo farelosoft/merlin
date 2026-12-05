@@ -1,0 +1,289 @@
+//! De bloques a líneas de terminal.
+//!
+//! Cada bloque se ajusta al ancho una sola vez y se cachea con su versión;
+//! al dibujar se recorre desde el final hasta llenar la pantalla, así el
+//! costo de un cuadro depende de lo visible y no del largo de la sesión.
+
+use super::transcript::{Block, ToolCard, Transcript};
+use merlin_domain::{Decision, PermissionClass, TurnFailure, TurnState};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthChar;
+
+/// Líneas del resultado de una tool que se muestran.
+const RESULT_LINES: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Opts {
+    pub width: u16,
+    /// El pensamiento se muestra plegado (una línea).
+    pub fold_thinking: bool,
+}
+
+#[derive(Debug)]
+struct Cached {
+    version: u64,
+    opts: Opts,
+    lines: Vec<Line<'static>>,
+}
+
+/// Líneas cacheadas por bloque.
+#[derive(Debug, Default)]
+pub struct Layout {
+    cache: Vec<Option<Cached>>,
+    /// Bloques que se ajustaron en el último cuadro (para tests y medición).
+    pub laid_out: usize,
+}
+
+impl Layout {
+    /// Las `height` líneas visibles cuando se está `scroll` líneas por encima
+    /// del final. Devuelve también cuánto se puede subir como mucho, si se
+    /// conoce (solo cuando se llegó al principio de la conversación).
+    pub fn visible(
+        &mut self,
+        t: &Transcript,
+        opts: Opts,
+        height: usize,
+        scroll: usize,
+    ) -> (Vec<Line<'static>>, Option<usize>) {
+        let blocks = t.blocks();
+        self.cache.resize_with(blocks.len(), || None);
+        self.laid_out = 0;
+        let want = height + scroll;
+        let mut total = 0;
+        let mut first = blocks.len();
+        for (i, (b, slot)) in blocks.iter().zip(self.cache.iter_mut()).enumerate().rev() {
+            if total >= want {
+                break;
+            }
+            first = i;
+            let version = t.version(i);
+            let lines = match slot {
+                Some(c) if c.version == version && c.opts == opts => &c.lines,
+                _ => {
+                    self.laid_out += 1;
+                    let mut lines = block_lines(b, opts);
+                    lines.push(Line::default()); // separador entre bloques
+                    &slot
+                        .insert(Cached {
+                            version,
+                            opts,
+                            lines,
+                        })
+                        .lines
+                }
+            };
+            total += lines.len();
+        }
+        let all: Vec<&Line<'static>> = self
+            .cache
+            .get(first..)
+            .unwrap_or_default()
+            .iter()
+            .flatten()
+            .flat_map(|c| c.lines.iter())
+            .collect();
+        // Solo se sabe cuánto se puede subir si se llegó al principio.
+        let max_scroll = (first == 0).then(|| all.len().saturating_sub(height));
+        let scroll = max_scroll.map_or(scroll, |m| scroll.min(m));
+        let end = all.len().saturating_sub(scroll);
+        let start = end.saturating_sub(height);
+        let lines = all
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .map(|l| (*l).clone())
+            .collect();
+        (lines, max_scroll)
+    }
+}
+
+fn block_lines(b: &Block, o: Opts) -> Vec<Line<'static>> {
+    let w = usize::from(o.width.max(8));
+    match b {
+        Block::User(text) => {
+            let st = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+            prefixed("› ", "  ", text, w, st, st)
+        }
+        Block::Text { text, .. } => wrap(text, w, Style::new()),
+        Block::Thinking { text, .. } => {
+            let dim = Style::new().add_modifier(Modifier::DIM);
+            let n = text.lines().filter(|l| !l.trim().is_empty()).count();
+            if o.fold_thinking {
+                return vec![Line::styled(
+                    format!("▸ pensamiento · {n} líneas (ctrl-t para ver)"),
+                    dim,
+                )];
+            }
+            let mut out = vec![Line::styled("▾ pensamiento (ctrl-t para plegar)", dim)];
+            out.extend(prefixed(
+                "│ ",
+                "│ ",
+                text,
+                w,
+                dim,
+                dim.add_modifier(Modifier::ITALIC),
+            ));
+            out
+        }
+        Block::Tool(card) => tool_lines(card, w),
+        Block::Retry {
+            attempt,
+            error,
+            wait_ms,
+        } => {
+            let st = Style::new().fg(Color::Yellow);
+            let text = format!(
+                "{error} — reintento {attempt} en {:.1} s",
+                *wait_ms as f64 / 1000.0
+            );
+            prefixed("↻ ", "  ", &text, w, st, st)
+        }
+        Block::TurnEnd { state, usage } => {
+            let (label, st) = match state {
+                TurnState::Finished => ("terminado".to_owned(), Style::new().fg(Color::Green)),
+                TurnState::Cancelled => ("cancelado".to_owned(), Style::new().fg(Color::Yellow)),
+                TurnState::Failed(TurnFailure::StepLimit) => (
+                    "falló: se agotaron los pasos".to_owned(),
+                    Style::new().fg(Color::Red),
+                ),
+                TurnState::Failed(TurnFailure::Error(e)) => {
+                    (format!("falló: {e}"), Style::new().fg(Color::Red))
+                }
+                TurnState::Open => ("abierto".to_owned(), Style::new()),
+            };
+            let text = format!(
+                "— {label} · tokens: {} entrada, {} desde caché, {} salida",
+                usage.input, usage.cache_read, usage.output
+            );
+            wrap(&text, w, st.add_modifier(Modifier::DIM))
+        }
+    }
+}
+
+fn tool_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
+    let (verdict, vst) = match (c.decision, c.approved) {
+        (Decision::Allow, _) => ("permitido", Style::new().fg(Color::Green)),
+        (Decision::Deny, _) => ("bloqueado por la política", Style::new().fg(Color::Red)),
+        (Decision::Ask, None) => ("espera aprobación", Style::new().fg(Color::Yellow)),
+        (Decision::Ask, Some(true)) => ("aprobado", Style::new().fg(Color::Green)),
+        (Decision::Ask, Some(false)) => ("negado", Style::new().fg(Color::Red)),
+    };
+    let class = match c.class {
+        PermissionClass::Read => "read",
+        PermissionClass::Write => "write",
+        PermissionClass::Destructive => "destructive",
+    };
+    let mut out = vec![Line::from(vec![
+        Span::styled("▸ ", Style::new().fg(Color::Magenta)),
+        Span::styled(c.tool.clone(), Style::new().add_modifier(Modifier::BOLD)),
+        Span::raw(" "),
+        Span::raw(c.target.clone()),
+        Span::styled(
+            format!("  [{class} · "),
+            Style::new().add_modifier(Modifier::DIM),
+        ),
+        Span::styled(verdict, vst),
+        Span::styled("]", Style::new().add_modifier(Modifier::DIM)),
+    ])];
+    if let Some(r) = &c.result {
+        let (mark, st) = if r.is_error {
+            ("✗ ", Style::new().fg(Color::Red))
+        } else {
+            ("✓ ", Style::new().add_modifier(Modifier::DIM))
+        };
+        let lines: Vec<&str> = r.head.lines().collect();
+        let shown = lines.len().min(RESULT_LINES);
+        let mut head = lines.get(..shown).unwrap_or_default().join("\n");
+        if lines.len() > shown {
+            head.push_str(&format!("\n… {} líneas más", lines.len() - shown));
+        }
+        head.push_str(&format!(" ({} B)", r.total_bytes));
+        let indent = format!("  {mark}");
+        out.extend(prefixed(&indent, "    ", &head, w, st, st));
+    }
+    out
+}
+
+/// `text` ajustado a `width - prefijo`, con `first` en la primera línea y
+/// `rest` en las demás.
+fn prefixed(
+    first: &str,
+    rest: &str,
+    text: &str,
+    width: usize,
+    prefix_style: Style,
+    style: Style,
+) -> Vec<Line<'static>> {
+    let pw = first.chars().count().max(rest.chars().count());
+    wrap(text, width.saturating_sub(pw).max(1), style)
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut l)| {
+            let p = if i == 0 { first } else { rest };
+            l.spans.insert(0, Span::styled(p.to_owned(), prefix_style));
+            l
+        })
+        .collect()
+}
+
+/// Ajuste por palabras al ancho en celdas; una palabra más ancha que la
+/// línea se corta. Los saltos de línea del texto se respetan.
+pub fn wrap(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    for para in text.split('\n') {
+        let mut line = String::new();
+        let mut lw = 0;
+        for word in para.split_inclusive(' ') {
+            let ww: usize = word.chars().map(cell).sum();
+            if lw + ww > width && lw > 0 {
+                out.push(Line::styled(std::mem::take(&mut line), style));
+                lw = 0;
+            }
+            for ch in word.chars() {
+                let cw = cell(ch);
+                if lw + cw > width && lw > 0 {
+                    out.push(Line::styled(std::mem::take(&mut line), style));
+                    lw = 0;
+                }
+                if lw == 0 && ch == ' ' {
+                    continue; // sin espacios al inicio de una línea ajustada
+                }
+                line.push(ch);
+                lw += cw;
+            }
+        }
+        out.push(Line::styled(line, style));
+    }
+    out
+}
+
+fn cell(c: char) -> usize {
+    if c == '\t' { 4 } else { c.width().unwrap_or(0) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain(lines: &[Line<'_>]) -> Vec<String> {
+        lines.iter().map(|l| l.to_string()).collect()
+    }
+
+    #[test]
+    fn ajusta_por_palabras_y_corta_lo_que_no_cabe() {
+        let s = Style::new();
+        assert_eq!(
+            plain(&wrap("hola mundo cruel", 10, s)),
+            ["hola ", "mundo ", "cruel"]
+        );
+        assert_eq!(plain(&wrap("abcdefghij", 4, s)), ["abcd", "efgh", "ij"]);
+        assert_eq!(plain(&wrap("a\n\nb", 10, s)), ["a", "", "b"]);
+        // Los anchos dobles cuentan dos celdas.
+        assert_eq!(
+            plain(&wrap("ñandú 漢字漢字", 6, s)),
+            ["ñandú ", "漢字漢", "字"]
+        );
+    }
+}

@@ -103,7 +103,7 @@ impl Observer for Terminal {
 }
 
 /// Lo más útil de una llamada en una línea: el comando de shell o las rutas.
-fn summary(tool: &str, args_json: &str, paths: &[String]) -> String {
+pub(crate) fn summary(tool: &str, args_json: &str, paths: &[String]) -> String {
     if tool.starts_with("shell") {
         let cmd = serde_json::from_str::<serde_json::Value>(args_json)
             .ok()
