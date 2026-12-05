@@ -1,5 +1,14 @@
 //! Sesiones vivas: cada una es una tarea del runtime que posee su `Agent` y
 //! corre los turnos en orden, a medida que llegan los mensajes.
+//!
+//! ## Aprobaciones
+//!
+//! Cuando la política dice `Ask`, el turno espera a que **cualquier** cliente
+//! responda `Approve` o `Deny`, sin plazo: si nadie está conectado, espera.
+//! La pregunta es el `ToolCallProposed` guardado, así que un cliente que
+//! llega tarde la ve en el replay. La espera se registra al guardar ese
+//! evento y antes de publicarlo: un cliente rápido no puede responder antes
+//! de que exista. La primera respuesta la consume; la segunda es un error.
 
 use crate::backend::{Backend, Parts};
 use crate::hub::Live;
@@ -8,21 +17,34 @@ use merlin_core::{
     Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, Observer, Stored, SystemClock,
     UlidGen,
 };
-use merlin_domain::{SessionId, TurnId};
+use merlin_domain::{Decision, SessionId, ToolCallId, TurnId};
 use merlin_ports::{IdGen, ModelEvent, ModelSink};
 use merlin_protocol::Event;
 use merlin_protocol::wire::{EventFrame, ServerMsg};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 /// Mensajes que una sesión acepta en cola mientras corre un turno.
 const PENDING_MESSAGES: usize = 8;
 
+const NOT_LIVE: &str = "sesión sin agente vivo en este daemon";
+
+/// La aprobación que espera respuesta en una sesión (como mucho una: el
+/// agente pregunta de a una llamada).
+type Waiting = Arc<Mutex<Option<(ToolCallId, oneshot::Sender<bool>)>>>;
+
+/// Lo que el daemon guarda de cada sesión viva.
+#[derive(Debug)]
+struct Handle {
+    messages: mpsc::Sender<String>,
+    approval: Waiting,
+}
+
 /// Sesiones con agente vivo en este daemon.
 #[derive(Debug, Default)]
-pub struct Sessions(Mutex<HashMap<SessionId, mpsc::Sender<String>>>);
+pub struct Sessions(Mutex<HashMap<SessionId, Handle>>);
 
 impl Sessions {
     pub fn is_live(&self, s: SessionId) -> bool {
@@ -30,19 +52,44 @@ impl Sessions {
     }
 
     /// Encola un mensaje del usuario para la sesión.
-    pub fn send(&self, s: SessionId, text: String) -> Result<(), &'static str> {
+    pub fn send(&self, s: SessionId, text: String) -> Result<(), String> {
         let tx = self
             .lock()
             .get(&s)
-            .cloned()
-            .ok_or("sesión sin agente vivo en este daemon")?;
-        tx.try_send(text).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => "la sesión tiene demasiados mensajes en cola",
-            mpsc::error::TrySendError::Closed(_) => "la sesión ya terminó",
+            .map(|h| h.messages.clone())
+            .ok_or(NOT_LIVE)?;
+        tx.try_send(text).map_err(|e| {
+            match e {
+                mpsc::error::TrySendError::Full(_) => "la sesión tiene demasiados mensajes en cola",
+                mpsc::error::TrySendError::Closed(_) => "la sesión ya terminó",
+            }
+            .to_owned()
         })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, mpsc::Sender<String>>> {
+    /// Responde la aprobación pendiente de `call`. Solo la primera respuesta
+    /// cuenta: después ya no está pendiente y es un error.
+    pub fn resolve(&self, s: SessionId, call: ToolCallId, approved: bool) -> Result<(), String> {
+        let waiting = self
+            .lock()
+            .get(&s)
+            .map(|h| Arc::clone(&h.approval))
+            .ok_or(NOT_LIVE)?;
+        let mut slot = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        match slot.take() {
+            Some((pending, tx)) if pending == call => tx
+                .send(approved)
+                .map_err(|_| "la sesión ya terminó".to_owned()),
+            other => {
+                *slot = other;
+                Err(format!(
+                    "la llamada {call} no tiene una aprobación pendiente (ya se respondió o no la pidió)"
+                ))
+            }
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Handle>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -65,10 +112,13 @@ pub async fn create<B: Backend>(
         policy,
     } = state.backend.build(&workspace, &state.store)?;
     let id = UlidGen.session_id();
+    let approval = Waiting::default();
     let mut obs = HubObserver {
         session: id,
         tx: state.hub.sender(id),
         turn: None,
+        approval: Arc::clone(&approval),
+        answer: Answer::default(),
     };
     let config = AgentConfig {
         model: model.unwrap_or_else(|| state.backend.default_model()),
@@ -85,8 +135,11 @@ pub async fn create<B: Backend>(
     let agent = Agent::start(deps, id, workspace, policy, config, &mut obs)
         .await
         .map_err(|e| e.to_string())?;
-    let (tx, rx) = mpsc::channel(PENDING_MESSAGES);
-    state.sessions.lock().insert(id, tx);
+    let (messages, rx) = mpsc::channel(PENDING_MESSAGES);
+    state
+        .sessions
+        .lock()
+        .insert(id, Handle { messages, approval });
     tokio::spawn(run(agent, rx, obs, Arc::clone(state)));
     Ok(id)
 }
@@ -98,10 +151,11 @@ async fn run<B: Backend>(
     state: Arc<State<B>>,
 ) {
     let id = agent.session_id();
+    let mut approver = RemoteApprover(Arc::clone(&obs.answer));
     while let Some(text) = rx.recv().await {
         // Un error aquí es del store (sin fuente de verdad no se sigue) o
         // del dominio; los fallos del modelo cierran el turno, no la sesión.
-        if let Err(e) = agent.run_turn(&text, &mut PendingApprover, &mut obs).await {
+        if let Err(e) = agent.run_turn(&text, &mut approver, &mut obs).await {
             log(&format!("sesión {id}: {e}"));
             break;
         }
@@ -109,21 +163,48 @@ async fn run<B: Backend>(
     state.sessions.lock().remove(&id);
 }
 
-/// Hasta #48 no hay aprobaciones remotas: lo que pide confirmación se
-/// rechaza y el modelo ajusta su plan.
-struct PendingApprover;
+/// Donde el observer deja, para el approver, la respuesta por llegar.
+type Answer = Arc<Mutex<Option<(ToolCallId, oneshot::Receiver<bool>)>>>;
 
-impl Approver for PendingApprover {
-    async fn approve(&mut self, _req: &ApprovalRequest<'_>) -> bool {
-        false
+/// Espera la respuesta de un cliente a la pregunta que registró el observer.
+struct RemoteApprover(Answer);
+
+impl Approver for RemoteApprover {
+    async fn approve(&mut self, req: &ApprovalRequest<'_>) -> bool {
+        let rx = {
+            let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            match slot.take() {
+                Some((call, rx)) if call == req.call => rx,
+                // No pasa: el observer registra cada `Ask` antes de que el
+                // agente pregunte. Si pasara, negar es lo seguro.
+                _ => {
+                    log(&format!("aprobación de {} sin registrar", req.call));
+                    return false;
+                }
+            }
+        };
+        // Sin plazo: espera a que alguien responda. Solo falla si la sesión
+        // se desarma, y entonces nadie aprobó.
+        rx.await.unwrap_or(false)
     }
 }
 
-/// Publica en el canal de la sesión cada evento guardado y cada delta.
+/// Publica en el canal de la sesión cada evento guardado y cada delta, y
+/// abre la espera de cada aprobación antes de publicar su pregunta.
 struct HubObserver {
     session: SessionId,
     tx: broadcast::Sender<Live>,
     turn: Option<TurnId>,
+    approval: Waiting,
+    answer: Answer,
+}
+
+impl HubObserver {
+    fn await_answer(&self, call: ToolCallId) {
+        let (tx, rx) = oneshot::channel();
+        *self.approval.lock().unwrap_or_else(PoisonError::into_inner) = Some((call, tx));
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some((call, rx));
+    }
 }
 
 impl HubObserver {
@@ -135,8 +216,14 @@ impl HubObserver {
 
 impl Observer for HubObserver {
     fn on_stored(&mut self, ev: &Event, stored: Stored<'_>) {
-        if let Event::TurnStarted { turn, .. } = ev {
-            self.turn = Some(*turn);
+        match ev {
+            Event::TurnStarted { turn, .. } => self.turn = Some(*turn),
+            Event::ToolCallProposed {
+                call,
+                decision: Decision::Ask,
+                ..
+            } => self.await_answer(*call),
+            _ => {}
         }
         if self.tx.receiver_count() == 0 {
             return;

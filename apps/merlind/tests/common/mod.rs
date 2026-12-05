@@ -1,0 +1,304 @@
+#![allow(clippy::expect_used, clippy::panic, dead_code)] // arnés de tests
+
+//! Daemon en proceso con un modelo falso, compartido por los tests.
+//!
+//! El modelo emite deltas y espera una compuerta antes de responder, así el
+//! test decide cuándo hay un turno "en curso". Si el mensaje es
+//! [`USA_LA_TOOL`], en cambio pide la tool [`Escribir`] (clase `write`: la
+//! política por defecto pregunta) y, con su resultado, cierra el turno.
+
+use merlin_client::{Client, connect};
+use merlin_domain::{PermissionClass, SessionId, Usage};
+use merlin_ports::{
+    Capabilities, Content, ModelEvent, ModelPort, ModelRequest, ModelResponse, ModelSink, Offset,
+    PortError, StopReason, ToolContext, ToolOutput, ToolPort, ToolSpec,
+};
+use merlin_protocol::wire::{ClientMsg, SOCKET_FILE, ServerMsg};
+use merlin_store::SqliteStore;
+use merlind::{Backend, Limits, Parts};
+use std::path::Path;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use tokio::sync::{Semaphore, oneshot};
+
+/// Modelo falso: `deltas` trozos de texto y luego espera un permiso de la
+/// compuerta para cerrar el paso con "listo".
+pub struct Gated {
+    deltas: usize,
+    gate: Arc<Semaphore>,
+}
+
+impl ModelPort for Gated {
+    fn provider(&self) -> &str {
+        "gated"
+    }
+
+    fn capabilities(&self, _: &str) -> Capabilities {
+        Capabilities {
+            prompt_cache: false,
+            parallel_tools: false,
+            thinking: false,
+            structured_output: false,
+            ctx_window: 1_000_000,
+            max_output: 8_192,
+        }
+    }
+
+    async fn complete<S: ModelSink>(
+        &self,
+        req: &ModelRequest,
+        sink: &mut S,
+    ) -> Result<ModelResponse, PortError> {
+        if let Some(resp) = tool_step(req) {
+            return Ok(resp);
+        }
+        let chunk = "x".repeat(200);
+        for _ in 0..self.deltas {
+            sink.on_event(ModelEvent::TextDelta(&chunk));
+            // Como la red: los deltas llegan repartidos en el tiempo.
+            tokio::task::yield_now().await;
+        }
+        self.gate
+            .acquire()
+            .await
+            .map_err(|_| PortError::Other("compuerta cerrada".into()))?
+            .forget();
+        Ok(ModelResponse {
+            content: vec![Content::Text {
+                text: "listo".into(),
+                signature: None,
+            }],
+            stop: StopReason::EndTurn,
+            usage: Usage::default(),
+        })
+    }
+}
+
+pub struct GatedBackend {
+    deltas: usize,
+    gate: Arc<Semaphore>,
+}
+
+impl Backend for GatedBackend {
+    type Model = Gated;
+    type Tool = Escribir;
+
+    fn default_model(&self) -> String {
+        "falso".into()
+    }
+
+    fn build(
+        &self,
+        _: &Path,
+        _: &Arc<SqliteStore>,
+    ) -> Result<Parts<Self::Model, Self::Tool>, String> {
+        Ok(Parts {
+            model: Gated {
+                deltas: self.deltas,
+                gate: Arc::clone(&self.gate),
+            },
+            tools: vec![Escribir::default()],
+            policy: Default::default(),
+        })
+    }
+}
+
+/// Daemon en proceso; al soltarlo se apaga.
+pub struct Daemon {
+    pub home: tempfile::TempDir,
+    gate: Arc<Semaphore>,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Daemon {
+    pub fn start(deltas: usize, limits: Limits) -> Self {
+        let home = tempfile::tempdir().expect("tempdir");
+        let listener =
+            std::os::unix::net::UnixListener::bind(home.path().join(SOCKET_FILE)).expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let store = SqliteStore::open(&home.path().join("merlin.db")).expect("store");
+        let gate = Arc::new(Semaphore::new(0));
+        let backend = GatedBackend {
+            deltas,
+            gate: Arc::clone(&gate),
+        };
+        let (stop, stopped) = oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            rt.block_on(merlind::serve(listener, store, backend, limits, async {
+                let _ = stopped.await;
+            }))
+            .expect("serve");
+        });
+        Self {
+            home,
+            gate,
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+
+    pub fn client(&self) -> Client {
+        connect(self.home.path(), "test")
+            .expect("connect")
+            .expect("daemon vivo")
+    }
+
+    pub fn new_session(
+        &self,
+        c: &mut Client,
+        project: Option<&str>,
+        task: Option<&str>,
+    ) -> SessionId {
+        let msg = ClientMsg::NewSession {
+            workspace: self.home.path().display().to_string(),
+            model: None,
+            project: project.map(Into::into),
+            task: task.map(Into::into),
+        };
+        match c.request(&msg).expect("new session") {
+            ServerMsg::SessionCreated { session } => session,
+            other => panic!("esperaba SessionCreated: {other:?}"),
+        }
+    }
+
+    /// Deja terminar `n` pasos del modelo.
+    pub fn open_gate(&self, n: usize) {
+        self.gate.add_permits(n);
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.gate.close();
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Lo que vio un cliente de una sesión.
+#[derive(Debug, Default)]
+pub struct Seen {
+    pub events: Vec<(u64, String)>,
+    pub deltas: usize,
+    pub lagged: Option<Offset>,
+}
+
+impl Seen {
+    pub fn finished(&self) -> bool {
+        self.events.last().is_some_and(|(_, k)| k == "TurnFinished")
+    }
+}
+
+/// Lee hasta `TurnFinished` o `Lagged`.
+pub fn read_turn(c: &mut Client, seen: &mut Seen) {
+    loop {
+        match c.recv().expect("recv") {
+            ServerMsg::Event(f) => {
+                seen.events.push((f.offset.0, f.kind.clone()));
+                if seen.finished() {
+                    return;
+                }
+            }
+            ServerMsg::Delta { .. } => seen.deltas += 1,
+            ServerMsg::Lagged { last, .. } => {
+                seen.lagged = Some(last);
+                return;
+            }
+            other => panic!("mensaje inesperado: {other:?}"),
+        }
+    }
+}
+
+pub fn subscribe(c: &mut Client, session: SessionId, from: u64) {
+    c.send(&ClientMsg::Subscribe {
+        session,
+        from: Offset(from),
+    })
+    .expect("subscribe");
+}
+
+pub fn assert_contiguous(events: &[(u64, String)]) {
+    let offsets: Vec<u64> = events.iter().map(|(o, _)| *o).collect();
+    let expected: Vec<u64> = (1..=events.len() as u64).collect();
+    assert_eq!(offsets, expected, "huecos o duplicados");
+}
+
+/// Mensaje que hace que el modelo pida la tool.
+pub const USA_LA_TOOL: &str = "usa la tool";
+pub const TOOL: &str = "escribir";
+
+/// Paso del modelo cuando el turno es de tool: pedirla o, con su resultado,
+/// responder lo que vio. `None` para el camino con compuerta.
+fn tool_step(req: &ModelRequest) -> Option<ModelResponse> {
+    let last = req.messages.last()?;
+    let (content, stop) = last.content.iter().find_map(|c| match c {
+        Content::ToolResult { content, .. } => Some((
+            Content::Text {
+                text: format!("vi: {content}"),
+                signature: None,
+            },
+            StopReason::EndTurn,
+        )),
+        Content::Text { text, .. } if text == USA_LA_TOOL => Some((
+            Content::ToolUse {
+                id: "u1".into(),
+                name: TOOL.into(),
+                input_json: "{}".into(),
+                signature: None,
+            },
+            StopReason::ToolUse,
+        )),
+        _ => None,
+    })?;
+    Some(ModelResponse {
+        content: vec![content],
+        stop,
+        usage: Usage::default(),
+    })
+}
+
+/// Tool falsa de escritura: no toca disco.
+pub struct Escribir {
+    spec: ToolSpec,
+}
+
+impl Default for Escribir {
+    fn default() -> Self {
+        Self {
+            spec: ToolSpec {
+                name: TOOL.into(),
+                description: "escribe (de mentira)".into(),
+                input_schema_json: r#"{"type":"object"}"#.into(),
+                class: PermissionClass::Write,
+            },
+        }
+    }
+}
+
+impl ToolPort for Escribir {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn paths(&self, _: &str) -> Result<Vec<String>, PortError> {
+        Ok(Vec::new())
+    }
+
+    async fn run(&self, _: ToolContext<'_>, _: &str) -> Result<ToolOutput, PortError> {
+        Ok(ToolOutput {
+            head: "escrito".into(),
+            artifact: None,
+            total_bytes: 7,
+            is_error: false,
+        })
+    }
+}

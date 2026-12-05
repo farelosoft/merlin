@@ -62,6 +62,8 @@ impl Default for AgentConfig {
 /// Lo que se pregunta al humano cuando la política dice `Ask`.
 #[derive(Debug, Clone, Copy)]
 pub struct ApprovalRequest<'a> {
+    /// Llamada que se aprueba: la misma del `ToolCallProposed`.
+    pub call: ToolCallId,
     pub tool: &'a str,
     pub class: PermissionClass,
     pub paths: &'a [String],
@@ -396,6 +398,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 Decision::Ask => {
                     let ok = approver
                         .approve(&ApprovalRequest {
+                            call,
                             tool: name,
                             class,
                             paths: &paths,

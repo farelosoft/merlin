@@ -140,8 +140,18 @@ async fn command<B: Backend>(
             },
         ),
         ClientMsg::SendMessage { session, text } => {
-            state.sessions.send(session, text).err().map(error)
+            state.sessions.send(session, text).err().map(|e| error(&e))
         }
+        ClientMsg::Approve { session, call } => state
+            .sessions
+            .resolve(session, call, true)
+            .err()
+            .map(|e| error(&e)),
+        ClientMsg::Deny { session, call } => state
+            .sessions
+            .resolve(session, call, false)
+            .err()
+            .map(|e| error(&e)),
         ClientMsg::Subscribe { session, from } => {
             // Primero el canal y después el store: lo que se guarde mientras
             // tanto llega por los dos lados y se descarta por offset.

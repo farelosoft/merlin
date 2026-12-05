@@ -28,6 +28,19 @@ el agente y las demás siguen a su ritmo. Cuando vuelve, se pone al día desde
 la base de datos sin perder ni repetir nada. El texto que el modelo va
 escribiendo en vivo se ve mientras llega; al reconectar aparece ya completo.
 
+## Aprobar desde cualquier ventana
+
+Cuando el agente quiere usar una tool que pide permiso (escribir archivos,
+correr comandos), la pregunta aparece en **todas** las interfaces conectadas a
+esa sesión. Basta con que una responda aprobar o negar: el turno sigue y todas
+ven la respuesta.
+
+- Si nadie está conectado, el agente **espera**: no aprueba ni niega por su
+  cuenta. Cuando abres una interfaz, ves la pregunta pendiente y la respondes.
+- Solo cuenta la primera respuesta. Si otra ventana responde después, recibe
+  un error y no cambia nada.
+- Si niegas, la tool no se ejecuta y el agente busca otro camino.
+
 ## Dónde vive
 
 Todo está en `~/.merlin` (o en `$MERLIN_HOME`), una carpeta que solo tu
