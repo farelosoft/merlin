@@ -1,6 +1,6 @@
 # ADR-0007: El contexto se ensambla, se mide y se versiona (context engineering como diferencial)
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-05)
 - **Fecha:** 2026-12-05
 - **Decide:** Fabio
 - **Relacionado:** ADR-0008, ADR-0009, ADR-0010, #14, #28, `design/architecture.md#8`, `crates/merlin-core/src/context.rs`
@@ -16,7 +16,7 @@ Hoy (`context.rs`, "context pack v0") el contexto es: instrucciones base, luego 
 1. **Conversación que crece y se resume al llenarse** (lo habitual): simple, pero la calidad cae a medida que crece y el costo sube en cada paso.
 2. **Contexto ensamblado por secciones con presupuesto**: el harness arma cada petición a partir de piezas con dueño y tope de tokens, y los prompts se tratan como código (versionados y medidos).
 
-## Decisión (propuesta)
+## Decisión
 
 Opción 2. Un **context pack** es la receta de lo que ve un agente según su rol. Sus secciones, en orden estable para aprovechar el caché del proveedor:
 
@@ -44,7 +44,9 @@ Reglas:
 - Hay trabajo nuevo: el ensamblador de secciones, la medición por sección y la infraestructura de evals.
 - Verificación: con el simulador (#28) sobre sesiones reales, el context pack debe usar menos tokens por tarea resuelta que la conversación lineal, sin bajar la tasa de éxito.
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-1. ¿Los prompts de merlin viven en archivos del repo (editables por el usuario) o compilados en el binario?
-2. ¿Qué presupuesto inicial tiene cada sección? Propuesta: decidirlo con datos de #28, no a ojo.
+Respuestas a las preguntas abiertas (#33, 2026-12-05). Mandan sobre el resto del documento si algo choca.
+
+- **Prompts:** archivos `.md` en el repo de merlin, revisados en PR y medidos con evals, compilados en el binario. Un proyecto puede sobrescribir uno con su propio archivo, y cada sesión registra qué versión de cada prompt usó.
+- **Presupuesto por sección:** sale de correr el simulador (#28) sobre sesiones reales. Hasta entonces se usan valores provisionales.

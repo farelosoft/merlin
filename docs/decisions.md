@@ -4,6 +4,7 @@ Registro corto de decisiones cerradas. Una línea por decisión, la más recient
 
 | Fecha | Decisión | Detalle |
 | --- | --- | --- |
+| 2026-12-05 | ADR 0007–0014 aceptados tras responder sus preguntas (#33–#43). Destacan: pausa mínima al 85 % en M2 (ampliar o terminar); selector de proyectos simple en la TUI de M2 y panel completo en v0.2; 3 agentes concurrentes; sin HU sueltas (Épica → Feature/Spike → HU); guardrails propios de merlin primero, con regex; guía de uso desde M2 | `docs/adr/README.md` |
 | 2026-12-05 | El repo pasa a la organización `farelosoft` (organización de desarrollo personal, para varios proyectos): tipos de issue nativos, sub-issues y Projects. GitHub sigue como issue tracker (Jira descartado para merlin: dos herramientas; Bitbucket descartado: sin runners macOS en la nube) | `farelosoft/merlin` |
 | 2026-12-05 | Documentación de arquitectura: ADR en `docs/adr/` (0001–0006 aceptados retroactivos; 0007–0012 propuestos: context pack, ventana de trabajo, tareas retomables, puerta de preparación, perfil por proyecto, multiproyecto con worktrees, 0013 guardrails deterministas, 0014 sala de diseño web) y HLD con diagramas | `docs/adr/README.md`, `docs/hld.md` |
 | 2026-12-03 | `merlin run`: aprueba en la terminal; `--yes` aprueba solo clase Write; Destructive siempre pregunta y sin terminal se deniega. Eventos en el store como JSON (MessagePack solo en el socket de M2). Compactación diferida (#14): el turno se corta al 85 % de la ventana | `crates/merlin-core`, `apps/merlin` |

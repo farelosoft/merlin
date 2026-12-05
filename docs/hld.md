@@ -151,11 +151,11 @@ Hay dos invariantes que se cumplen siempre:
 | Hoy (context pack v0, `context.rs`) | Objetivo (ADR-0007) |
 | --- | --- |
 | tools → instrucciones base → `AGENTS.md` → conversación completa | tools → rol → perfil → artefactos de la HU → registro de la tarea → lecciones → conversación reciente |
-| Corte duro al 85 % de la ventana del modelo | Pausa al 85 % de la ventana de trabajo de merlin, con acciones: limpiar, compactar, dividir, ampliar (ADR-0008) |
+| Corte duro al 85 % de la ventana del modelo | Pausa al 85 % de la ventana de trabajo de merlin (global → proyecto → tarea). En M2: ampliar o terminar. Después, con #14 y las tareas: limpiar, compactar y dividir. En modo autónomo: limpiar y, si no alcanza, esperar al humano (ADR-0008) |
 
 ## 6. Hacia dónde va *(objetivo)*
 
-Modelo de trabajo que proponen los ADR 0009 a 0012:
+Modelo de trabajo que definen los ADR 0009 a 0013. En la planeación no hay HU sueltas: Épica → Feature/Spike → HU, y la Feature o el Spike enlazan los ADR, el HLD y los diagramas (ADR-0010).
 
 ```mermaid
 flowchart LR

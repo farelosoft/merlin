@@ -1,6 +1,6 @@
 # ADR-0011: Agnóstico al stack: todo lo específico del lenguaje vive en el perfil del proyecto
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-05)
 - **Fecha:** 2026-12-05
 - **Decide:** Fabio
 - **Relacionado:** ADR-0006, ADR-0010, ADR-0012
@@ -16,7 +16,7 @@ Hoy `merlin.toml` solo lleva la política de permisos (`apps/merlin/src/config.r
 1. **Detectar el stack y codificar reglas por lenguaje en el núcleo**: cómodo al inicio, pero no escala y choca con los monorepos.
 2. **Perfil declarativo por proyecto** en `merlin.toml`: el núcleo solo ejecuta lo que el perfil declara. La detección automática propone el perfil y el humano lo confirma.
 
-## Decisión (propuesta)
+## Decisión
 
 Opción 2. El perfil del proyecto declara:
 
@@ -56,7 +56,9 @@ issue_tracker = "jira"
 - El perfil es configuración que hay que mantener. La detección reduce el costo inicial.
 - Verificación: usar merlin en un repo Python y otro PHP sin cambiar una línea del núcleo.
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-1. ¿El perfil vive solo en el repo (`merlin.toml`, versionado con el equipo) o también hay un perfil personal en `~/.merlin` que lo complementa?
-2. ¿Plantillas de perfil por stack incluidas en merlin, o solo la detección?
+Respuestas a las preguntas abiertas (#39, 2026-12-05). Mandan sobre el resto del documento si algo choca.
+
+- **Perfil personal:** sí. `~/.merlin` guarda preferencias (modelo, ventana de trabajo, guías propias) y complementa al `merlin.toml` del repo. Solo puede endurecer reglas, nunca aflojarlas: los permisos y guardrails del repo mandan.
+- **Plantillas:** merlin trae plantillas para los stacks comunes (Rust, Python, Node/TypeScript, PHP, Go). `merlin init` detecta el stack, elige la plantilla y la muestra para confirmar o ajustar.

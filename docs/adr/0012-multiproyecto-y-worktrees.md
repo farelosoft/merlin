@@ -1,6 +1,6 @@
 # ADR-0012: Varios proyectos a la vez, cada tarea aislada en su git worktree
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-05)
 - **Fecha:** 2026-12-05
 - **Decide:** Fabio
 - **Relacionado:** ADR-0003, ADR-0009, ADR-0011, #19, #20, `design/ui-and-trends.md`
@@ -16,7 +16,7 @@ La visión de merlin es que el desarrollador dirija agentes como un director de 
 3. **Un `git worktree` por tarea**: cada tarea tiene su propia carpeta y su propia rama, y comparte el `.git` del repo. Crearlo es barato.
 4. **Contenedor por tarea**: es lo que más aísla, pero exige Docker (ADR-0004 lo deja opcional).
 
-## Decisión (propuesta)
+## Decisión
 
 Opción 3, con la 4 como módulo opcional después.
 
@@ -24,7 +24,7 @@ Opción 3, con la 4 como módulo opcional después.
 - **Aislamiento**: al pasar a *Construir*, la tarea recibe un worktree (`~/.merlin/worktrees/<proyecto>/<tarea>`) en su rama. El workspace del sandbox **es** ese worktree, así que un agente no puede escribir en el de otro.
 - **Integración**: la tarea termina en un PR desde su rama (`CodeHost`). Los conflictos se ven en el PR, no en disco.
 - **Límites**: un tope de agentes concurrentes y un presupuesto de costo por proyecto (monitor), para que la orquesta no se desboque.
-- **Interfaz**: un panel lateral con proyectos → tareas (con estado de ADR-0009) → agentes (Manolo muestra el estado). Al seleccionar una tarea se ve su conversación en vivo. Aplica igual en la TUI (#20) y en la web (v0.2), que usan el mismo protocolo.
+- **Interfaz**: un panel lateral con proyectos → tareas (con estado de ADR-0009) → agentes (Manolo muestra el estado). Al seleccionar una tarea se ve su conversación en vivo. En M2 la TUI (#20) trae un selector lateral simple; el panel completo llega con la web (v0.2). Las dos usan el mismo protocolo.
 
 ## Consecuencias
 
@@ -34,8 +34,10 @@ Opción 3, con la 4 como módulo opcional después.
 - Impacto inmediato: `NewSession` hoy recibe un `workspace`. Debería poder recibir `project` y `task` (opcionales) **antes** de #19, para que el daemon nazca multiproyecto.
 - Verificación: dos tareas del mismo repo en paralelo, cada una con su PR verde y sin interferencias.
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-1. ¿Cuántos agentes concurrentes por defecto? (RAM: el presupuesto del daemon idle es < 50 MB, pero los agentes activos consumen más.)
-2. ¿Los proyectos se registran a mano (`merlin project add <ruta>`) o se descubren al abrir merlin dentro de un repo?
-3. ¿El panel multiproyecto entra en M2 (TUI) o en v0.2 con la web?
+Respuestas a las preguntas abiertas (#41, 2026-12-05). Mandan sobre el resto del documento si algo choca.
+
+- **Agentes concurrentes:** 3 por defecto, configurable. El límite real es la capacidad de revisión humana; además cuida los límites del proveedor y la RAM.
+- **Registro de proyectos:** automático al abrir merlin dentro de un repo, y manual con `merlin project add <ruta>` y `merlin project rm`.
+- **Interfaz por versión:** en M2 el daemon ya es multiproyecto y la TUI trae un selector lateral simple (proyectos → sesiones, con su estado). El panel completo (tareas, agentes en paralelo, Manolo por agente) llega con la web en v0.2.

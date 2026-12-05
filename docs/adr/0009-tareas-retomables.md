@@ -1,6 +1,6 @@
 # ADR-0009: La tarea es la unidad de trabajo, y se puede pausar y retomar
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-05)
 - **Fecha:** 2026-12-05
 - **Decide:** Fabio
 - **Relacionado:** ADR-0003, ADR-0007, ADR-0008, ADR-0012, #19, `design/pains-and-opportunities.md` (ideas A y B)
@@ -16,7 +16,7 @@ Lo que importa al humano no es la conversación, es la **tarea**: "implementar l
 1. **Seguir con sesiones sueltas**: el usuario guarda el hilo en su cabeza o en notas.
 2. **Tarea como entidad de dominio** que agrupa sesiones y lleva un **registro vivo** que sobrevive a cualquier corte.
 
-## Decisión (propuesta)
+## Decisión
 
 Opción 2. Una `Task` tiene:
 
@@ -40,8 +40,10 @@ Opción 2. Una `Task` tiene:
 - Hay un riesgo: si el registro se desactualiza, retomar arranca mal. Por eso se actualiza en cada cierre de turno, y los turnos reconstruyen el estado desde eventos, no desde lo que el modelo "recuerda".
 - Verificación: el criterio de M2 se amplía a "cerrar a mitad de una tarea, volver al día siguiente y que el agente siga sin reexplicar nada".
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-1. ¿Quién escribe el registro: un paso determinista del harness, un modelo barato que resume, o los dos (el modelo propone y el harness valida)?
-2. ¿La HU vive solo en el issue tracker o merlin guarda una copia local (para trabajar sin red)?
-3. ¿El campo `task` entra ya en el protocolo antes de #19?
+Respuestas a las preguntas abiertas (#35, 2026-12-05). Mandan sobre el resto del documento si algo choca.
+
+- **Quién escribe el registro:** los dos. El harness llena lo determinista desde los eventos (archivos tocados, sensores, aprobaciones). Un modelo barato propone lo que requiere juicio (resumen, siguiente paso, obligaciones) con un esquema fijo, y el harness lo valida: por ejemplo, que cada obligación cite el mensaje de origen.
+- **Dónde vive la HU:** el tracker (GitHub Issues o Jira) es la fuente de verdad. merlin guarda una copia en el store para trabajar sin red y como contexto, y sincroniza estado y enlaces a PR de vuelta.
+- **Campo `task` en el protocolo:** entró antes de #19 (PR #30), junto con `project`.
