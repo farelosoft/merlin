@@ -5,15 +5,19 @@
 //! El modelo emite deltas y espera una compuerta antes de responder, así el
 //! test decide cuándo hay un turno "en curso". Si el mensaje es
 //! [`USA_LA_TOOL`], en cambio pide la tool [`Escribir`] (clase `write`: la
-//! política por defecto pregunta) y, con su resultado, cierra el turno.
+//! política por defecto pregunta) y, con su resultado, cierra el turno. Con
+//! [`LANZA_PROCESOS`] pide [`Lanza`] (clase `read`: corre sin preguntar), que
+//! lanza procesos de verdad en el sandbox y no termina sola.
 
 use merlin_client::{Client, connect};
 use merlin_domain::{PermissionClass, SessionId, Usage};
 use merlin_ports::{
-    Capabilities, Content, ModelEvent, ModelPort, ModelRequest, ModelResponse, ModelSink, Offset,
-    PortError, StopReason, ToolContext, ToolOutput, ToolPort, ToolSpec,
+    Capabilities, Command, Content, ModelEvent, ModelPort, ModelRequest, ModelResponse, ModelSink,
+    NetworkAccess, Offset, PortError, Sandbox, StopReason, ToolContext, ToolOutput, ToolPort,
+    ToolSpec,
 };
 use merlin_protocol::wire::{ClientMsg, SOCKET_FILE, ServerMsg};
+use merlin_sandbox::{NativeSandbox, SandboxConfig};
 use merlin_store::SqliteStore;
 use merlind::{Backend, Limits, Parts};
 use std::path::Path;
@@ -81,7 +85,7 @@ pub struct GatedBackend {
 
 impl Backend for GatedBackend {
     type Model = Gated;
-    type Tool = Escribir;
+    type Tool = FakeTool;
 
     fn default_model(&self) -> String {
         "falso".into()
@@ -97,7 +101,10 @@ impl Backend for GatedBackend {
                 deltas: self.deltas,
                 gate: Arc::clone(&self.gate),
             },
-            tools: vec![Escribir::default()],
+            tools: vec![
+                FakeTool::Escribir(Escribir::default()),
+                FakeTool::Lanza(Lanza::default()),
+            ],
             policy: Default::default(),
         })
     }
@@ -248,10 +255,10 @@ fn tool_step(req: &ModelRequest) -> Option<ModelResponse> {
             },
             StopReason::EndTurn,
         )),
-        Content::Text { text, .. } if text == USA_LA_TOOL => Some((
+        Content::Text { text, .. } if text == USA_LA_TOOL || text == LANZA_PROCESOS => Some((
             Content::ToolUse {
                 id: "u1".into(),
-                name: TOOL.into(),
+                name: if text == USA_LA_TOOL { TOOL } else { LANZA }.into(),
                 input_json: "{}".into(),
                 signature: None,
             },
@@ -301,4 +308,98 @@ impl ToolPort for Escribir {
             is_error: false,
         })
     }
+}
+
+/// Mensaje que hace que el modelo pida [`Lanza`].
+pub const LANZA_PROCESOS: &str = "lanza procesos";
+pub const LANZA: &str = "lanza";
+/// Argumento único de los `sleep` que lanza [`Lanza`]: así se encuentran con
+/// `pgrep -f` sin confundirlos con otros procesos.
+pub const SLEEP_MARK: &str = "sleep 43.19";
+
+/// Las tools del daemon de prueba.
+pub enum FakeTool {
+    Escribir(Escribir),
+    Lanza(Lanza),
+}
+
+impl ToolPort for FakeTool {
+    fn spec(&self) -> &ToolSpec {
+        match self {
+            Self::Escribir(t) => t.spec(),
+            Self::Lanza(t) => t.spec(),
+        }
+    }
+
+    fn paths(&self, args: &str) -> Result<Vec<String>, PortError> {
+        match self {
+            Self::Escribir(t) => t.paths(args),
+            Self::Lanza(t) => t.paths(args),
+        }
+    }
+
+    async fn run(&self, ctx: ToolContext<'_>, args: &str) -> Result<ToolOutput, PortError> {
+        match self {
+            Self::Escribir(t) => t.run(ctx, args).await,
+            Self::Lanza(t) => t.run(ctx, args).await,
+        }
+    }
+}
+
+/// Tool de lectura que lanza, en el sandbox real, un shell con dos `sleep`
+/// largos (padre e hijos en el mismo grupo) y espera a que terminen.
+pub struct Lanza {
+    spec: ToolSpec,
+}
+
+impl Default for Lanza {
+    fn default() -> Self {
+        Self {
+            spec: ToolSpec {
+                name: LANZA.into(),
+                description: "lanza procesos que no terminan solos".into(),
+                input_schema_json: r#"{"type":"object"}"#.into(),
+                class: PermissionClass::Read,
+            },
+        }
+    }
+}
+
+impl ToolPort for Lanza {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn paths(&self, _: &str) -> Result<Vec<String>, PortError> {
+        Ok(Vec::new())
+    }
+
+    async fn run(&self, ctx: ToolContext<'_>, _: &str) -> Result<ToolOutput, PortError> {
+        let sb = NativeSandbox::new(SandboxConfig::new(ctx.workspace, None), None)?;
+        let cmd = Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), format!("{SLEEP_MARK} & {SLEEP_MARK} & wait")],
+            cwd: ".".into(),
+            env: vec![],
+            network: NetworkAccess::None,
+            timeout_ms: 120_000,
+            max_output_bytes: 1024,
+        };
+        sb.exec(&cmd).await?;
+        Ok(ToolOutput {
+            head: "terminó".into(),
+            artifact: None,
+            total_bytes: 7,
+            is_error: false,
+        })
+    }
+}
+
+/// Cuántos procesos marcados con [`SLEEP_MARK`] siguen vivos.
+pub fn sleeps_alive() -> usize {
+    let out = std::process::Command::new("pgrep")
+        .args(["-f", SLEEP_MARK])
+        .output()
+        .expect("pgrep");
+    String::from_utf8_lossy(&out.stdout).lines().count()
 }

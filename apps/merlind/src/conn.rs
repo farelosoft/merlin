@@ -152,6 +152,7 @@ async fn command<B: Backend>(
             .resolve(session, call, false)
             .err()
             .map(|e| error(&e)),
+        ClientMsg::Cancel { session } => state.sessions.cancel(session).err().map(|e| error(&e)),
         ClientMsg::Subscribe { session, from } => {
             // Primero el canal y después el store: lo que se guarde mientras
             // tanto llega por los dos lados y se descarta por offset.

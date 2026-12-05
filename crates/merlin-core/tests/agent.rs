@@ -1,4 +1,4 @@
-#![allow(clippy::expect_used)] // tests de integración
+#![allow(clippy::expect_used, clippy::panic)] // tests de integración
 //! El loop del agente con modelo guionizado, store en memoria y tools falsas.
 
 use merlin_core::{Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, Observer};
@@ -13,7 +13,7 @@ use merlin_ports::{
 };
 use merlin_protocol::Event;
 use pollster::block_on;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,6 +24,34 @@ struct FakeTool {
     spec: ToolSpec,
     runs: Arc<Mutex<Vec<String>>>,
     rendezvous: Option<Arc<AtomicUsize>>,
+    /// Con `hang`, la llamada no termina nunca: avisa que arrancó y que la
+    /// soltaron.
+    hang: Option<Arc<Probe>>,
+}
+
+/// Lo que se ve desde fuera de una tool que cuelga.
+#[derive(Debug, Default)]
+struct Probe {
+    started: AtomicBool,
+    dropped: AtomicBool,
+}
+
+struct OnDrop(Arc<Probe>);
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        self.0.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Futuro que termina cuando `flag` se enciende (sondeo: basta para tests).
+fn when(flag: impl Fn() -> bool) -> impl std::future::Future<Output = ()> {
+    std::future::poll_fn(move |cx| {
+        if flag() {
+            return std::task::Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
 }
 
 fn tool(name: &str, class: PermissionClass, runs: &Arc<Mutex<Vec<String>>>) -> FakeTool {
@@ -36,6 +64,7 @@ fn tool(name: &str, class: PermissionClass, runs: &Arc<Mutex<Vec<String>>>) -> F
         },
         runs: Arc::clone(runs),
         rendezvous: None,
+        hang: None,
     }
 }
 
@@ -56,6 +85,11 @@ impl ToolPort for FakeTool {
             .lock()
             .expect("lock")
             .push(format!("{}:{args_json}", self.spec.name));
+        if let Some(probe) = &self.hang {
+            let _guard = OnDrop(Arc::clone(probe));
+            probe.started.store(true, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
         if let Some(count) = &self.rendezvous {
             let count = Arc::clone(count);
             let (tx, rx) = futures_channel::oneshot::channel();
@@ -541,4 +575,163 @@ fn contexto_casi_lleno_corta_el_turno() {
         matches!(out.state, TurnState::Failed(TurnFailure::Error(ref m)) if m.contains("contexto"))
     );
     assert!(h.runs.lock().expect("lock").is_empty());
+}
+
+// ── Cancelación (HU #49) ────────────────────────────────────────────────
+
+fn turn_finished(rec: &Recorder) -> &TurnState {
+    match rec.events.last() {
+        Some(Event::TurnFinished { state, .. }) => state,
+        other => panic!("esperaba TurnFinished: {other:?}"),
+    }
+}
+
+fn cancelled_calls(rec: &Recorder) -> usize {
+    rec.events
+        .iter()
+        .filter(|e| {
+            matches!(e, Event::ToolCallFinished { head, is_error: true, .. } if head == "cancelada por el usuario")
+        })
+        .count()
+}
+
+/// Aprobador que nunca responde: el turno queda detenido en la pregunta.
+#[derive(Debug, Default)]
+struct NeverApprover(Arc<AtomicBool>);
+
+impl Approver for NeverApprover {
+    async fn approve(&mut self, _: &ApprovalRequest<'_>) -> bool {
+        self.0.store(true, Ordering::SeqCst);
+        std::future::pending().await
+    }
+}
+
+#[test]
+fn cancelar_mientras_el_modelo_piensa_cierra_el_turno_y_el_siguiente_sigue() {
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(text("ok"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn_until(
+        "uno",
+        &mut approver(true),
+        &mut rec,
+        std::future::ready(()),
+    ))
+    .expect("turno");
+    assert_eq!(out.state, TurnState::Cancelled);
+    assert_eq!(
+        kinds(&rec),
+        ["SessionStarted", "TurnStarted", "TurnFinished"]
+    );
+    assert_eq!(*turn_finished(&rec), TurnState::Cancelled);
+    assert!(
+        h.model.requests().is_empty(),
+        "el modelo no llegó a responder"
+    );
+
+    // La sesión acepta otro turno; los dos mensajes del usuario van juntos.
+    let out = block_on(agent.run_turn("dos", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    let msgs = &h.model.requests()[0].messages;
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    let texts: Vec<&str> = msgs[0]
+        .content
+        .iter()
+        .filter_map(|c| match c {
+            Content::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["uno", "dos"]);
+}
+
+#[test]
+fn cancelar_con_una_tool_corriendo_la_suelta_y_cierra_su_llamada() {
+    let probe = Arc::new(Probe::default());
+    let p = Arc::clone(&probe);
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(uses(&[("u1", "cuelga", "{}")])), Ok(text("ok"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        move |runs| {
+            let mut t = tool("cuelga", PermissionClass::Read, runs);
+            t.hang = Some(p);
+            vec![t]
+        },
+    );
+    let started = Arc::clone(&probe);
+    let out = block_on(agent.run_turn_until(
+        "corre",
+        &mut approver(true),
+        &mut rec,
+        when(move || started.started.load(Ordering::SeqCst)),
+    ))
+    .expect("turno");
+    assert_eq!(out.state, TurnState::Cancelled);
+    assert!(probe.dropped.load(Ordering::SeqCst), "la tool se soltó");
+    assert_eq!(cancelled_calls(&rec), 1);
+    assert_eq!(*turn_finished(&rec), TurnState::Cancelled);
+    let turn = &agent.session().turns()[0];
+    assert!(
+        turn.tool_calls().iter().all(|c| c.state().is_terminal()),
+        "ninguna llamada queda abierta"
+    );
+
+    // El turno siguiente manda al modelo un resultado por cada tool use.
+    block_on(agent.run_turn("sigue", &mut approver(true), &mut rec)).expect("turno");
+    let msgs = &h.model.requests()[1].messages;
+    assert_eq!(msgs.len(), 3, "{msgs:?}");
+    assert_eq!(
+        msgs[2].content[0],
+        Content::ToolResult {
+            id: "u1".into(),
+            content: "cancelada por el usuario".into(),
+            is_error: true
+        }
+    );
+    assert!(matches!(&msgs[2].content[1], Content::Text { text, .. } if text == "sigue"));
+}
+
+#[test]
+fn cancelar_esperando_una_aprobacion_cierra_la_pregunta_sin_correr_nada() {
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(uses(&[
+            ("u1", "fs.read", "{}"),
+            ("u2", "fs.write", "{}"),
+            ("u3", "fs.write", "{}"),
+        ]))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let mut ap = NeverApprover::default();
+    let asked = Arc::clone(&ap.0);
+    let out = block_on(agent.run_turn_until(
+        "escribe",
+        &mut ap,
+        &mut rec,
+        when(move || asked.load(Ordering::SeqCst)),
+    ))
+    .expect("turno");
+    assert_eq!(out.state, TurnState::Cancelled);
+    assert!(h.runs.lock().expect("lock").is_empty(), "nada corrió");
+    assert!(
+        !rec.events
+            .iter()
+            .any(|e| matches!(e, Event::ApprovalResolved { .. })),
+        "nadie respondió"
+    );
+    // La lectura (aprobada, sin correr) y la pregunta abierta se cierran; la
+    // tercera nunca se propuso.
+    assert_eq!(cancelled_calls(&rec), 2);
+    let proposed = rec
+        .events
+        .iter()
+        .filter(|e| matches!(e, Event::ToolCallProposed { .. }))
+        .count();
+    assert_eq!(proposed, 2);
+    assert_eq!(*turn_finished(&rec), TurnState::Cancelled);
 }

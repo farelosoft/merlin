@@ -41,6 +41,24 @@ ven la respuesta.
   un error y no cambia nada.
 - Si niegas, la tool no se ejecuta y el agente busca otro camino.
 
+## Cancelar un turno
+
+Si el agente va por un camino equivocado (o caro), puedes **cancelar** el turno
+desde cualquier interfaz conectada, en cualquier momento:
+
+- Si el modelo está respondiendo, se corta la respuesta.
+- Si hay comandos corriendo, mueren al instante, con todos los procesos que
+  hayan lanzado (por ejemplo, un `cargo test` y sus hijos).
+- Si había una pregunta de permiso esperando, se cierra sin respuesta.
+
+El turno queda como **cancelado** en el historial y todas las ventanas lo ven.
+La sesión sigue: escribe el siguiente mensaje y el agente continúa con lo que
+ya sabe (verá que el turno anterior se canceló). Lo que ya escribió en disco
+antes de cancelar se queda como está.
+
+Si no hay ningún turno en curso, cancelar responde con un error y no cambia
+nada.
+
 ## Dónde vive
 
 Todo está en `~/.merlin` (o en `$MERLIN_HOME`), una carpeta que solo tu

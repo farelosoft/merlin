@@ -13,10 +13,14 @@ use merlin_ports::{
 use merlin_protocol::{Event, PROTOCOL_VERSION, ProtocolError};
 use std::future::Future;
 use std::path::PathBuf;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::task::Poll;
 
 /// Espera máxima entre reintentos del modelo.
 const MAX_BACKOFF_MS: u64 = 30_000;
+/// Resultado que ven el modelo y los clientes de una tool cortada por `Cancel`.
+const CANCELLED: &str = "cancelada por el usuario";
 /// Un error que vuelve al dominio como motivo de fallo se recorta.
 const MAX_REASON_BYTES: usize = 300;
 
@@ -208,6 +212,23 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         approver: &mut A,
         obs: &mut O,
     ) -> Result<TurnOutcome, CoreError> {
+        self.run_turn_until(prompt, approver, obs, std::future::pending())
+            .await
+    }
+
+    /// Como [`Agent::run_turn`], pero el turno se corta cuando `cancel`
+    /// termina: lo que esté corriendo (modelo, espera de aprobación, tools)
+    /// se suelta, y soltar una tool mata su grupo de procesos (sandbox). Las
+    /// tools abiertas cierran con un error de cancelación y el turno queda
+    /// `Cancelled`. Lo que ya se estaba guardando en el store termina antes.
+    pub async fn run_turn_until<A: Approver, O: Observer, K: Future<Output = ()>>(
+        &mut self,
+        prompt: &str,
+        approver: &mut A,
+        obs: &mut O,
+        cancel: K,
+    ) -> Result<TurnOutcome, CoreError> {
+        let mut cancel = pin!(cancel);
         let turn = self.session.start_turn(self.config.max_steps)?;
         self.emit(
             Event::TurnStarted {
@@ -217,13 +238,10 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             obs,
         )
         .await?;
-        self.req.messages.push(Message {
-            role: Role::User,
-            content: vec![Content::Text {
-                text: prompt.to_owned(),
-                signature: None,
-            }],
-        });
+        self.push_user(vec![Content::Text {
+            text: prompt.to_owned(),
+            signature: None,
+        }]);
 
         let mut usage = Usage::default();
         let mut last_stop = None;
@@ -236,10 +254,14 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 }
                 Err(e) => return Err(e.into()),
             };
-            let resp = match self.complete(turn, obs).await? {
-                Ok(resp) => resp,
-                Err(e) => {
+            let resp = match self.complete(turn, obs, cancel.as_mut()).await? {
+                Called::Done(resp) => resp,
+                Called::Failed(e) => {
                     self.session.open_turn_mut()?.fail(short(&e.to_string()))?;
+                    return self.close(turn, usage, String::new(), last_stop, obs).await;
+                }
+                Called::Cancelled => {
+                    self.session.open_turn_mut()?.cancel()?;
                     return self.close(turn, usage, String::new(), last_stop, obs).await;
                 }
             };
@@ -290,11 +312,29 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 )?;
                 return self.close(turn, usage, String::new(), last_stop, obs).await;
             }
-            let results = self.run_tools(turn, &uses, approver, obs).await?;
-            self.req.messages.push(Message {
+            let (results, cancelled) = self
+                .run_tools(turn, &uses, approver, obs, cancel.as_mut())
+                .await?;
+            // Aun cancelado, cada tool use lleva su resultado: el historial
+            // queda válido para el turno siguiente.
+            self.push_user(results);
+            if cancelled {
+                self.session.open_turn_mut()?.cancel()?;
+                return self.close(turn, usage, String::new(), last_stop, obs).await;
+            }
+        }
+    }
+
+    /// Agrega contenido del usuario. Si el último mensaje ya es del usuario
+    /// (un turno cancelado antes de que el modelo respondiera), se une a él:
+    /// los proveedores esperan roles alternados.
+    fn push_user(&mut self, content: Vec<Content>) {
+        match self.req.messages.last_mut() {
+            Some(m) if m.role == Role::User => m.content.extend(content),
+            _ => self.req.messages.push(Message {
                 role: Role::User,
-                content: results,
-            });
+                content,
+            }),
         }
     }
 
@@ -304,17 +344,22 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         window > 0.0 && used >= window * f64::from(self.config.context_limit)
     }
 
-    /// Llama al modelo reintentando lo reintentable. `Ok(Err(_))` = el modelo
-    /// falló de forma definitiva (cierra el turno, no el agente).
-    async fn complete<O: Observer>(
+    /// Llama al modelo reintentando lo reintentable. `Called::Failed` = el
+    /// modelo falló de forma definitiva (cierra el turno, no el agente).
+    async fn complete<O: Observer, K: Future<Output = ()>>(
         &self,
         turn: TurnId,
         obs: &mut O,
-    ) -> Result<Result<ModelResponse, PortError>, CoreError> {
+        mut cancel: Pin<&mut K>,
+    ) -> Result<Called, CoreError> {
         let mut attempt = 0u32;
         loop {
-            match self.model.complete(&self.req, obs).await {
-                Ok(resp) => return Ok(Ok(resp)),
+            let Some(res) = or_cancel(self.model.complete(&self.req, obs), cancel.as_mut()).await
+            else {
+                return Ok(Called::Cancelled);
+            };
+            match res {
+                Ok(resp) => return Ok(Called::Done(resp)),
                 Err(e) if e.is_retryable() && attempt < self.config.max_retries => {
                     attempt += 1;
                     let wait_ms = match e {
@@ -333,24 +378,33 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                         obs,
                     )
                     .await?;
-                    self.clock.sleep(wait_ms).await;
+                    if or_cancel(self.clock.sleep(wait_ms), cancel.as_mut())
+                        .await
+                        .is_none()
+                    {
+                        return Ok(Called::Cancelled);
+                    }
                 }
-                Err(e) => return Ok(Err(e)),
+                Err(e) => return Ok(Called::Failed(e)),
             }
         }
     }
 
     /// Propone cada tool use al dominio, pide aprobación si toca, corre en
-    /// paralelo las aprobadas y devuelve los resultados en el orden pedido.
-    async fn run_tools<A: Approver, O: Observer>(
+    /// paralelo las aprobadas y devuelve los resultados en el orden pedido,
+    /// uno por tool use. Con `true`, el turno se canceló: las llamadas
+    /// abiertas ya quedaron cerradas como canceladas en el store.
+    async fn run_tools<A: Approver, O: Observer, K: Future<Output = ()>>(
         &mut self,
         turn: TurnId,
         uses: &[(String, String, String)],
         approver: &mut A,
         obs: &mut O,
-    ) -> Result<Vec<Content>, CoreError> {
+        mut cancel: Pin<&mut K>,
+    ) -> Result<(Vec<Content>, bool), CoreError> {
         let mut results: Vec<Option<Content>> = vec![None; uses.len()];
         let mut planned = Vec::new();
+        let mut cancelled = false;
         for (slot, (use_id, name, args)) in uses.iter().enumerate() {
             let Some(idx) = self.tools.iter().position(|t| t.spec().name == *name) else {
                 results[slot] = Some(tool_result(
@@ -396,15 +450,26 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 Decision::Allow => true,
                 Decision::Deny => false,
                 Decision::Ask => {
-                    let ok = approver
-                        .approve(&ApprovalRequest {
+                    let req = ApprovalRequest {
+                        call,
+                        tool: name,
+                        class,
+                        paths: &paths,
+                        args_json: args,
+                    };
+                    let Some(ok) = or_cancel(approver.approve(&req), cancel.as_mut()).await else {
+                        // La pregunta queda abierta en el store: se cierra
+                        // con las demás llamadas pendientes.
+                        planned.push(Planned {
+                            slot,
                             call,
-                            tool: name,
-                            class,
-                            paths: &paths,
-                            args_json: args,
-                        })
-                        .await;
+                            tool: idx,
+                            tool_use_id: use_id.clone(),
+                            args: args.clone(),
+                        });
+                        cancelled = true;
+                        break;
+                    };
                     self.session.open_turn_mut()?.resolve_approval(call, ok)?;
                     self.emit(Event::ApprovalResolved { call, approved: ok }, obs)
                         .await?;
@@ -442,7 +507,29 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             head_bytes: self.config.head_bytes,
             timeout_ms: self.config.tool_timeout_ms,
         };
-        let outputs = join_all(planned.iter().map(|p| self.tools[p.tool].run(ctx, &p.args))).await;
+        let outputs = if cancelled {
+            None
+        } else {
+            let runs = join_all(planned.iter().map(|p| self.tools[p.tool].run(ctx, &p.args)));
+            or_cancel(runs, cancel.as_mut()).await
+        };
+        let Some(outputs) = outputs else {
+            let out = ToolOutput {
+                head: CANCELLED.to_owned(),
+                artifact: None,
+                total_bytes: CANCELLED.len() as u64,
+                is_error: true,
+            };
+            for p in &planned {
+                self.finished(p.call, &p.tool_use_id, &out, obs).await?;
+            }
+            let results = results
+                .into_iter()
+                .zip(uses)
+                .map(|(r, (use_id, ..))| r.unwrap_or_else(|| tool_result(use_id, CANCELLED, true)))
+                .collect();
+            return Ok((results, true));
+        };
 
         for (p, out) in planned.into_iter().zip(outputs) {
             let out = out.unwrap_or_else(|e| {
@@ -463,7 +550,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             self.finished(p.call, &p.tool_use_id, &out, obs).await?;
             results[p.slot] = Some(tool_result(&p.tool_use_id, &out.head, out.is_error));
         }
-        Ok(results.into_iter().flatten().collect())
+        Ok((results.into_iter().flatten().collect(), false))
     }
 
     async fn finished<O: Observer>(
@@ -541,6 +628,30 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         );
         Ok(())
     }
+}
+
+/// Cómo terminó una llamada al modelo (con sus reintentos).
+enum Called {
+    Done(ModelResponse),
+    Failed(PortError),
+    Cancelled,
+}
+
+/// Espera `f` salvo que `cancel` termine antes; `None` si se canceló. Mira
+/// primero `cancel`: una cancelación que ya llegó gana aunque `f` esté listo.
+/// Al volver `None`, `f` se suelta sin terminar.
+async fn or_cancel<F: Future, K: Future<Output = ()>>(
+    f: F,
+    mut cancel: Pin<&mut K>,
+) -> Option<F::Output> {
+    let mut f = pin!(f);
+    std::future::poll_fn(|cx| {
+        if cancel.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        f.as_mut().poll(cx).map(Some)
+    })
+    .await
 }
 
 fn tool_result(id: &str, content: &str, is_error: bool) -> Content {
