@@ -3,7 +3,7 @@ version: 2
 project: "merlin"
 
 github:
-  repo: "victorfrl/merlin"
+  repo: "farelosoft/merlin"
 
 bob:
   base_branch: "main"
