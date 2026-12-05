@@ -47,12 +47,12 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   budgets:
-    name: presupuestos (binario musl < 40 MB, arranque < 50 ms)
+    name: presupuestos (binario musl < 40 MB, arranque < 50 ms, daemon idle < 50 MB)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add x86_64-unknown-linux-musl
       - run: sudo apt-get update && sudo apt-get install -y musl-tools hyperfine jq
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked -p merlin --target x86_64-unknown-linux-musl
-      - run: scripts/budgets.sh target/x86_64-unknown-linux-musl/release/merlin
+      - run: cargo build --release --locked -p merlin -p merlind --target x86_64-unknown-linux-musl
+      - run: scripts/budgets.sh target/x86_64-unknown-linux-musl/release/merlin target/x86_64-unknown-linux-musl/release/merlind

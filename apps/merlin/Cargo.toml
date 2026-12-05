@@ -14,6 +14,7 @@ path = "src/main.rs"
 merlin-domain.workspace = true
 merlin-ports.workspace = true
 merlin-protocol.workspace = true
+merlin-client.workspace = true
 merlin-core.workspace = true
 merlin-store.workspace = true
 merlin-sandbox.workspace = true

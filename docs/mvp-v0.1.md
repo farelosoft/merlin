@@ -55,6 +55,7 @@ merlin/
     merlin-domain/      Session, Turn, ToolCall, PermissionPolicy, ContextBudget, Finding (sin I/O)
     merlin-ports/       ModelPort, ToolPort, Sandbox, EventStore, Clock, CodeHost, CiProvider (traits)
     merlin-protocol/    eventos v1 (serde), compartido por daemon, TUI y luego web
+    merlin-client/      cliente síncrono del socket; levanta el daemon si no corre
     merlin-core/        AgentLoop, ContextBuilder, bus de eventos, registro de módulos
     merlin-store/       SQLite WAL (rusqlite), migraciones, event store, artifacts
     merlin-sandbox/     landlock + bubblewrap | seatbelt

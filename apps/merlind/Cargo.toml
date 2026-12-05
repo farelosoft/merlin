@@ -1,0 +1,29 @@
+[package]
+name = "merlind"
+version = "0.0.1"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Daemon de merlin: única fuente de verdad, sirve el protocolo v1 por socket unix (ADR-0003)."
+
+[[bin]]
+name = "merlind"
+path = "src/main.rs"
+
+[dependencies]
+merlin-ports.workspace = true
+merlin-protocol.workspace = true
+merlin-store.workspace = true
+anyhow.workspace = true
+# Solo aquí vive un runtime (decisión 2026-12-03): un hilo, lo justo para
+# socket, timers y señales.
+tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "signal", "macros"] }
+
+[dev-dependencies]
+merlin-client.workspace = true
+merlin-protocol.workspace = true
+rustix = { workspace = true, features = ["process"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

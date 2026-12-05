@@ -6,6 +6,7 @@
 mod args;
 mod config;
 mod run;
+mod sessions;
 mod ui;
 
 use std::io::Write;
@@ -31,6 +32,13 @@ fn main() -> ExitCode {
         }
         Ok(args::Command::Run(opts)) => match run::run(opts) {
             Ok(code) => code,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(args::Command::Sessions) => match sessions::sessions() {
+            Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
                 ExitCode::FAILURE
