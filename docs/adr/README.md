@@ -1,0 +1,45 @@
+# ADR de merlin
+
+Un ADR por decisión difícil de revertir. Plantilla: [`0000-plantilla.md`](0000-plantilla.md).
+
+**Ciclo de vida:** `Propuesto` (en discusión, con preguntas abiertas) → `Aceptado` (se implementa) → a veces `Reemplazado por ADR-XXXX`. Un ADR aceptado no se edita para cambiar la decisión: se escribe uno nuevo que lo reemplaza, así queda la historia de por qué cambió.
+
+## Índice
+
+| ADR | Decisión | Estado |
+| --- | --- | --- |
+| [0001](0001-hexagonal-ddd.md) | Arquitectura hexagonal con el dominio en el centro | Aceptado |
+| [0002](0002-event-store-sqlite.md) | Event sourcing en un solo SQLite WAL | Aceptado |
+| [0003](0003-daemon-fuente-de-verdad.md) | El daemon es la única fuente de verdad | Aceptado |
+| [0004](0004-sandbox-y-permisos.md) | Sandbox nativo y permisos definidos por el puerto | Aceptado |
+| [0005](0005-agnostico-al-modelo.md) | Agnóstico al proveedor de modelos | Aceptado |
+| [0006](0006-conectores-por-capacidad.md) | Servicios externos como puertos por capacidad | Aceptado |
+| [0007](0007-context-engineering-como-diferencial.md) | El contexto se ensambla, se mide y se versiona | Propuesto |
+| [0008](0008-ventana-de-trabajo-propia.md) | Ventana de trabajo propia y acciones al 85 % | Propuesto |
+| [0009](0009-tareas-retomables.md) | La tarea es la unidad de trabajo; se pausa y se retoma | Propuesto |
+| [0010](0010-puerta-de-preparacion.md) | Sin artefactos de diseño no se construye | Propuesto |
+| [0011](0011-perfil-por-proyecto.md) | Agnóstico al stack: perfil por proyecto | Propuesto |
+| [0012](0012-multiproyecto-y-worktrees.md) | Varios proyectos; cada tarea en su worktree | Propuesto |
+| [0013](0013-guardrails-deterministas.md) | Lo verificable lo hace cumplir el harness (guardrails) | Propuesto |
+| [0014](0014-sala-de-diseno-web.md) | La documentación se navega en la web (sala de diseño); el MD es la fuente | Propuesto |
+
+Las decisiones menores siguen en [`../decisions.md`](../decisions.md), una línea cada una.
+
+## Cómo se conectan los propuestos
+
+```mermaid
+flowchart LR
+    A10["0010 Puerta:<br/>criterios, ADR, HLD"] -->|"son la sección 4 del"| A7["0007 Context pack"]
+    A11["0011 Perfil del proyecto"] -->|"guías y sensores"| A7
+    A11 -->|"qué exige cada tipo de tarea"| A10
+    A9["0009 Tarea retomable"] -->|"registro de la tarea"| A7
+    A8["0008 Ventana de trabajo"] -->|"pausar / dividir"| A9
+    A7 -->|"presupuesto por sección"| A8
+    A12["0012 Multiproyecto + worktrees"] -->|"una tarea = un worktree"| A9
+    A13["0013 Guardrails"] -->|"phase_gate"| A10
+    A11 -->|"reglas del proyecto"| A13
+    A13 -->|"pre_finish: obligaciones"| A9
+    A14["0014 Sala de diseño web"] -->|"aprobar abre la"| A10
+```
+
+La idea central es que los documentos que exige la puerta (0010) y el registro de la tarea (0009) son el contexto que reciben los agentes (0007). Escribirlos una vez evita reexplicar el proyecto en cada sesión, y eso deja trabajar con una ventana chica y barata (0008). Los guardrails (0013) garantizan que lo decidido se cumpla aunque el modelo lo olvide.
