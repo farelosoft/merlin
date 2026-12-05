@@ -6,22 +6,36 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Daemon de merlin: única fuente de verdad, sirve el protocolo v1 por socket unix (ADR-0003)."
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "merlind"
 path = "src/main.rs"
 
 [dependencies]
+merlin-core.workspace = true
+merlin-domain.workspace = true
+merlin-model-gemini.workspace = true
 merlin-ports.workspace = true
+merlin-sandbox.workspace = true
+merlin-tools.workspace = true
 merlin-protocol.workspace = true
 merlin-store.workspace = true
 anyhow.workspace = true
+thiserror.workspace = true
 # Solo aquí vive un runtime (decisión 2026-12-03): un hilo, lo justo para
 # socket, timers y señales.
-tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "signal", "macros"] }
+tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "signal", "macros", "sync"] }
 
 [dev-dependencies]
 merlin-client.workspace = true
+merlin-domain.workspace = true
+merlin-ports.workspace = true
 merlin-protocol.workspace = true
+merlin-sandbox.workspace = true
+merlin-store.workspace = true
+merlin-tools.workspace = true
 rustix = { workspace = true, features = ["process"] }
 tempfile.workspace = true
 

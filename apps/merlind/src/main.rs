@@ -11,7 +11,6 @@
 //! La CLI lo levanta sola si no corre (`merlin-client`).
 
 mod lock;
-mod server;
 
 use anyhow::{Context, Result};
 use std::io::Write;
@@ -90,12 +89,40 @@ fn run() -> Result<ExitCode> {
         .enable_all()
         .build()
         .context("creando el runtime")?;
-    let res = rt.block_on(server::serve(listener, store));
+    let res = rt.block_on(async {
+        let shutdown = shutdown_signal()?;
+        merlind::serve(
+            listener,
+            store,
+            merlind::GeminiBackend,
+            merlind::Limits::default(),
+            shutdown,
+        )
+        .await
+    });
     // Primero el socket y luego (al salir) el lock: quien llegue después ve
     // "no hay daemon" y levanta uno nuevo.
     let _ = std::fs::remove_file(&sock);
     res?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Se resuelve con SIGTERM o SIGINT. Las señales se registran antes de
+/// atender a nadie, así ninguna se pierde.
+fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = int.recv() => {}
+        }
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "merlind: señal recibida, cerrando"
+        );
+    })
 }
 
 /// Crea el socket `0600`, reemplazando uno huérfano. Solo se llama con el

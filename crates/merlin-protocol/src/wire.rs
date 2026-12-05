@@ -114,8 +114,10 @@ pub enum ServerMsg {
         thinking: bool,
         text: String,
     },
-    /// El cliente se atrasó y se perdió eventos en vivo: debe volver a
-    /// suscribirse desde su último offset (replay desde el store).
+    /// El cliente se atrasó y se perdió eventos en vivo; su suscripción
+    /// terminó. `last` es el último offset que se le entregó: se pone al día
+    /// con `Subscribe { from: last + 1 }` (replay desde el store), sin huecos
+    /// ni duplicados.
     Lagged {
         session: SessionId,
         last: Offset,

@@ -15,7 +15,10 @@ mod clock;
 mod context;
 
 pub use agent::{
-    Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, CoreError, Observer, TurnOutcome,
+    Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, CoreError, Observer, Stored,
+    TurnOutcome,
 };
+mod repo;
 pub use clock::{SystemClock, UlidGen};
 pub use context::{AGENTS_FILE, MAX_GUIDE_BYTES, system_blocks};
+pub use repo::{REPO_CONFIG, RepoConfigError, repo_policy};

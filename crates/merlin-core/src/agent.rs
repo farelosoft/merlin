@@ -7,8 +7,8 @@ use merlin_domain::{
     ToolRequest, TurnId, TurnState, Usage,
 };
 use merlin_ports::{
-    Clock, Content, EventStore, Message, ModelPort, ModelRequest, ModelResponse, ModelSink,
-    PortError, Role, StopReason, ToolContext, ToolOutput, ToolPort,
+    Clock, Content, EventStore, Message, ModelPort, ModelRequest, ModelResponse, ModelSink, Offset,
+    PortError, Role, StopReason, ToolContext, ToolOutput, ToolPort, UnixMillis,
 };
 use merlin_protocol::{Event, PROTOCOL_VERSION, ProtocolError};
 use std::future::Future;
@@ -72,10 +72,21 @@ pub trait Approver: Send {
     fn approve(&mut self, req: &ApprovalRequest<'_>) -> impl Future<Output = bool> + Send;
 }
 
+/// Un evento tal como quedó en el store: lo que un daemon reenvía a sus
+/// clientes sin volver a codificarlo.
+#[derive(Debug, Clone, Copy)]
+pub struct Stored<'a> {
+    pub offset: Offset,
+    pub ts: UnixMillis,
+    pub kind: &'a str,
+    /// JSON del evento, los mismos bytes del store.
+    pub payload: &'a [u8],
+}
+
 /// Recibe los deltas del streaming (vía `ModelSink`) y cada evento ya
 /// guardado en el store.
 pub trait Observer: ModelSink {
-    fn on_stored(&mut self, ev: &Event);
+    fn on_stored(&mut self, ev: &Event, stored: Stored<'_>);
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -511,10 +522,20 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
     /// Guarda el evento y solo después lo muestra.
     async fn emit<O: Observer>(&self, ev: Event, obs: &mut O) -> Result<(), CoreError> {
         let bytes = ev.encode()?;
-        self.store
-            .append(self.session.id, self.clock.now(), &[(ev.kind(), &bytes)])
+        let ts = self.clock.now();
+        let offset = self
+            .store
+            .append(self.session.id, ts, &[(ev.kind(), &bytes)])
             .await?;
-        obs.on_stored(&ev);
+        obs.on_stored(
+            &ev,
+            Stored {
+                offset,
+                ts,
+                kind: ev.kind(),
+                payload: &bytes,
+            },
+        );
         Ok(())
     }
 }

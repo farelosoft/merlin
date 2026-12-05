@@ -54,6 +54,7 @@ flowchart LR
 
 - Hoy `merlin run` lleva el loop dentro de su propio proceso. Con M2 el loop pasa al daemon y todas las interfaces se conectan por el socket (ADR-0003).
 - Las interfaces se reconectan pidiendo los eventos desde su último *offset*.
+- Fan-out (#47): cada sesión tiene un canal `broadcast` acotado. El agente publica cada evento después de guardarlo y nunca espera a un cliente. Suscribirse = engancharse al canal, reproducir desde el store y seguir en vivo descartando por offset lo repetido. Un cliente que no lee recibe `Lagged { last }` y vuelve con `Subscribe { from: last + 1 }`.
 - Un solo `merlind` por usuario: un `flock` sobre `~/.merlin/merlind.lock`. Quien tiene el lock crea el socket (`0600`), así que un socket que ya existe es huérfano y se reemplaza. La CLI conecta y, si nadie escucha, lanza `merlind` y reintenta (#46; guía en [`guia/daemon.md`](guia/daemon.md)).
 
 ## 3. Componentes (C4 nivel 3): hexagonal

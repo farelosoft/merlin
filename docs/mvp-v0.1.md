@@ -102,7 +102,7 @@ El daemon es la única fuente de verdad. Los frontends son suscriptores sin esta
 - **Eventos:** los de `merlin-protocol` (`SessionStarted`, `TurnStarted`, `ModelResponded`, `ModelRetry`, `ToolCallProposed`, `ApprovalResolved`, `ToolCallFinished`, `TurnFinished`). El texto en streaming va como `Delta`, solo en vivo. Una aprobación pendiente es un `ToolCallProposed` con `Ask` sin su `ApprovalResolved`. Llegan después: `MelbaFinding`, `PhaseChanged`, `MascotSignal`.
 - **Comandos:** `NewSession`, `SendMessage`, `Approve`, `Deny`, `Cancel`, `Subscribe { session, from }`, `Unsubscribe`, `ListSessions`.
 - **Replay:** desde `from`. Los deltas se compactan al persistir (`ModelResponded`).
-- **Backpressure:** cola acotada por cliente; si se atrasa recibe `Lagged { last }` y vuelve a suscribirse desde el store.
+- **Backpressure:** cola acotada por cliente; si se atrasa recibe `Lagged { last }` (último offset entregado) y vuelve a suscribirse con `from: last + 1`, que sale del store.
 - **Evolución:** enums `#[non_exhaustive]`, campos nuevos opcionales. La web de v0.2 usa el mismo `merlin-protocol` sobre WebSocket.
 
 ## Hitos

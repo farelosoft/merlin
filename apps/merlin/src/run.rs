@@ -35,8 +35,8 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
     let sandbox = NativeSandbox::new(SandboxConfig::new(&workspace, home.as_deref()), home)
         .context("sandbox")?;
     let tools = builtin_tools(Arc::new(sandbox), Arc::clone(&store));
-    let policy = config::policy(&workspace)?;
-    let key = ApiKey::new(config::gemini_key()?).context("API key")?;
+    let policy = merlin_core::repo_policy(&workspace)?;
+    let key = ApiKey::from_env_or_keychain()?;
 
     let mut term = Terminal::default();
     let mut agent = pollster::block_on(Agent::start(

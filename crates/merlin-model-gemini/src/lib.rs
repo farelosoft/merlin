@@ -20,4 +20,4 @@ mod stream;
 mod transport;
 mod wire;
 
-pub use transport::{ApiKey, GeminiModel};
+pub use transport::{ApiKey, GeminiModel, KEYCHAIN_SERVICE};

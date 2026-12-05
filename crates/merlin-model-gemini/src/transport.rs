@@ -33,6 +33,34 @@ impl ApiKey {
     }
 }
 
+/// Servicio del llavero de macOS donde vive la key de Gemini.
+pub const KEYCHAIN_SERVICE: &str = "merlin-gemini";
+
+impl ApiKey {
+    /// `GEMINI_API_KEY` o, en macOS, el llavero (servicio
+    /// [`KEYCHAIN_SERVICE`]). La key nunca se imprime ni se guarda.
+    pub fn from_env_or_keychain() -> Result<Self, PortError> {
+        if let Some(k) = std::env::var_os("GEMINI_API_KEY").and_then(|k| k.into_string().ok())
+            && !k.trim().is_empty()
+        {
+            return Self::new(k);
+        }
+        if cfg!(target_os = "macos")
+            && let Ok(out) = std::process::Command::new("/usr/bin/security")
+                .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"])
+                .output()
+            && out.status.success()
+            && let Ok(key) = String::from_utf8(out.stdout)
+            && !key.trim().is_empty()
+        {
+            return Self::new(key);
+        }
+        Err(PortError::Unauthorized(format!(
+            "no hay API key de Gemini: define GEMINI_API_KEY o guárdala con\n  security add-generic-password -s {KEYCHAIN_SERVICE} -a \"$USER\" -w"
+        )))
+    }
+}
+
 impl fmt::Debug for ApiKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ApiKey(***)")
