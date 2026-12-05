@@ -28,6 +28,15 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc;
 
+/// Cada cuánto avanza el reloj del turno en pantalla.
+const TICK: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 enum Input {
     Term(Event),
     Server(ServerMsg),
@@ -117,18 +126,33 @@ fn run(mut app: App, mut tx: ClientTx, mut rx: ClientRx) -> Result<()> {
     let mut terminal = ratatui::try_init().context("abriendo la terminal")?;
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     let res = (|| -> Result<()> {
+        app.tick(now_ms());
         terminal.draw(|f| app.draw(f))?;
-        while let Ok(first) = inbox.recv() {
-            let mut next = Some(first);
+        loop {
+            // Con un turno en curso se redibuja cada segundo para que avance
+            // su reloj; sin turno, se duerme hasta que pase algo.
+            let first = if app.transcript.running {
+                match inbox.recv_timeout(TICK) {
+                    Ok(m) => Some(m),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                }
+            } else {
+                match inbox.recv() {
+                    Ok(m) => Some(m),
+                    Err(_) => return Ok(()),
+                }
+            };
+            let mut next = first;
             while let Some(m) = next {
                 if handle(&mut app, &mut tx, m) {
                     return Ok(());
                 }
                 next = inbox.try_recv().ok();
             }
+            app.tick(now_ms());
             terminal.draw(|f| app.draw(f))?;
         }
-        Ok(())
     })();
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
@@ -152,6 +176,7 @@ fn handle(app: &mut App, tx: &mut ClientTx, m: Input) -> bool {
         Input::Term(_) => None,
         Input::Server(msg) => app.on_server(msg),
         Input::Gone(e) => {
+            app.conn = app::Conn::Disconnected;
             app.notify(format!("sin conexión con el daemon: {e}"));
             None
         }

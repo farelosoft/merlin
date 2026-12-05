@@ -15,16 +15,16 @@ Si el daemon no está corriendo, `merlin` lo levanta (ver [daemon.md](daemon.md)
 ## Qué se ve
 
 ```text
-merlin · 01M93Y6Q… · gemini-4-hydrogen ● en curso
+● corriendo tools · paso 3 · 41,2 s (modelo 6,8 s) │ turno 27,4k entrada (58 % caché) · 410 salida · sesión … │ conectado │ gemini-4-hydrogen · 676P2149
 › arregla el test de pagos
 ▸ pensamiento · 3 líneas (ctrl-t para ver)
 Voy a leer el test primero.
 ▸ fs.read tests/pagos.rs  [read · permitido]
-  ✓ use crate::pagos; … (2048 B)
+  ✓ use crate::pagos; … (2048 B · 3 ms)
 ▸ shell $ cargo test pagos  [write · aprobado]
   ✗ error[E0425]: cannot find value `monto`
-    … 12 líneas más (4096 B)
-— terminado · tokens: 9120 entrada, 8000 desde caché, 310 salida
+    … 12 líneas más (4096 B · 8,1 s)
+— terminado en 52,7 s · tokens: 9120 entrada, 8000 desde caché, 310 salida
 ┌────────────────────────────────────────────────────────┐
 │ escribe aquí                                           │
 └ Enter envía · ctrl-t pensamiento · PgUp/PgDn · ctrl-d sale
@@ -37,10 +37,24 @@ Voy a leer el test primero.
 - **Cada tool** muestra su nombre, a qué archivos o comando apunta y qué dijo
   la política: `permitido`, `espera aprobación`, `aprobado`, `negado` o
   `bloqueado por la política`. Al terminar se ven las primeras líneas del
-  resultado: `✓` si salió bien, `✗` en rojo si fue un error.
-- **El cierre del turno** dice cómo terminó y cuántos tokens usó.
-- **Arriba**, `● en curso` mientras el agente trabaja y `○ esperando mensaje`
-  cuando te toca. Si el daemon responde con un error, aparece ahí en rojo.
+  resultado: `✓` si salió bien, `✗` en rojo si fue un error, con su tamaño
+  y cuánto tardó en correr (sin contar lo que esperó tu aprobación).
+- **El cierre del turno** dice cómo terminó, cuánto tardó y cuántos tokens usó.
+- Si el daemon responde con un error, el aviso aparece en rojo en el borde de
+  la caja de texto.
+
+## La línea de estado
+
+La primera línea siempre dice qué pasa y cuánto cuesta. Se arma solo con los
+eventos de la sesión, así que al reabrir una sesión se ve igual.
+
+| Parte | Qué dice |
+| --- | --- |
+| Estado | `● pensando` (esperando al modelo), `◆ esperando aprobación`, `● corriendo tools`, `○ listo`, `○ cancelado` o `✗ falló`. |
+| Paso y tiempo | En qué llamada al modelo va el turno, cuánto lleva y cuánto tardó la última respuesta del modelo. |
+| Tokens | Del turno y de toda la sesión: entrada (con el % que salió de la caché, más barato) y salida. |
+| Conexión | `conectado`, `atrasado, poniéndose al día` (la TUI se quedó atrás y está recuperando eventos) o `desconectado`. |
+| Sesión | Modelo, los últimos 8 caracteres del id y, si los tiene, el proyecto y la tarea. |
 
 ## Aprobar, negar y cancelar
 
