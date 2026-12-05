@@ -9,6 +9,14 @@
 //! llega tarde la ve en el replay. La espera se registra al guardar ese
 //! evento y antes de publicarlo: un cliente rápido no puede responder antes
 //! de que exista. La primera respuesta la consume; la segunda es un error.
+//!
+//! ## Cancelación
+//!
+//! Cada turno deja en su sesión un "botón" (un `oneshot`) mientras corre.
+//! `Cancel` lo pulsa; el agente suelta lo que estaba esperando (el modelo,
+//! la aprobación o las tools, cuyo grupo de procesos mata el sandbox) y
+//! cierra el turno como `Cancelled`. Sin turno en curso no hay botón y
+//! `Cancel` es un error. Los mensajes que esperaban en cola siguen ahí.
 
 use crate::backend::{Backend, Parts};
 use crate::hub::Live;
@@ -35,11 +43,15 @@ const NOT_LIVE: &str = "sesión sin agente vivo en este daemon";
 /// agente pregunta de a una llamada).
 type Waiting = Arc<Mutex<Option<(ToolCallId, oneshot::Sender<bool>)>>>;
 
+/// El botón de cancelar del turno en curso; `None` entre turnos.
+type CancelSlot = Arc<Mutex<Option<oneshot::Sender<()>>>>;
+
 /// Lo que el daemon guarda de cada sesión viva.
 #[derive(Debug)]
 struct Handle {
     messages: mpsc::Sender<String>,
     approval: Waiting,
+    cancel: CancelSlot,
 }
 
 /// Sesiones con agente vivo en este daemon.
@@ -89,6 +101,25 @@ impl Sessions {
         }
     }
 
+    /// Corta el turno en curso de la sesión. Su efecto llega como eventos
+    /// (`TurnFinished` con `Cancelled`).
+    pub fn cancel(&self, s: SessionId) -> Result<(), String> {
+        let slot = self
+            .lock()
+            .get(&s)
+            .map(|h| Arc::clone(&h.cancel))
+            .ok_or(NOT_LIVE)?;
+        let button = slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or("la sesión no tiene un turno en curso")?;
+        // Falla si el turno acaba de terminar por su cuenta.
+        button
+            .send(())
+            .map_err(|()| "la sesión no tiene un turno en curso".to_owned())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Handle>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -136,11 +167,16 @@ pub async fn create<B: Backend>(
         .await
         .map_err(|e| e.to_string())?;
     let (messages, rx) = mpsc::channel(PENDING_MESSAGES);
-    state
-        .sessions
-        .lock()
-        .insert(id, Handle { messages, approval });
-    tokio::spawn(run(agent, rx, obs, Arc::clone(state)));
+    let cancel = CancelSlot::default();
+    state.sessions.lock().insert(
+        id,
+        Handle {
+            messages,
+            approval,
+            cancel: Arc::clone(&cancel),
+        },
+    );
+    tokio::spawn(run(agent, rx, obs, cancel, Arc::clone(state)));
     Ok(id)
 }
 
@@ -148,14 +184,30 @@ async fn run<B: Backend>(
     mut agent: Agent<B::Model, B::Tool, merlin_store::SqliteStore, SystemClock>,
     mut rx: mpsc::Receiver<String>,
     mut obs: HubObserver,
+    cancel: CancelSlot,
     state: Arc<State<B>>,
 ) {
     let id = agent.session_id();
     let mut approver = RemoteApprover(Arc::clone(&obs.answer));
     while let Some(text) = rx.recv().await {
+        let (button, pressed) = oneshot::channel();
+        *cancel.lock().unwrap_or_else(PoisonError::into_inner) = Some(button);
+        // Solo cuenta un `Cancel`: si el botón se suelta sin pulsar, se
+        // espera para siempre.
+        let cancelled = async {
+            if pressed.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
         // Un error aquí es del store (sin fuente de verdad no se sigue) o
         // del dominio; los fallos del modelo cierran el turno, no la sesión.
-        if let Err(e) = agent.run_turn(&text, &mut approver, &mut obs).await {
+        let res = agent
+            .run_turn_until(&text, &mut approver, &mut obs, cancelled)
+            .await;
+        cancel.lock().unwrap_or_else(PoisonError::into_inner).take();
+        // Un turno cancelado puede dejar una pregunta sin responder.
+        obs.forget_pending();
+        if let Err(e) = res {
             log(&format!("sesión {id}: {e}"));
             break;
         }
@@ -208,6 +260,19 @@ impl HubObserver {
 }
 
 impl HubObserver {
+    /// Descarta la aprobación pendiente, si quedó una: responderla ahora es
+    /// un error, no un envío a un turno que ya no existe.
+    fn forget_pending(&self) {
+        self.approval
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.answer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+
     fn publish(&self, msg: ServerMsg) {
         // Sin suscriptores, `send` falla: no es un error, nadie mira.
         let _ = self.tx.send(Arc::new(msg));
