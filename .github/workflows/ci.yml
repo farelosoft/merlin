@@ -1,9 +1,21 @@
 name: ci
 
+# Estrategia por riesgo (lo rutinario se valida en local con el hook pre-push,
+# scripts/check.sh):
+# - Un PR corre solo los jobs que su diff puede romper (job `changes`).
+# - Solo docs → nada de Rust.
+# - macOS solo si se tocan piezas que dependen del SO (sandbox, daemon,
+#   cliente del socket, tools) o las dependencias.
+# - Todo corre en `main`, cada lunes, a mano, o con la etiqueta `ci:full`.
+
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -17,21 +29,54 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    name: fmt · clippy · test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  changes:
+    name: qué cambió
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.f.outputs.rust }}
+      os: ${{ steps.f.outputs.os }}
+      deps: ${{ steps.f.outputs.deps }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: f
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        run: |
+          if [ "$EVENT" != "pull_request" ] || [ "$FULL_LABEL" = "true" ]; then
+            echo "corrida completa ($EVENT, ci:full=$FULL_LABEL)"
+            printf 'rust=true\nos=true\ndeps=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "$BASE"...HEAD)
+          printf '%s\n' "$files"
+          # here-string y no tubería: con pipefail, grep -q cortando la tubería
+          # haría fallar a printf y daría un falso "false".
+          has() { grep -qE "$1" <<< "$files" && echo true || echo false; }
+          # Cambiar el propio CI equivale a una corrida completa.
+          ci=$(has '^\.github/workflows/')
+          deps=$(has '(^|/)Cargo\.(toml|lock)$|^deny\.toml$|^rust-toolchain\.toml$')
+          rust=$(has '\.rs$|(^|/)Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^clippy\.toml$|^scripts/budgets\.sh$')
+          os=$(has '^crates/merlin-(sandbox|tools|client)/|^apps/merlind/')
+          [ "$ci" = true ] && rust=true && os=true && deps=true
+          [ "$deps" = true ] && os=true
+          printf 'rust=%s\nos=%s\ndeps=%s\n' "$rust" "$os" "$deps" | tee -a "$GITHUB_OUTPUT"
+
+  check-linux:
+    name: fmt · clippy · test (ubuntu-latest)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       # rust-toolchain.toml fija la versión; rustup la instala sola.
       - run: rustup show active-toolchain || rustup toolchain install
       # merlin-sandbox usa bubblewrap en Linux. Ubuntu 24.04 restringe los user
       # namespaces sin privilegios vía AppArmor; en el runner se levanta.
-      - if: runner.os == 'Linux'
-        run: |
+      - run: |
           sudo apt-get update && sudo apt-get install -y bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - uses: Swatinem/rust-cache@v2
@@ -39,8 +84,23 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  check-macos:
+    name: clippy · test (macos-latest)
+    needs: changes
+    if: needs.changes.outputs.os == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # fmt no depende del SO: ya lo valida Linux.
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
   deny:
     name: cargo deny
+    needs: changes
+    if: needs.changes.outputs.deps == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +108,8 @@ jobs:
 
   budgets:
     name: presupuestos (binario musl < 40 MB, arranque < 50 ms, daemon idle < 50 MB)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
