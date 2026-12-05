@@ -1,5 +1,6 @@
-//! `merlin`: CLI. En M1, `merlin run "<tarea>"` resuelve una tarea sin TUI y
-//! deja la sesión en `~/.merlin/merlin.db`.
+//! `merlin`: CLI. Sin argumentos abre la TUI (cliente del daemon);
+//! `merlin run "<tarea>"` resuelve una tarea sin TUI y deja la sesión en
+//! `~/.merlin/merlin.db`.
 //!
 //! `--version` no inicializa nada: el CI mide con él el tiempo de arranque.
 
@@ -7,6 +8,7 @@ mod args;
 mod config;
 mod run;
 mod sessions;
+mod tui;
 mod ui;
 
 use std::io::Write;
@@ -30,6 +32,13 @@ fn main() -> ExitCode {
             let _ = write!(std::io::stdout().lock(), "{}", args::USAGE);
             ExitCode::SUCCESS
         }
+        Ok(args::Command::Tui(opts)) => match tui::tui(opts) {
+            Ok(code) => code,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(args::Command::Run(opts)) => match run::run(opts) {
             Ok(code) => code,
             Err(e) => {

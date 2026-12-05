@@ -1,0 +1,462 @@
+//! La conversación como bloques, reconstruida solo con lo que manda el
+//! daemon: eventos (con offset) y deltas (en vivo, sin offset).
+//!
+//! No guarda nada propio: dos `Transcript` que reciben los mismos eventos
+//! son iguales. Los deltas de un paso son provisionales; cuando llega su
+//! `ModelResponded`, se reemplazan por la respuesta completa (que es lo
+//! único que ve quien se conecta después).
+
+use crate::ui::summary;
+use merlin_domain::{Decision, PermissionClass, ToolCallId, TurnState, Usage};
+use merlin_ports::Content;
+use merlin_protocol::Event;
+use merlin_protocol::wire::EventFrame;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    /// Mensaje del usuario (el prompt del turno).
+    User(String),
+    /// Texto del modelo. `live`: llegó por deltas y aún no está guardado.
+    Text {
+        text: String,
+        live: bool,
+    },
+    Thinking {
+        text: String,
+        live: bool,
+    },
+    Tool(Box<ToolCard>),
+    Retry {
+        attempt: u32,
+        error: String,
+        wait_ms: u64,
+    },
+    TurnEnd {
+        state: TurnState,
+        usage: Usage,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCard {
+    pub call: ToolCallId,
+    pub tool: String,
+    /// El comando de shell o las rutas, en una línea.
+    pub target: String,
+    pub class: PermissionClass,
+    pub decision: Decision,
+    /// Respuesta a una decisión `Ask`; `None` mientras espera.
+    pub approved: Option<bool>,
+    pub result: Option<ToolResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolResult {
+    pub head: String,
+    pub total_bytes: u64,
+    pub is_error: bool,
+}
+
+/// Datos de cabecera de la sesión (de `SessionStarted`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Header {
+    pub workspace: String,
+    pub model: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Transcript {
+    blocks: Vec<Block>,
+    /// Versión de cada bloque: cambia cuando el bloque cambia, para que el
+    /// render sepa qué líneas cacheadas siguen valiendo.
+    versions: Vec<u64>,
+    next_version: u64,
+    /// Desde qué bloque empiezan los provisionales del paso en curso.
+    live_from: Option<usize>,
+    /// Último offset aplicado; lo repetido (replay tras `Lagged`) se ignora.
+    last_offset: u64,
+    pub header: Header,
+    /// Hay un turno abierto.
+    pub running: bool,
+}
+
+impl Transcript {
+    pub fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    pub fn version(&self, i: usize) -> u64 {
+        self.versions.get(i).copied().unwrap_or_default()
+    }
+
+    pub fn last_offset(&self) -> u64 {
+        self.last_offset
+    }
+
+    /// Aplica un evento guardado. Un frame ilegible (de un daemon más nuevo
+    /// con un evento que este binario no conoce) se salta sin romper nada.
+    pub fn apply(&mut self, frame: &EventFrame) {
+        if frame.offset.0 <= self.last_offset {
+            return;
+        }
+        self.last_offset = frame.offset.0;
+        if let Ok(ev) = frame.event() {
+            self.apply_event(ev);
+        }
+    }
+
+    /// Texto en streaming del paso en curso.
+    pub fn delta(&mut self, thinking: bool, text: &str) {
+        let last = self.blocks.len().checked_sub(1);
+        let live_tail = last.filter(|&i| self.live_from.is_some_and(|f| i >= f));
+        let appended = live_tail.is_some_and(|i| match self.blocks.get_mut(i) {
+            Some(Block::Thinking { text: t, .. }) if thinking => {
+                t.push_str(text);
+                true
+            }
+            Some(Block::Text { text: t, .. }) if !thinking => {
+                t.push_str(text);
+                true
+            }
+            _ => false,
+        });
+        if appended {
+            if let Some(i) = live_tail {
+                self.touch(i);
+            }
+            return;
+        }
+        self.live_from.get_or_insert(self.blocks.len());
+        let text = text.to_owned();
+        self.push(if thinking {
+            Block::Thinking { text, live: true }
+        } else {
+            Block::Text { text, live: true }
+        });
+    }
+
+    fn apply_event(&mut self, ev: Event) {
+        match ev {
+            Event::SessionStarted {
+                workspace, model, ..
+            } => self.header = Header { workspace, model },
+            Event::TurnStarted { prompt, .. } => {
+                self.drop_live();
+                self.running = true;
+                self.push(Block::User(prompt));
+            }
+            Event::ModelResponded { content, .. } => {
+                self.drop_live();
+                for c in content {
+                    match c {
+                        Content::Text { text, .. } if !text.trim().is_empty() => {
+                            self.push(Block::Text { text, live: false });
+                        }
+                        Content::Thinking { text, .. } if !text.trim().is_empty() => {
+                            self.push(Block::Thinking { text, live: false });
+                        }
+                        // Las tools se ven con su `ToolCallProposed`.
+                        _ => {}
+                    }
+                }
+            }
+            Event::ModelRetry {
+                attempt,
+                error,
+                wait_ms,
+                ..
+            } => {
+                // El paso se repite entero: lo que llegó en vivo no vale.
+                self.drop_live();
+                self.push(Block::Retry {
+                    attempt,
+                    error,
+                    wait_ms,
+                });
+            }
+            Event::ToolCallProposed {
+                call,
+                tool,
+                class,
+                args_json,
+                paths,
+                decision,
+                ..
+            } => {
+                self.drop_live();
+                let target = summary(&tool, &args_json, &paths);
+                self.push(Block::Tool(Box::new(ToolCard {
+                    call,
+                    tool,
+                    target,
+                    class,
+                    decision,
+                    approved: None,
+                    result: None,
+                })));
+            }
+            Event::ApprovalResolved { call, approved } => {
+                self.update_tool(call, |c| c.approved = Some(approved));
+            }
+            Event::ToolCallFinished {
+                call,
+                head,
+                total_bytes,
+                is_error,
+                ..
+            } => self.update_tool(call, |c| {
+                c.result = Some(ToolResult {
+                    head,
+                    total_bytes,
+                    is_error,
+                });
+            }),
+            Event::TurnFinished { state, usage, .. } => {
+                self.drop_live();
+                self.running = false;
+                self.push(Block::TurnEnd { state, usage });
+            }
+            _ => {}
+        }
+    }
+
+    /// Las tool calls de un turno son pocas y van al final: se buscan desde
+    /// atrás.
+    fn update_tool(&mut self, call: ToolCallId, f: impl FnOnce(&mut ToolCard)) {
+        let found = self
+            .blocks
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find_map(|(i, b)| match b {
+                Block::Tool(c) if c.call == call => Some((i, c)),
+                _ => None,
+            });
+        if let Some((i, card)) = found {
+            f(card);
+            self.touch(i);
+        }
+    }
+
+    fn drop_live(&mut self) {
+        if let Some(from) = self.live_from.take() {
+            self.blocks.truncate(from);
+            self.versions.truncate(from);
+        }
+    }
+
+    fn push(&mut self, b: Block) {
+        self.blocks.push(b);
+        self.next_version += 1;
+        self.versions.push(self.next_version);
+    }
+
+    fn touch(&mut self, i: usize) {
+        self.next_version += 1;
+        if let Some(v) = self.versions.get_mut(i) {
+            *v = self.next_version;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use merlin_domain::{SessionId, TurnId};
+    use merlin_ports::{Offset, StopReason, UnixMillis};
+
+    /// Frames con offsets consecutivos desde 1, como los del store.
+    pub fn frames(events: impl IntoIterator<Item = Event>) -> Vec<EventFrame> {
+        events
+            .into_iter()
+            .enumerate()
+            .map(|(i, ev)| {
+                let n = i as u64 + 1;
+                EventFrame {
+                    session: SessionId::from_u128(1),
+                    offset: Offset(n),
+                    ts: UnixMillis(n),
+                    kind: ev.kind().into(),
+                    payload: ev.encode().expect("encode"),
+                }
+            })
+            .collect()
+    }
+
+    pub fn turn(prompt: &str, content: Vec<Content>) -> Vec<Event> {
+        let t = TurnId::new(1);
+        vec![
+            Event::TurnStarted {
+                turn: t,
+                prompt: prompt.into(),
+            },
+            Event::ModelResponded {
+                turn: t,
+                step: 1,
+                content,
+                stop: StopReason::EndTurn,
+                usage: Usage::default(),
+            },
+            Event::TurnFinished {
+                turn: t,
+                state: TurnState::Finished,
+                usage: Usage::default(),
+            },
+        ]
+    }
+
+    pub fn text(t: &str) -> Content {
+        Content::Text {
+            text: t.into(),
+            signature: None,
+        }
+    }
+
+    fn thinking(t: &str) -> Content {
+        Content::Thinking {
+            text: t.into(),
+            signature: None,
+        }
+    }
+
+    fn tool_call(decision: Decision) -> [Event; 3] {
+        let call = ToolCallId::new(5);
+        [
+            Event::ToolCallProposed {
+                turn: TurnId::new(1),
+                call,
+                tool_use_id: "u1".into(),
+                tool: "fs.write".into(),
+                class: PermissionClass::Write,
+                args_json: "{}".into(),
+                paths: vec!["src/a.rs".into()],
+                decision,
+            },
+            Event::ApprovalResolved {
+                call,
+                approved: true,
+            },
+            Event::ToolCallFinished {
+                call,
+                tool_use_id: "u1".into(),
+                head: "escrito".into(),
+                artifact: None,
+                total_bytes: 7,
+                is_error: false,
+            },
+        ]
+    }
+
+    fn build(frames: &[EventFrame]) -> Transcript {
+        let mut t = Transcript::default();
+        for f in frames {
+            t.apply(f);
+        }
+        t
+    }
+
+    #[test]
+    fn los_deltas_se_reemplazan_por_la_respuesta_guardada() {
+        let evs = turn("hola", vec![thinking("pienso"), text("listo")]);
+        let fs = frames(evs);
+        let mut t = Transcript::default();
+        t.apply(&fs[0]);
+        t.delta(true, "pien");
+        t.delta(true, "so");
+        t.delta(false, "lis");
+        assert_eq!(
+            t.blocks()[1..],
+            [
+                Block::Thinking {
+                    text: "pienso".into(),
+                    live: true
+                },
+                Block::Text {
+                    text: "lis".into(),
+                    live: true
+                }
+            ]
+        );
+        assert!(t.running);
+        t.apply(&fs[1]);
+        t.apply(&fs[2]);
+        assert!(!t.running);
+        // Igual que quien no vio los deltas: solo con el replay.
+        assert_eq!(t.blocks(), build(&fs).blocks());
+        assert!(matches!(t.blocks()[2], Block::Text { live: false, .. }));
+    }
+
+    #[test]
+    fn un_reintento_descarta_lo_que_llego_en_vivo() {
+        let fs = frames([
+            Event::TurnStarted {
+                turn: TurnId::new(1),
+                prompt: "p".into(),
+            },
+            Event::ModelRetry {
+                turn: TurnId::new(1),
+                attempt: 1,
+                error: "503".into(),
+                wait_ms: 500,
+            },
+        ]);
+        let mut t = Transcript::default();
+        t.apply(&fs[0]);
+        t.delta(false, "a medias");
+        t.apply(&fs[1]);
+        assert_eq!(t.blocks().len(), 2);
+        assert!(matches!(t.blocks()[1], Block::Retry { attempt: 1, .. }));
+    }
+
+    #[test]
+    fn la_tarjeta_de_tool_junta_propuesta_aprobacion_y_resultado() {
+        let t = build(&frames(tool_call(Decision::Ask)));
+        let card = match t.blocks() {
+            [Block::Tool(card)] => card,
+            other => unreachable!("{other:?}"),
+        };
+        assert_eq!(card.tool, "fs.write");
+        assert_eq!(card.target, "src/a.rs");
+        assert_eq!(card.decision, Decision::Ask);
+        assert_eq!(card.approved, Some(true));
+        assert_eq!(
+            card.result,
+            Some(ToolResult {
+                head: "escrito".into(),
+                total_bytes: 7,
+                is_error: false
+            })
+        );
+    }
+
+    #[test]
+    fn lo_repetido_tras_resuscribirse_no_se_duplica() {
+        let fs = frames(turn("hola", vec![text("listo")]));
+        let mut t = build(&fs);
+        let once = t.blocks().to_vec();
+        for f in &fs {
+            t.apply(f);
+        }
+        assert_eq!(t.blocks(), once);
+        assert_eq!(t.last_offset(), 3);
+    }
+
+    #[test]
+    fn la_version_cambia_solo_en_el_bloque_que_cambia() {
+        let fs = frames(tool_call(Decision::Ask));
+        let mut t = Transcript::default();
+        t.apply(&fs[0]);
+        let v = t.version(0);
+        t.apply(&fs[1]);
+        assert_ne!(t.version(0), v);
+    }
+
+    #[test]
+    fn un_evento_ilegible_se_salta() {
+        let mut fs = frames(turn("hola", vec![text("listo")]));
+        fs[1].payload = br#"{"type":"evento_del_futuro"}"#.to_vec();
+        let t = build(&fs);
+        assert_eq!(t.blocks().len(), 2);
+        assert_eq!(t.last_offset(), 3);
+    }
+}

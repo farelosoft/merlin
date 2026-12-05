@@ -4,7 +4,7 @@ version = "0.0.1"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "CLI de merlin: `merlin run` (headless) y, en M2, la TUI."
+description = "CLI de merlin: la TUI (`merlin`) y `merlin run` (headless)."
 
 [[bin]]
 name = "merlin"
@@ -23,9 +23,15 @@ merlin-model-gemini.workspace = true
 anyhow.workspace = true
 pollster.workspace = true
 serde_json.workspace = true
+ratatui.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+merlind = { path = "../merlind" }
+merlin-ports = { workspace = true, features = ["test-support"] }
+# Solo para montar el daemon en proceso en los tests; no entra al binario.
+tokio = { workspace = true, features = ["rt", "sync"] }
 
 [lints]
 workspace = true

@@ -40,6 +40,9 @@ memchr = "2"
 grep-regex = "0.1"
 rustix = { version = "1", default-features = false, features = ["std", "process"] }
 ulid = { version = "1", default-features = false, features = ["std", "serde"] }
+# TUI (decisión en docs/mvp-v0.1.md): solo el backend crossterm.
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
+unicode-width = "0.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

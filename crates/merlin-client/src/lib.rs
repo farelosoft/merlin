@@ -11,7 +11,7 @@ use merlin_protocol::PROTOCOL_VERSION;
 use merlin_protocol::wire::{
     ClientMsg, Codec, SOCKET_FILE, ServerMsg, WireError, read_frame, write_frame,
 };
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -67,15 +67,66 @@ impl Client {
     }
 
     pub fn send(&mut self, msg: &ClientMsg) -> Result<(), ClientError> {
-        let mut w = BufWriter::new(&self.stream);
-        write_frame(Codec::MsgPack, &mut w, msg)?;
-        w.flush().map_err(WireError::Io)?;
-        Ok(())
+        send(&self.stream, msg)
     }
 
     pub fn recv(&mut self) -> Result<ServerMsg, ClientError> {
         read_frame(Codec::MsgPack, &mut &self.stream)?.ok_or(ClientError::Closed)
     }
+
+    /// Separa la conexión en una mitad que manda comandos y otra que lee lo
+    /// que llega, para leer en un hilo y mandar desde otro (la TUI). La
+    /// lectura queda sin plazo: una suscripción puede pasar horas sin eventos.
+    pub fn split(self) -> Result<(ClientTx, ClientRx), ClientError> {
+        let rd = self.stream.try_clone().map_err(WireError::Io)?;
+        // El plazo es del socket, no del descriptor: vale para las dos
+        // mitades, pero solo `ClientRx` lee.
+        rd.set_read_timeout(None).map_err(WireError::Io)?;
+        Ok((
+            ClientTx {
+                stream: self.stream,
+            },
+            ClientRx {
+                stream: BufReader::with_capacity(READ_BUF, rd),
+            },
+        ))
+    }
+}
+
+/// Buffer de lectura de [`ClientRx`]: un replay largo llega en ráfaga y así
+/// no cuesta dos lecturas al socket por evento.
+const READ_BUF: usize = 64 << 10;
+
+/// Mitad de [`Client`] que manda comandos.
+#[derive(Debug)]
+pub struct ClientTx {
+    stream: UnixStream,
+}
+
+impl ClientTx {
+    pub fn send(&mut self, msg: &ClientMsg) -> Result<(), ClientError> {
+        send(&self.stream, msg)
+    }
+}
+
+/// Mitad de [`Client`] que lee lo que manda el daemon.
+#[derive(Debug)]
+pub struct ClientRx {
+    stream: BufReader<UnixStream>,
+}
+
+impl ClientRx {
+    /// Espera el siguiente mensaje, sin plazo.
+    pub fn recv(&mut self) -> Result<ServerMsg, ClientError> {
+        read_frame(Codec::MsgPack, &mut self.stream)?.ok_or(ClientError::Closed)
+    }
+}
+
+fn send(stream: &UnixStream, msg: &ClientMsg) -> Result<(), ClientError> {
+    let mut w = BufWriter::new(stream);
+    write_frame(Codec::MsgPack, &mut w, msg)?;
+    w.flush().map_err(WireError::Io)?;
+    Ok(())
 }
 
 /// Ruta del socket dentro del directorio de merlin.

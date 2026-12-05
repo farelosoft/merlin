@@ -1,9 +1,12 @@
 //! Argumentos de la línea de comandos, sin dependencias (arranque < 50 ms).
 
+use merlin_domain::SessionId;
 use std::path::PathBuf;
 
 pub const USAGE: &str = "uso:
-  merlin run [opciones] <tarea…>   resuelve una tarea en el directorio actual
+  merlin [--model <id>]            abre la TUI con una sesión nueva en el directorio actual
+  merlin --session <id>            abre la TUI en una sesión existente
+  merlin run [opciones] <tarea…>   resuelve una tarea en el directorio actual, sin TUI
   merlin sessions                  lista las sesiones (levanta el daemon si no corre)
   merlin --version
   merlin --help
@@ -22,8 +25,15 @@ pub const DEFAULT_MODEL: &str = "gemini-4-hydrogen";
 pub enum Command {
     Version,
     Help,
+    Tui(TuiOpts),
     Run(RunOpts),
     Sessions,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TuiOpts {
+    pub session: Option<SessionId>,
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +49,9 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
     let mut it = argv.iter();
     match it.next().map(String::as_str) {
         Some("--version" | "-V") => Ok(Command::Version),
-        Some("--help" | "-h" | "help") | None => Ok(Command::Help),
+        Some("--help" | "-h" | "help") => Ok(Command::Help),
+        None => Ok(Command::Tui(TuiOpts::default())),
+        Some("--session" | "--model") => parse_tui(argv.iter()),
         Some("run") => parse_run(it),
         Some("sessions") => match it.next() {
             None => Ok(Command::Sessions),
@@ -47,6 +59,32 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         },
         Some(other) => Err(format!("comando desconocido: {other}")),
     }
+}
+
+fn parse_tui<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Command, String> {
+    let mut opts = TuiOpts::default();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{name} necesita un valor"))
+        };
+        match a.as_str() {
+            "--model" => opts.model = Some(value("--model")?),
+            "--session" => {
+                let v = value("--session")?;
+                let id = v
+                    .parse()
+                    .map_err(|_| format!("--session espera un id de sesión, no {v:?}"))?;
+                opts.session = Some(id);
+            }
+            other => return Err(format!("opción desconocida: {other}")),
+        }
+    }
+    if opts.session.is_some() && opts.model.is_some() {
+        return Err("--model solo vale para una sesión nueva".into());
+    }
+    Ok(Command::Tui(opts))
 }
 
 fn parse_run<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Command, String> {
@@ -116,7 +154,7 @@ mod tests {
     #[test]
     fn version_y_ayuda() {
         assert_eq!(p(&["--version"]), Ok(Command::Version));
-        assert_eq!(p(&[]), Ok(Command::Help));
+        assert_eq!(p(&["--help"]), Ok(Command::Help));
         assert!(p(&["nada"]).is_err());
         assert_eq!(p(&["sessions"]), Ok(Command::Sessions));
         assert!(p(&["sessions", "x"]).is_err());
@@ -142,6 +180,29 @@ mod tests {
     fn doble_guion_deja_pasar_palabras_con_guion() {
         let o = run_opts(&["run", "--", "--explica", "-v"]);
         assert_eq!(o.prompt, "--explica -v");
+    }
+
+    #[test]
+    fn sin_argumentos_abre_la_tui() {
+        assert_eq!(p(&[]), Ok(Command::Tui(TuiOpts::default())));
+        let id = "01JF0000000000000000000000";
+        assert_eq!(
+            p(&["--session", id]),
+            Ok(Command::Tui(TuiOpts {
+                session: Some(id.parse().expect("id")),
+                model: None
+            }))
+        );
+        assert_eq!(
+            p(&["--model", "m"]),
+            Ok(Command::Tui(TuiOpts {
+                session: None,
+                model: Some("m".into())
+            }))
+        );
+        assert!(p(&["--session"]).is_err());
+        assert!(p(&["--session", "no-es-un-id"]).is_err());
+        assert!(p(&["--session", id, "--model", "m"]).is_err());
     }
 
     #[test]
