@@ -22,10 +22,11 @@ Un ADR por decisión difícil de revertir. Plantilla: [`0000-plantilla.md`](0000
 | [0012](0012-multiproyecto-y-worktrees.md) | Varios proyectos; cada tarea en su worktree | Aceptado |
 | [0013](0013-guardrails-deterministas.md) | Lo verificable lo hace cumplir el harness (guardrails) | Aceptado |
 | [0014](0014-sala-de-diseno-web.md) | La documentación se navega en la web (sala de diseño); el MD es la fuente | Aceptado |
+| [0015](0015-convenciones-git-configurables.md) | Ramas, commits y PR siguen una plantilla configurable; la configuración no se edita a mano | Aceptado |
 
 Las decisiones menores siguen en [`../decisions.md`](../decisions.md), una línea cada una.
 
-## Cómo se conectan (0007–0014)
+## Cómo se conectan (0007–0015)
 
 ```mermaid
 flowchart LR
@@ -40,6 +41,8 @@ flowchart LR
     A11 -->|"reglas del proyecto"| A13
     A13 -->|"pre_finish: obligaciones"| A9
     A14["0014 Sala de diseño web"] -->|"aprobar abre la"| A10
+    A15["0015 Convenciones git"] -->|"sección [profile.git]"| A11
+    A15 -->|"valida rama, commit y PR"| A13
 ```
 
 La idea central es que los documentos que exige la puerta (0010) y el registro de la tarea (0009) son el contexto que reciben los agentes (0007). Escribirlos una vez evita reexplicar el proyecto en cada sesión, y eso deja trabajar con una ventana chica y barata (0008). Los guardrails (0013) garantizan que lo decidido se cumpla aunque el modelo lo olvide.
