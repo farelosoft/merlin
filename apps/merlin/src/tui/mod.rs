@@ -9,6 +9,11 @@
 //!
 //! El bucle duerme en el canal: sin teclas ni eventos no gasta CPU, y una
 //! ráfaga de deltas se junta en un solo cuadro.
+//!
+//! Si se corta la conexión, un hilo reintenta (levantando el daemon si no
+//! corre), vuelve a suscribirse desde el último offset aplicado y le pasa la
+//! conexión nueva al bucle. Lo que se guardó mientras tanto llega en el
+//! replay; nada se pierde ni se repite.
 
 mod app;
 mod render;
@@ -26,10 +31,11 @@ use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPast
 use ratatui::crossterm::execute;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 /// Cada cuánto avanza el reloj del turno en pantalla.
-const TICK: std::time::Duration = std::time::Duration::from_secs(1);
+const TICK: Duration = Duration::from_secs(1);
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -42,13 +48,39 @@ enum Input {
     Server(ServerMsg),
     /// La conexión con el daemon se cortó.
     Gone(String),
+    /// Un intento de reconectar falló; se reintenta solo.
+    Retrying(String),
+    Reconnected(Attached),
 }
+
+/// Primer intento de reconexión y tope de la espera entre intentos.
+const RETRY_FIRST: Duration = Duration::from_millis(200);
+const RETRY_MAX: Duration = Duration::from_secs(5);
+
+/// Una conexión suscrita a la sesión, ya separada en sus dos mitades.
+pub struct Attached {
+    tx: ClientTx,
+    rx: ClientRx,
+    /// La sesión tiene agente vivo en el daemon.
+    live: bool,
+}
+
+/// Cómo conseguir una conexión nueva con el daemon (levantándolo si hace
+/// falta); los tests usan uno que no lanza procesos.
+type Connector = Arc<dyn Fn() -> Result<Client> + Send + Sync>;
 
 pub fn tui(opts: TuiOpts) -> Result<ExitCode> {
     let home = config::merlin_dir()?;
-    let mut client = merlin_client::connect_or_spawn(&home, &merlin_client::daemon_bin(), "tui")?;
+    let connector: Connector = Arc::new(move || {
+        Ok(merlin_client::connect_or_spawn(
+            &home,
+            &merlin_client::daemon_bin(),
+            "tui",
+        )?)
+    });
+    let mut client = connector()?;
     let session = match opts.session {
-        Some(s) => existing(&mut client, s)?,
+        Some(s) => s,
         None => {
             let workspace = std::env::current_dir()
                 .and_then(|d| d.canonicalize())
@@ -56,12 +88,8 @@ pub fn tui(opts: TuiOpts) -> Result<ExitCode> {
             create(&mut client, &workspace, opts.model)?
         }
     };
-    client.send(&ClientMsg::Subscribe {
-        session,
-        from: Offset(0),
-    })?;
-    let (tx, rx) = client.split()?;
-    run(App::new(session), tx, rx)?;
+    let attached = attach(client, session, Offset(0))?;
+    run(App::new(session), attached, connector)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -79,45 +107,84 @@ fn create(client: &mut Client, workspace: &Path, model: Option<String>) -> Resul
     }
 }
 
-/// Comprueba que la sesión exista: suscribirse a una desconocida no da error,
-/// solo una pantalla vacía.
-fn existing(client: &mut Client, session: SessionId) -> Result<SessionId> {
+/// Comprueba que la sesión exista (suscribirse a una desconocida no da
+/// error, solo una pantalla vacía) y dice si tiene agente vivo.
+fn existing(client: &mut Client, session: SessionId) -> Result<bool> {
     match client.request(&ClientMsg::ListSessions)? {
-        ServerMsg::Sessions { sessions } if sessions.iter().any(|s| s.session == session) => {
-            Ok(session)
-        }
-        ServerMsg::Sessions { .. } => {
-            bail!("no existe la sesión {session} (ver `merlin sessions`)")
-        }
+        ServerMsg::Sessions { sessions } => match sessions.iter().find(|s| s.session == session) {
+            Some(info) => Ok(info.live),
+            None => bail!("no existe la sesión {session} (ver `merlin sessions`)"),
+        },
         ServerMsg::Error { message } => bail!("el daemon respondió: {message}"),
         other => bail!("respuesta inesperada del daemon: {other:?}"),
     }
 }
 
-fn run(mut app: App, mut tx: ClientTx, mut rx: ClientRx) -> Result<()> {
-    let (input, inbox) = mpsc::channel();
+/// Se suscribe a la sesión desde `from` (replay y luego en vivo).
+fn attach(mut client: Client, session: SessionId, from: Offset) -> Result<Attached> {
+    let live = existing(&mut client, session)?;
+    client.send(&ClientMsg::Subscribe { session, from })?;
+    let (tx, rx) = client.split()?;
+    Ok(Attached { tx, rx, live })
+}
 
-    let to_loop = input.clone();
+/// Lee del daemon hasta que se corte la conexión.
+fn spawn_reader(mut rx: ClientRx, input: mpsc::Sender<Input>) {
     std::thread::spawn(move || {
         loop {
             match rx.recv() {
                 Ok(m) => {
-                    if to_loop.send(Input::Server(m)).is_err() {
+                    if input.send(Input::Server(m)).is_err() {
                         return;
                     }
                 }
                 Err(e) => {
-                    let _ = to_loop.send(Input::Gone(e.to_string()));
+                    let _ = input.send(Input::Gone(e.to_string()));
                     return;
                 }
             }
         }
     });
+}
+
+/// Reintenta hasta reconectar (o hasta que la TUI se cierre).
+fn spawn_reconnect(
+    connector: Connector,
+    session: SessionId,
+    from: Offset,
+    input: mpsc::Sender<Input>,
+) {
+    std::thread::spawn(move || {
+        let mut wait = RETRY_FIRST;
+        loop {
+            match connector().and_then(|c| attach(c, session, from)) {
+                Ok(a) => {
+                    let _ = input.send(Input::Reconnected(a));
+                    return;
+                }
+                Err(e) => {
+                    if input.send(Input::Retrying(format!("{e:#}"))).is_err() {
+                        return;
+                    }
+                }
+            }
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(RETRY_MAX);
+        }
+    });
+}
+
+fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
+    let (input, inbox) = mpsc::channel();
+    let Attached { mut tx, rx, live } = attached;
+    app.on_attached(live);
+    spawn_reader(rx, input.clone());
+    let keys = input.clone();
     // Al salir, este hilo queda bloqueado leyendo el teclado; termina con
     // el proceso.
     std::thread::spawn(move || {
         while let Ok(ev) = event::read() {
-            if input.send(Input::Term(ev)).is_err() {
+            if keys.send(Input::Term(ev)).is_err() {
                 return;
             }
         }
@@ -145,8 +212,39 @@ fn run(mut app: App, mut tx: ClientTx, mut rx: ClientRx) -> Result<()> {
             };
             let mut next = first;
             while let Some(m) = next {
-                if handle(&mut app, &mut tx, m) {
-                    return Ok(());
+                let out = match m {
+                    Input::Gone(e) => {
+                        app.on_disconnected(&e);
+                        let from = Offset(app.transcript.last_offset() + 1);
+                        spawn_reconnect(Arc::clone(&connector), app.session, from, input.clone());
+                        None
+                    }
+                    Input::Retrying(e) => {
+                        app.notify(format!("sin daemon, reintentando: {e}"));
+                        None
+                    }
+                    Input::Reconnected(a) => {
+                        tx = a.tx;
+                        app.on_attached(a.live);
+                        spawn_reader(a.rx, input.clone());
+                        None
+                    }
+                    Input::Term(Event::Key(k)) => match app.on_key(k) {
+                        Some(Action::Quit) => return Ok(()),
+                        Some(Action::Send(msg)) => Some(msg),
+                        None => None,
+                    },
+                    Input::Term(Event::Paste(s)) => {
+                        app.on_paste(&s);
+                        None
+                    }
+                    Input::Term(_) => None,
+                    Input::Server(msg) => app.on_server(msg),
+                };
+                if let Some(msg) = out
+                    && let Err(e) = tx.send(&msg)
+                {
+                    app.notify(format!("no se pudo mandar: {e}"));
                 }
                 next = inbox.try_recv().ok();
             }
@@ -159,34 +257,6 @@ fn run(mut app: App, mut tx: ClientTx, mut rx: ClientRx) -> Result<()> {
     // Salir no cancela nada: el turno sigue en el daemon.
     tx.close();
     res
-}
-
-/// Aplica una entrada; `true` si hay que salir.
-fn handle(app: &mut App, tx: &mut ClientTx, m: Input) -> bool {
-    let out = match m {
-        Input::Term(Event::Key(k)) => match app.on_key(k) {
-            Some(Action::Quit) => return true,
-            Some(Action::Send(msg)) => Some(msg),
-            None => None,
-        },
-        Input::Term(Event::Paste(s)) => {
-            app.on_paste(&s);
-            None
-        }
-        Input::Term(_) => None,
-        Input::Server(msg) => app.on_server(msg),
-        Input::Gone(e) => {
-            app.conn = app::Conn::Disconnected;
-            app.notify(format!("sin conexión con el daemon: {e}"));
-            None
-        }
-    };
-    if let Some(msg) = out
-        && let Err(e) = tx.send(&msg)
-    {
-        app.notify(format!("no se pudo mandar: {e}"));
-    }
-    false
 }
 
 #[cfg(test)]

@@ -124,7 +124,7 @@ async fn command<B: Backend>(
     subs: &mut HashMap<SessionId, AbortHandle>,
 ) -> Option<ServerMsg> {
     match msg {
-        ClientMsg::ListSessions => Some(match list_sessions(&state.store).await {
+        ClientMsg::ListSessions => Some(match list_sessions(state).await {
             Ok(sessions) => ServerMsg::Sessions { sessions },
             Err(e) => error(&format!("leyendo sesiones: {e}")),
         }),
@@ -333,9 +333,10 @@ fn encode(codec: Codec, msg: &ServerMsg, buf: &mut Vec<u8>) -> bool {
     }
 }
 
-/// Sesiones con su último offset y, si los tiene, proyecto y tarea (del
-/// `SessionStarted`, que es siempre el primer evento).
-async fn list_sessions(store: &SqliteStore) -> Result<Vec<SessionInfo>, PortError> {
+/// Sesiones con su último offset, si tienen agente vivo y, si los tienen,
+/// proyecto y tarea (del `SessionStarted`, que es siempre el primer evento).
+async fn list_sessions<B: Backend>(state: &State<B>) -> Result<Vec<SessionInfo>, PortError> {
+    let store = &state.store;
     let ids = store.sessions().await?;
     let mut out = Vec::with_capacity(ids.len());
     for session in ids {
@@ -352,6 +353,7 @@ async fn list_sessions(store: &SqliteStore) -> Result<Vec<SessionInfo>, PortErro
         out.push(SessionInfo {
             session,
             last_offset,
+            live: state.sessions.is_live(session),
             project,
             task,
         });

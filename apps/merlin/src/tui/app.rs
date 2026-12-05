@@ -50,7 +50,7 @@ impl App {
     pub fn new(session: SessionId) -> Self {
         Self {
             session,
-            transcript: Transcript::default(),
+            transcript: Transcript::new(),
             layout: Layout::default(),
             input: String::new(),
             scroll: 0,
@@ -132,7 +132,7 @@ impl App {
                     ClientMsg::Deny { session, call }
                 }));
             }
-            KeyCode::Esc if self.transcript.running => {
+            KeyCode::Esc if self.transcript.running && self.transcript.agent_live => {
                 return Some(Action::Send(ClientMsg::Cancel {
                     session: self.session,
                 }));
@@ -168,6 +168,19 @@ impl App {
 
     pub fn notify(&mut self, msg: String) {
         self.notice = Some(msg);
+    }
+
+    /// Conectado (o reconectado) a la sesión. `live`: tiene agente vivo
+    /// en el daemon; si no, un turno abierto quedó interrumpido.
+    pub fn on_attached(&mut self, live: bool) {
+        self.conn = Conn::Connected;
+        self.notice = None;
+        self.transcript.on_attached(live);
+    }
+
+    pub fn on_disconnected(&mut self, why: &str) {
+        self.conn = Conn::Disconnected;
+        self.notice = Some(format!("sin conexión con el daemon: {why}"));
     }
 
     /// La hora actual, para el tiempo del turno en curso.
@@ -255,9 +268,10 @@ impl App {
             Phase::Tools => ("● corriendo tools", Style::new().fg(Color::Magenta)),
             Phase::Cancelled => ("○ cancelado", Style::new().fg(Color::Yellow)),
             Phase::Failed => ("✗ falló", Style::new().fg(Color::Red)),
+            Phase::Interrupted => ("⚠ interrumpido", Style::new().fg(Color::Red)),
         };
         let mut spans = vec![Span::styled(label, style)];
-        if let Some(start) = st.turn_started {
+        if let Some(start) = st.turn_started.filter(|_| t.phase() != Phase::Interrupted) {
             let now = self.now_ms.max(st.last_ts);
             spans.push(Span::raw(format!(
                 " · paso {} · {}",
@@ -283,7 +297,9 @@ impl App {
                 "atrasado, poniéndose al día",
                 Style::new().fg(Color::Yellow),
             ),
-            Conn::Disconnected => Span::styled("desconectado", Style::new().fg(Color::Red)),
+            Conn::Disconnected => {
+                Span::styled("desconectado, reconectando…", Style::new().fg(Color::Red))
+            }
         });
         spans.push(sep());
         let h = &t.header;

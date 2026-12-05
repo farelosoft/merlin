@@ -95,15 +95,31 @@ decides tú cuándo pulsar `Enter`.
 
 ## Cerrar y volver
 
-La TUI no guarda nada propio: todo lo que ves viene del daemon. Por eso puedes
-cerrarla cuando quieras y volver con `merlin --session <id>`; la pantalla se
-rehace igual que antes. Abrir la misma sesión en dos terminales muestra lo
-mismo en las dos.
+La TUI no guarda nada propio: todo lo que ves viene del daemon. Puedes cerrarla
+a mitad de un turno (`ctrl-c` dos veces) y el agente sigue trabajando. Vuelve
+con `merlin --session <id>` y verás todo lo que pasó mientras tanto, con el
+turno siguiendo en vivo. Si te habías ido con una pregunta de permiso
+pendiente, sigue ahí esperando tu `y` o `n`. Abrir la misma sesión en dos
+terminales muestra lo mismo en las dos.
 
 Lo que el modelo estaba escribiendo cuando volviste aparece completo al
 terminar ese paso (el texto a medias no se guarda).
+
+## Si la conexión se corta
+
+- **Si la TUI se queda atrás** (por ejemplo, la terminal estuvo pausada), la
+  línea de estado dice `atrasado, poniéndose al día` y la TUI recupera sola lo
+  que se perdió, sin huecos ni repetidos.
+- **Si el daemon se cae**, la línea de estado dice `desconectado,
+  reconectando…` y la TUI lo vuelve a levantar sola, reintentando cada vez
+  más espaciado (hasta cada 5 s). Al volver, rehace la sesión desde la base
+  de datos.
+- **Un turno que estaba en curso cuando el daemon se cayó** no puede seguir:
+  el agente murió con el daemon. Se ve como `⚠ interrumpido`; su pregunta
+  de permiso, si tenía, ya no se puede responder, y `Esc` no hace nada.
 
 ## Límites de esta versión
 
 - Una sesión de antes de reiniciar el daemon se puede **ver**, pero no
   continuar: al enviar, la TUI muestra «sesión sin agente vivo en este daemon».
+  Para seguir, abre una sesión nueva (`merlin`).
