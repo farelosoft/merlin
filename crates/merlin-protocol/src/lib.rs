@@ -29,6 +29,14 @@ pub enum Event {
         workspace: String,
         provider: String,
         model: String,
+        /// Proyecto al que pertenece la sesión (ADR-0012). Opcional: una
+        /// sesión suelta (`merlin run`) no lo lleva.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        /// Tarea que trabaja la sesión; agrupa sesiones para retomar
+        /// (ADR-0009).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
     },
     TurnStarted {
         turn: TurnId,
@@ -122,6 +130,16 @@ mod tests {
                 workspace: "/ws".into(),
                 provider: "gemini".into(),
                 model: "gemini-4-hydrogen".into(),
+                project: None,
+                task: None,
+            },
+            Event::SessionStarted {
+                protocol: PROTOCOL_VERSION,
+                workspace: "/ws".into(),
+                provider: "gemini".into(),
+                model: "gemini-4-hydrogen".into(),
+                project: Some("pagos".into()),
+                task: Some("HU-12".into()),
             },
             Event::ToolCallProposed {
                 turn: TurnId::new(1),
@@ -162,5 +180,26 @@ mod tests {
             }
         );
         assert!(Event::decode(b"{}").is_err());
+    }
+
+    /// Un `SessionStarted` guardado antes de que existieran `project` y
+    /// `task` se sigue leyendo, y uno sin ellos se guarda con los mismos bytes
+    /// de antes (no aparecen claves `null`).
+    #[test]
+    fn project_y_task_son_opcionales_y_retrocompatibles() {
+        let viejo = br#"{"type":"session_started","protocol":1,"workspace":"/ws","provider":"gemini","model":"m"}"#;
+        let ev = Event::decode(viejo).expect("decode");
+        assert_eq!(
+            ev,
+            Event::SessionStarted {
+                protocol: 1,
+                workspace: "/ws".into(),
+                provider: "gemini".into(),
+                model: "m".into(),
+                project: None,
+                task: None,
+            }
+        );
+        assert_eq!(ev.encode().expect("encode"), viejo.to_vec());
     }
 }

@@ -39,10 +39,16 @@ pub enum ClientMsg {
         client: String,
     },
     /// Abre una sesión nueva en `workspace`; responde `SessionCreated`.
+    /// `project` y `task` la agrupan para el panel y para retomar
+    /// (ADR-0009, ADR-0012); sin ellos es una sesión suelta.
     NewSession {
         workspace: String,
         #[serde(default)]
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
     },
     /// Replay desde `from` (inclusive) y luego eventos en vivo.
     Subscribe {
@@ -131,6 +137,10 @@ impl EventFrame {
 pub struct SessionInfo {
     pub session: SessionId,
     pub last_offset: Offset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 
 impl ClientMsg {
@@ -288,10 +298,14 @@ mod tests {
             ClientMsg::NewSession {
                 workspace: "/ws".into(),
                 model: Some("gemini-4-hydrogen".into()),
+                project: Some("pagos".into()),
+                task: Some("HU-12".into()),
             },
             ClientMsg::NewSession {
                 workspace: "/ws".into(),
                 model: None,
+                project: None,
+                task: None,
             },
             ClientMsg::Subscribe {
                 session: sid(),
@@ -346,10 +360,20 @@ mod tests {
                 last: Offset(42),
             },
             ServerMsg::Sessions {
-                sessions: vec![SessionInfo {
-                    session: sid(),
-                    last_offset: Offset(42),
-                }],
+                sessions: vec![
+                    SessionInfo {
+                        session: sid(),
+                        last_offset: Offset(42),
+                        project: Some("pagos".into()),
+                        task: Some("HU-12".into()),
+                    },
+                    SessionInfo {
+                        session: sid(),
+                        last_offset: Offset(1),
+                        project: None,
+                        task: None,
+                    },
+                ],
             },
             ServerMsg::Error {
                 message: "sesión desconocida".into(),

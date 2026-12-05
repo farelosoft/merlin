@@ -36,6 +36,10 @@ pub struct AgentConfig {
     /// Fracción de la ventana de contexto a partir de la cual se corta el
     /// turno. Sin compactación todavía: mejor un error claro que un 400.
     pub context_limit: f32,
+    /// Proyecto y tarea de la sesión (ADR-0009, ADR-0012); van en
+    /// `SessionStarted`. `None` en una sesión suelta.
+    pub project: Option<String>,
+    pub task: Option<String>,
 }
 
 impl Default for AgentConfig {
@@ -49,6 +53,8 @@ impl Default for AgentConfig {
             tool_timeout_ms: 120_000,
             max_retries: 4,
             context_limit: 0.85,
+            project: None,
+            task: None,
         }
     }
 }
@@ -163,6 +169,8 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     workspace: agent.workspace.display().to_string(),
                     provider: agent.model.provider().to_owned(),
                     model: agent.config.model.clone(),
+                    project: agent.config.project.clone(),
+                    task: agent.config.task.clone(),
                 },
                 obs,
             )
