@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Antes de subir: fmt, clippy y tests, si la rama toca Rust.
+# Se activa una vez por clon: git config core.hooksPath .githooks
+# Saltarlo (con cuidado; el CI igual valida): git push --no-verify
+exec scripts/check.sh --if-rust
