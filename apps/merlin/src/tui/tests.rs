@@ -7,8 +7,8 @@
 use super::app::tests::{screen, text_of};
 use super::app::{Action, App};
 use super::transcript::Block;
-use super::{create, existing};
-use merlin_client::{ClientRx, ClientTx, connect};
+use super::{attach, create, existing};
+use merlin_client::{Client, ClientRx, ClientTx, connect};
 use merlin_domain::{PermissionClass, PermissionPolicy, SessionId, Usage};
 use merlin_ports::{
     Capabilities, Content, ModelEvent, ModelPort, ModelRequest, ModelResponse, ModelSink, Offset,
@@ -22,7 +22,7 @@ use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 
 /// Mensaje que hace que el modelo pida la tool de escritura.
 const USA_LA_TOOL: &str = "usa la tool";
@@ -32,7 +32,15 @@ const ESPERA: &str = "espera";
 /// Modelo falso: con [`USA_LA_TOOL`] pide `escribir` y, con su resultado,
 /// cuenta lo que vio; con [`ESPERA`] escribe un poco y no termina nunca;
 /// con cualquier otra cosa piensa y responde "listo".
-struct Fake;
+/// Mensaje que hace que el modelo escriba un poco y espere la compuerta.
+const COMPUERTA: &str = "compuerta";
+/// Mensaje que hace que el modelo mande muchos deltas grandes (para que un
+/// cliente que no lee se atrase) y espere la compuerta.
+const MUCHOS: &str = "muchos";
+
+struct Fake {
+    gate: Arc<Semaphore>,
+}
 
 impl ModelPort for Fake {
     fn provider(&self) -> &str {
@@ -86,6 +94,22 @@ impl ModelPort for Fake {
                 }],
                 StopReason::ToolUse,
             )
+        } else if said(COMPUERTA) || said(MUCHOS) {
+            let (n, chunk) = if said(MUCHOS) {
+                (6_000, "x".repeat(200))
+            } else {
+                (1, "a medias".to_owned())
+            };
+            for _ in 0..n {
+                sink.on_event(ModelEvent::TextDelta(&chunk));
+                tokio::task::yield_now().await;
+            }
+            self.gate
+                .acquire()
+                .await
+                .map_err(|_| PortError::Other("compuerta cerrada".into()))?
+                .forget();
+            (vec![text("listo")], StopReason::EndTurn)
         } else if said(ESPERA) {
             sink.on_event(ModelEvent::TextDelta("déjame pensar"));
             std::future::pending::<()>().await;
@@ -154,7 +178,9 @@ impl ToolPort for Escribir {
     }
 }
 
-struct FakeBackend;
+struct FakeBackend {
+    gate: Arc<Semaphore>,
+}
 
 impl Backend for FakeBackend {
     type Model = Fake;
@@ -170,78 +196,110 @@ impl Backend for FakeBackend {
         _: &Arc<SqliteStore>,
     ) -> Result<Parts<Self::Model, Self::Tool>, String> {
         Ok(Parts {
-            model: Fake,
+            model: Fake {
+                gate: Arc::clone(&self.gate),
+            },
             tools: vec![Escribir::default()],
             policy: PermissionPolicy::default(),
         })
     }
 }
 
+/// Daemon en proceso sobre un directorio propio; se puede "matar" y
+/// volver a levantar sobre el mismo store.
 struct Daemon {
     home: tempfile::TempDir,
+    gate: Arc<Semaphore>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Daemon {
     fn start() -> Self {
-        let home = tempfile::tempdir().expect("tempdir");
-        let listener =
-            std::os::unix::net::UnixListener::bind(home.path().join(SOCKET_FILE)).expect("bind");
+        Self::start_with(Limits::default())
+    }
+
+    fn start_with(limits: Limits) -> Self {
+        let mut d = Self {
+            home: tempfile::tempdir().expect("tempdir"),
+            gate: Arc::new(Semaphore::new(0)),
+            stop: None,
+            thread: None,
+        };
+        d.serve(limits);
+        d
+    }
+
+    fn serve(&mut self, limits: Limits) {
+        let sock = self.home.path().join(SOCKET_FILE);
+        let _ = std::fs::remove_file(&sock);
+        let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
-        let store = SqliteStore::open(&home.path().join("merlin.db")).expect("store");
+        let store = SqliteStore::open(&self.home.path().join("merlin.db")).expect("store");
         let (stop, stopped) = oneshot::channel::<()>();
-        let thread = std::thread::spawn(move || {
+        let backend = FakeBackend {
+            gate: Arc::clone(&self.gate),
+        };
+        self.stop = Some(stop);
+        self.thread = Some(std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .expect("runtime");
-            rt.block_on(merlind::serve(
-                listener,
-                store,
-                FakeBackend,
-                Limits::default(),
-                async {
-                    let _ = stopped.await;
-                },
-            ))
+            rt.block_on(merlind::serve(listener, store, backend, limits, async {
+                let _ = stopped.await;
+            }))
             .expect("serve");
-        });
-        Self {
-            home,
-            stop: Some(stop),
-            thread: Some(thread),
-        }
+            // Al soltar el runtime se cierran las conexiones y los agentes
+            // mueren con él, como en una caída.
+        }));
     }
 
-    /// Una TUI sin terminal: conectada, suscrita desde 0 y con la lectura
-    /// en un hilo, como la de verdad.
-    fn open(&self, session: Option<SessionId>) -> (App, ClientTx, mpsc::Receiver<ServerMsg>) {
-        let mut c = connect(self.home.path(), "tui")
-            .expect("connect")
-            .expect("daemon vivo");
-        let session = match session {
-            Some(s) => existing(&mut c, s).expect("existe"),
-            None => create(&mut c, self.home.path(), None).expect("sesión"),
-        };
-        c.send(&ClientMsg::Subscribe {
-            session,
-            from: Offset(0),
-        })
-        .expect("subscribe");
-        let (tx, rx) = c.split().expect("split");
-        (App::new(session), tx, pump(rx))
-    }
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
+    fn shutdown(&mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+
+    /// Deja terminar `n` pasos que esperan la compuerta.
+    fn open_gate(&self, n: usize) {
+        self.gate.add_permits(n);
+    }
+
+    fn client(&self) -> Client {
+        connect(self.home.path(), "tui")
+            .expect("connect")
+            .expect("daemon vivo")
+    }
+
+    fn session(&self) -> SessionId {
+        create(&mut self.client(), self.home.path(), None).expect("sesión")
+    }
+
+    /// Una TUI sin terminal: conectada, suscrita desde 0 y con la lectura
+    /// en un hilo, como la de verdad.
+    fn open(&self, session: Option<SessionId>) -> (App, ClientTx, mpsc::Receiver<ServerMsg>) {
+        let (app, tx, rx) = self.open_raw(session);
+        (app, tx, pump(rx))
+    }
+
+    /// Como [`Daemon::open`], pero sin leer todavía.
+    fn open_raw(&self, session: Option<SessionId>) -> (App, ClientTx, ClientRx) {
+        let session = session.unwrap_or_else(|| self.session());
+        let a = attach(self.client(), session, Offset(0)).expect("attach");
+        let mut app = App::new(session);
+        app.on_attached(a.live);
+        (app, a.tx, a.rx)
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.gate.close();
+        self.shutdown();
     }
 }
 
@@ -438,4 +496,141 @@ fn cerrar_la_tui_no_cancela_y_la_pregunta_espera_a_la_siguiente() {
     until_turns(&mut b, &inbox_b, 1);
     let s = text_of(&screen(&mut b, 80, 20));
     assert!(s.contains("vi: escrito"), "{s}");
+}
+
+/// Offsets aplicados sin huecos ni repetidos: el último es el total que
+/// guardó el store.
+fn assert_complete(app: &App, d: &Daemon) {
+    let mut c = d.client();
+    let ServerMsg::Sessions { sessions } = c.request(&ClientMsg::ListSessions).expect("list")
+    else {
+        panic!("esperaba Sessions")
+    };
+    let info = sessions
+        .iter()
+        .find(|s| s.session == app.session)
+        .expect("sesión");
+    assert_eq!(app.transcript.last_offset(), info.last_offset.0);
+}
+
+#[test]
+fn cerrar_a_mitad_de_turno_y_volver_sin_perder_nada() {
+    let d = Daemon::start();
+    let (mut a, mut tx_a, inbox_a) = d.open(None);
+    type_and_send(&mut a, &mut tx_a, COMPUERTA);
+    until(&mut a, &inbox_a, |a| {
+        a.transcript
+            .blocks()
+            .iter()
+            .any(|b| matches!(b, Block::Text { live: true, .. }))
+    });
+    // Se cierra la TUI con el turno en curso y otro mensaje en cola.
+    type_and_send(&mut a, &mut tx_a, COMPUERTA);
+    tx_a.close();
+    drop(inbox_a);
+
+    // Mientras tanto, el primer turno termina y empieza el segundo.
+    d.open_gate(1);
+    let (mut b, _tx_b, inbox_b) = d.open(Some(a.session));
+    until(&mut b, &inbox_b, |b| {
+        turns_done(b) == 1 && b.transcript.running
+    });
+    // Y el segundo sigue en vivo.
+    d.open_gate(1);
+    until_turns(&mut b, &inbox_b, 2);
+    assert_complete(&b, &d);
+    let s = text_of(&screen(&mut b, 80, 20));
+    assert_eq!(s.matches("› compuerta").count(), 2, "{s}");
+    assert_eq!(s.matches("— terminado").count(), 2, "{s}");
+    assert!(!s.contains("a medias"), "lo provisional no queda: {s}");
+
+    let (mut c, _tx_c, inbox_c) = d.open(Some(a.session));
+    until_turns(&mut c, &inbox_c, 2);
+    assert_eq!(screen(&mut c, 80, 20), screen(&mut b, 80, 20));
+}
+
+#[test]
+fn tras_lagged_se_pone_al_dia_sola_y_sin_huecos() {
+    let d = Daemon::start_with(Limits {
+        live_queue: 256,
+        out_queue: 8,
+    });
+    let (mut lento, mut tx_lento, rx_lento) = d.open_raw(None);
+    let (mut rapido, mut tx_r, inbox_r) = d.open(Some(lento.session));
+    type_and_send(&mut rapido, &mut tx_r, MUCHOS);
+    d.open_gate(1);
+    until_turns(&mut rapido, &inbox_r, 1);
+
+    // El lento empieza a leer recién ahora: se atrasó y se pone al día solo.
+    let inbox = pump(rx_lento);
+    let mut lagged = false;
+    while turns_done(&lento) < 1 {
+        let m = inbox
+            .recv_timeout(Duration::from_secs(10))
+            .expect("no se puso al día");
+        lagged |= matches!(m, ServerMsg::Lagged { .. });
+        if let Some(cmd) = lento.on_server(m) {
+            tx_lento.send(&cmd).expect("resuscribir");
+        }
+    }
+    assert!(lagged, "el lento debía atrasarse");
+    assert_complete(&lento, &d);
+    assert_eq!(screen(&mut lento, 80, 20), screen(&mut rapido, 80, 20));
+}
+
+#[test]
+fn si_el_daemon_se_cae_reconecta_y_el_turno_abierto_queda_interrumpido() {
+    let mut d = Daemon::start();
+    let (mut a, mut tx, inbox) = d.open(None);
+    type_and_send(&mut a, &mut tx, USA_LA_TOOL);
+    until(&mut a, &inbox, |a| {
+        a.transcript.pending_approval().is_some()
+    });
+
+    // Se cae: la lectura termina y la TUI se ve desconectada.
+    d.shutdown();
+    assert!(
+        inbox.recv_timeout(Duration::from_secs(10)).is_err(),
+        "la conexión debía cortarse"
+    );
+    a.on_disconnected("el daemon cerró la conexión");
+    assert!(text_of(&screen(&mut a, 220, 8)).contains("desconectado, reconectando…"));
+
+    // Reintenta solo hasta que hay daemon otra vez.
+    let home = d.home.path().to_owned();
+    let connector: super::Connector =
+        Arc::new(move || connect(&home, "tui")?.ok_or_else(|| anyhow::anyhow!("no hay daemon")));
+    let (input, events) = mpsc::channel();
+    let from = Offset(a.transcript.last_offset() + 1);
+    super::spawn_reconnect(connector, a.session, from, input);
+    match events.recv_timeout(Duration::from_secs(10)) {
+        Ok(super::Input::Retrying(e)) => assert!(e.contains("no hay daemon"), "{e}"),
+        _ => panic!("esperaba un reintento"),
+    }
+    d.serve(Limits::default());
+    let attached = loop {
+        match events.recv_timeout(Duration::from_secs(10)) {
+            Ok(super::Input::Reconnected(at)) => break at,
+            Ok(super::Input::Retrying(_)) => {}
+            _ => panic!("esperaba reconectar"),
+        }
+    };
+    assert!(!attached.live, "el agente murió con el daemon");
+    a.on_attached(false);
+    let status = text_of(&screen(&mut a, 220, 8));
+    assert!(status.starts_with("⚠ interrumpido"), "{status}");
+    assert!(status.contains("conectado"), "{status}");
+
+    // La pregunta ya no se puede responder ni el turno cancelar.
+    assert!(a.transcript.pending_approval().is_none());
+    assert_eq!(
+        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        None
+    );
+
+    // Igual que quien abre la sesión de cero en el daemon nuevo.
+    let (mut fresh, _tx, inbox_f) = d.open(Some(a.session));
+    let last = a.transcript.last_offset();
+    until(&mut fresh, &inbox_f, |f| f.transcript.last_offset() == last);
+    assert_eq!(screen(&mut fresh, 80, 20), screen(&mut a, 80, 20));
 }

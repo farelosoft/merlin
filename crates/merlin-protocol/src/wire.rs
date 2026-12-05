@@ -153,6 +153,11 @@ impl EventFrame {
 pub struct SessionInfo {
     pub session: SessionId,
     pub last_offset: Offset,
+    /// Tiene un agente vivo en este daemon: acepta mensajes y su turno
+    /// abierto, si lo hay, sigue corriendo. Una sesión de antes de reiniciar
+    /// el daemon no lo tiene (y un turno suyo sin cerrar quedó interrumpido).
+    #[serde(default)]
+    pub live: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -380,12 +385,14 @@ mod tests {
                     SessionInfo {
                         session: sid(),
                         last_offset: Offset(42),
+                        live: true,
                         project: Some("pagos".into()),
                         task: Some("HU-12".into()),
                     },
                     SessionInfo {
                         session: sid(),
                         last_offset: Offset(1),
+                        live: false,
                         project: None,
                         task: None,
                     },

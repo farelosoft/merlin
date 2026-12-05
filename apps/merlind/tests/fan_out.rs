@@ -150,6 +150,7 @@ fn list_sessions_devuelve_proyecto_y_tarea() {
     assert_eq!(find(con).project.as_deref(), Some("pagos"));
     assert_eq!(find(con).task.as_deref(), Some("HU-12"));
     assert_eq!(find(con).last_offset, Offset(1));
+    assert!(find(con).live, "creada en este daemon: tiene agente");
     assert_eq!(find(suelta).project, None);
     assert_eq!(find(suelta).task, None);
 }

@@ -90,6 +90,9 @@ pub enum Phase {
     Tools,
     Cancelled,
     Failed,
+    /// El turno no se cerró y la sesión ya no tiene agente (el daemon se
+    /// reinició): no va a terminar.
+    Interrupted,
 }
 
 /// Números del turno en curso (o del último) y de la sesión.
@@ -124,9 +127,19 @@ pub struct Transcript {
     pub stats: Stats,
     /// Cómo terminó el último turno.
     last_end: Option<TurnState>,
+    /// La sesión tiene agente vivo en el daemon (lo dice `ListSessions`).
+    pub agent_live: bool,
 }
 
 impl Transcript {
+    /// Con agente vivo hasta que el daemon diga otra cosa (`on_attached`).
+    pub fn new() -> Self {
+        Self {
+            agent_live: true,
+            ..Self::default()
+        }
+    }
+
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
     }
@@ -138,7 +151,7 @@ impl Transcript {
     /// La llamada que espera aprobación, si hay una. El agente pregunta de a
     /// una y siempre en el turno en curso: basta mirar desde el final.
     pub fn pending_approval(&self) -> Option<&ToolCard> {
-        if !self.running {
+        if !self.running || !self.agent_live {
             return None;
         }
         self.blocks.iter().rev().find_map(|b| match b {
@@ -149,7 +162,17 @@ impl Transcript {
         })?
     }
 
+    /// Recién conectado: lo que llegó en vivo y no se guardó ya no vale (el
+    /// replay trae la versión completa).
+    pub fn on_attached(&mut self, live: bool) {
+        self.agent_live = live;
+        self.drop_live();
+    }
+
     pub fn phase(&self) -> Phase {
+        if self.running && !self.agent_live {
+            return Phase::Interrupted;
+        }
         if !self.running {
             return match &self.last_end {
                 Some(TurnState::Cancelled) => Phase::Cancelled,
@@ -458,7 +481,7 @@ pub(crate) mod tests {
     }
 
     fn build(frames: &[EventFrame]) -> Transcript {
-        let mut t = Transcript::default();
+        let mut t = Transcript::new();
         for f in frames {
             t.apply(f);
         }
@@ -469,7 +492,7 @@ pub(crate) mod tests {
     fn los_deltas_se_reemplazan_por_la_respuesta_guardada() {
         let evs = turn("hola", vec![thinking("pienso"), text("listo")]);
         let fs = frames(evs);
-        let mut t = Transcript::default();
+        let mut t = Transcript::new();
         t.apply(&fs[0]);
         t.delta(true, "pien");
         t.delta(true, "so");
@@ -510,7 +533,7 @@ pub(crate) mod tests {
                 wait_ms: 500,
             },
         ]);
-        let mut t = Transcript::default();
+        let mut t = Transcript::new();
         t.apply(&fs[0]);
         t.delta(false, "a medias");
         t.apply(&fs[1]);
@@ -554,7 +577,7 @@ pub(crate) mod tests {
     #[test]
     fn la_version_cambia_solo_en_el_bloque_que_cambia() {
         let fs = frames(tool_call(Decision::Ask));
-        let mut t = Transcript::default();
+        let mut t = Transcript::new();
         t.apply(&fs[0]);
         let v = t.version(0);
         t.apply(&fs[1]);
