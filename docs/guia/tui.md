@@ -27,7 +27,7 @@ Voy a leer el test primero.
 — terminado · tokens: 9120 entrada, 8000 desde caché, 310 salida
 ┌────────────────────────────────────────────────────────┐
 │ escribe aquí                                           │
-└ Enter envía · ctrl-t pensamiento · PgUp/PgDn · ctrl-c sale
+└ Enter envía · ctrl-t pensamiento · PgUp/PgDn · ctrl-d sale
 ```
 
 - **Tu mensaje** empieza con `›`.
@@ -42,15 +42,39 @@ Voy a leer el test primero.
 - **Arriba**, `● en curso` mientras el agente trabaja y `○ esperando mensaje`
   cuando te toca. Si el daemon responde con un error, aparece ahí en rojo.
 
+## Aprobar, negar y cancelar
+
+Cuando el agente quiere usar una tool que pide permiso (escribir archivos,
+correr comandos), su tarjeta muestra la tool, su clase (`write`,
+`destructive`) y a qué archivos o comando apunta, con la pregunta debajo:
+
+```text
+▸ fs.write src/pagos.rs  [write · espera aprobación]
+  ¿Permitir? y aprueba · n niega
+```
+
+- `y` aprueba y `n` niega. Solo cuentan si no estás escribiendo un mensaje:
+  con texto en la caja, son letras normales.
+- Si otra ventana responde antes, la pregunta se cierra sola con esa
+  respuesta (`aprobado` o `negado`).
+- `Esc` cancela el turno en curso: se corta el modelo, mueren los comandos que
+  estuvieran corriendo y el turno queda como `cancelado`. Sin turno en curso,
+  `Esc` no hace nada.
+- Si el daemon rechaza algo (por ejemplo, responder una pregunta que ya se
+  respondió), el aviso aparece arriba en rojo y la TUI sigue igual.
+
 ## Teclas
 
 | Tecla | Hace |
 | --- | --- |
 | `Enter` | Envía el mensaje. Si el agente está trabajando, queda en cola y corre al terminar el turno. |
+| `y` / `n` | Aprueba o niega la tool que espera permiso (con la caja de texto vacía). |
+| `Esc` | Cancela el turno en curso. |
 | `ctrl-t` | Despliega o pliega el pensamiento. |
 | `PgUp` / `PgDn`, `↑` / `↓` | Sube o baja por la conversación. |
 | `End` | Vuelve al final y sigue lo que va llegando. |
-| `ctrl-c` | Sale de la TUI. El agente **no** se detiene: sigue en el daemon. |
+| `ctrl-c` dos veces | Sale de la TUI. El agente **no** se detiene: sigue en el daemon. |
+| `ctrl-d` | Sale de la TUI si la caja de texto está vacía. |
 
 Pegar texto con saltos de línea no lo envía: los saltos se vuelven espacios y
 decides tú cuándo pulsar `Enter`.
@@ -67,8 +91,5 @@ terminar ese paso (el texto a medias no se guarda).
 
 ## Límites de esta versión
 
-- Las aprobaciones y cancelar el turno desde la TUI llegan con
-  [#67](https://github.com/farelosoft/merlin/issues/67); mientras tanto, una
-  tool que espera aprobación se ve como `espera aprobación`.
 - Una sesión de antes de reiniciar el daemon se puede **ver**, pero no
   continuar: al enviar, la TUI muestra «sesión sin agente vivo en este daemon».

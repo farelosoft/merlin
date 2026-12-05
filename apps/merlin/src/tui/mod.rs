@@ -132,6 +132,8 @@ fn run(mut app: App, mut tx: ClientTx, mut rx: ClientRx) -> Result<()> {
     })();
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
+    // Salir no cancela nada: el turno sigue en el daemon.
+    tx.close();
     res
 }
 
