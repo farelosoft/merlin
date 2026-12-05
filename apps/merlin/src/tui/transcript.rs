@@ -34,6 +34,8 @@ pub enum Block {
     TurnEnd {
         state: TurnState,
         usage: Usage,
+        /// Duración del turno.
+        ms: u64,
     },
 }
 
@@ -48,6 +50,10 @@ pub struct ToolCard {
     /// Respuesta a una decisión `Ask`; `None` mientras espera.
     pub approved: Option<bool>,
     pub result: Option<ToolResult>,
+    /// Desde cuándo corre (propuesta o, si pidió permiso, su respuesta).
+    run_from: u64,
+    /// Cuánto tardó la tool en sí, sin la espera por la aprobación.
+    pub ran_ms: Option<u64>,
 }
 
 impl ToolCard {
@@ -69,6 +75,36 @@ pub struct ToolResult {
 pub struct Header {
     pub workspace: String,
     pub model: String,
+    pub project: Option<String>,
+    pub task: Option<String>,
+}
+
+/// En qué anda el turno, derivado de los eventos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Sin turnos todavía, o el último terminó bien.
+    Ready,
+    /// Esperando al modelo.
+    Thinking,
+    Approval,
+    Tools,
+    Cancelled,
+    Failed,
+}
+
+/// Números del turno en curso (o del último) y de la sesión.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Respuestas del modelo en el turno.
+    pub steps: u32,
+    pub turn: Usage,
+    pub session: Usage,
+    /// Inicio del turno abierto (ms Unix, reloj del daemon).
+    pub turn_started: Option<u64>,
+    /// Cuánto tardó la última respuesta del modelo.
+    pub last_step_ms: Option<u64>,
+    /// Hora del último evento aplicado.
+    pub last_ts: u64,
 }
 
 #[derive(Debug, Default)]
@@ -85,6 +121,9 @@ pub struct Transcript {
     pub header: Header,
     /// Hay un turno abierto.
     pub running: bool,
+    pub stats: Stats,
+    /// Cómo terminó el último turno.
+    last_end: Option<TurnState>,
 }
 
 impl Transcript {
@@ -110,6 +149,27 @@ impl Transcript {
         })?
     }
 
+    pub fn phase(&self) -> Phase {
+        if !self.running {
+            return match &self.last_end {
+                Some(TurnState::Cancelled) => Phase::Cancelled,
+                Some(TurnState::Failed(_)) => Phase::Failed,
+                _ => Phase::Ready,
+            };
+        }
+        for b in self.blocks.iter().rev() {
+            match b {
+                Block::Tool(c) if c.waiting() => return Phase::Approval,
+                Block::Tool(c) if c.result.is_none() && c.decision != Decision::Deny => {
+                    return Phase::Tools;
+                }
+                Block::User(_) => break,
+                _ => {}
+            }
+        }
+        Phase::Thinking
+    }
+
     pub fn last_offset(&self) -> u64 {
         self.last_offset
     }
@@ -122,8 +182,9 @@ impl Transcript {
         }
         self.last_offset = frame.offset.0;
         if let Ok(ev) = frame.event() {
-            self.apply_event(ev);
+            self.apply_event(ev, frame.ts.0);
         }
+        self.stats.last_ts = frame.ts.0;
     }
 
     /// Texto en streaming del paso en curso.
@@ -156,18 +217,38 @@ impl Transcript {
         });
     }
 
-    fn apply_event(&mut self, ev: Event) {
+    fn apply_event(&mut self, ev: Event, ts: u64) {
         match ev {
             Event::SessionStarted {
-                workspace, model, ..
-            } => self.header = Header { workspace, model },
+                workspace,
+                model,
+                project,
+                task,
+                ..
+            } => {
+                self.header = Header {
+                    workspace,
+                    model,
+                    project,
+                    task,
+                }
+            }
             Event::TurnStarted { prompt, .. } => {
                 self.drop_live();
                 self.running = true;
+                self.stats.steps = 0;
+                self.stats.turn = Usage::default();
+                self.stats.turn_started = Some(ts);
+                self.stats.last_step_ms = None;
                 self.push(Block::User(prompt));
             }
-            Event::ModelResponded { content, .. } => {
+            Event::ModelResponded { content, usage, .. } => {
                 self.drop_live();
+                self.stats.steps += 1;
+                self.stats.turn += usage;
+                self.stats.session += usage;
+                // El modelo trabajó desde el evento anterior hasta este.
+                self.stats.last_step_ms = Some(ts.saturating_sub(self.stats.last_ts));
                 for c in content {
                     match c {
                         Content::Text { text, .. } if !text.trim().is_empty() => {
@@ -214,10 +295,15 @@ impl Transcript {
                     decision,
                     approved: None,
                     result: None,
+                    run_from: ts,
+                    ran_ms: None,
                 })));
             }
             Event::ApprovalResolved { call, approved } => {
-                self.update_tool(call, |c| c.approved = Some(approved));
+                self.update_tool(call, |c| {
+                    c.approved = Some(approved);
+                    c.run_from = ts;
+                });
             }
             Event::ToolCallFinished {
                 call,
@@ -226,6 +312,7 @@ impl Transcript {
                 is_error,
                 ..
             } => self.update_tool(call, |c| {
+                c.ran_ms = Some(ts.saturating_sub(c.run_from));
                 c.result = Some(ToolResult {
                     head,
                     total_bytes,
@@ -235,7 +322,9 @@ impl Transcript {
             Event::TurnFinished { state, usage, .. } => {
                 self.drop_live();
                 self.running = false;
-                self.push(Block::TurnEnd { state, usage });
+                let ms = ts.saturating_sub(self.stats.turn_started.take().unwrap_or(ts));
+                self.last_end = Some(state.clone());
+                self.push(Block::TurnEnd { state, usage, ms });
             }
             _ => {}
         }

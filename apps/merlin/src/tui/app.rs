@@ -3,9 +3,11 @@
 //! del daemon entran aquí; lo que hay que mandar al daemon sale como
 //! [`ClientMsg`]. Nada de esto toca la terminal: se prueba con `TestBackend`.
 
+use super::render::duration;
 use super::render::{Layout, Opts};
-use super::transcript::Transcript;
+use super::transcript::{Phase, Transcript};
 use merlin_domain::SessionId;
+use merlin_domain::Usage;
 use merlin_ports::Offset;
 use merlin_protocol::wire::{ClientMsg, ServerMsg};
 use ratatui::Frame;
@@ -39,6 +41,9 @@ pub struct App {
     notice: Option<String>,
     /// Se pulsó ctrl-c una vez: la siguiente sale.
     quit_armed: bool,
+    pub conn: Conn,
+    /// Reloj de pared para el tiempo del turno en curso; lo pone el bucle.
+    now_ms: u64,
 }
 
 impl App {
@@ -54,6 +59,8 @@ impl App {
             fold_thinking: true,
             notice: None,
             quit_armed: false,
+            conn: Conn::Connected,
+            now_ms: 0,
         }
     }
 
@@ -67,7 +74,10 @@ impl App {
     /// (volver a suscribirse tras `Lagged`).
     pub fn on_server(&mut self, msg: ServerMsg) -> Option<ClientMsg> {
         match msg {
-            ServerMsg::Event(f) if f.session == self.session => self.transcript.apply(&f),
+            ServerMsg::Event(f) if f.session == self.session => {
+                self.conn = Conn::Connected;
+                self.transcript.apply(&f);
+            }
             ServerMsg::Delta {
                 session,
                 thinking,
@@ -77,6 +87,7 @@ impl App {
             ServerMsg::Lagged { session, last } if session == self.session => {
                 // El replay sigue justo después de lo último que se aplicó.
                 let from = Offset(last.0.max(self.transcript.last_offset()) + 1);
+                self.conn = Conn::Lagged;
                 return Some(ClientMsg::Subscribe { session, from });
             }
             ServerMsg::Error { message } => self.notice = Some(message),
@@ -159,6 +170,11 @@ impl App {
         self.notice = Some(msg);
     }
 
+    /// La hora actual, para el tiempo del turno en curso.
+    pub fn tick(&mut self, now_ms: u64) {
+        self.now_ms = now_ms;
+    }
+
     fn scroll_by(&mut self, n: isize) {
         let s = self.scroll.saturating_add_signed(n);
         self.scroll = self.max_scroll.map_or(s, |m| s.min(m));
@@ -188,7 +204,7 @@ impl App {
             self.scroll = self.scroll.min(m);
         }
         f.render_widget(Paragraph::new(lines), body);
-        f.render_widget(Paragraph::new(self.header()), head);
+        f.render_widget(Paragraph::new(self.status()), head);
 
         let hint = if self.transcript.pending_approval().is_some() && self.input.is_empty() {
             " y aprueba · n niega · Esc cancela el turno · ctrl-c ctrl-c sale "
@@ -206,49 +222,136 @@ impl App {
             shown = cs.as_str();
         }
         let cursor_x = input.x + 1 + u16::try_from(shown.width()).unwrap_or(0);
+        let mut boxed = Block::new().borders(Borders::ALL);
+        if let Some(n) = &self.notice {
+            boxed = boxed.title(Line::styled(format!(" {n} "), Style::new().fg(Color::Red)));
+        }
         f.render_widget(
             Paragraph::new(shown.to_owned()).block(
-                Block::new()
-                    .borders(Borders::ALL)
-                    .title_bottom(Line::styled(hint, Style::new().add_modifier(Modifier::DIM))),
+                boxed.title_bottom(Line::styled(hint, Style::new().add_modifier(Modifier::DIM))),
             ),
             input,
         );
         f.set_cursor_position(Position::new(cursor_x, input.y + 1));
     }
 
-    fn header(&self) -> Line<'static> {
+    /// La línea de estado: qué hace el turno, cuánto lleva y gasta, la
+    /// conexión y de qué sesión se trata. Todo sale de los eventos.
+    fn status(&self) -> Line<'static> {
         let dim = Style::new().add_modifier(Modifier::DIM);
-        let h = &self.transcript.header;
-        let mut spans = vec![
-            Span::styled("merlin ", Style::new().add_modifier(Modifier::BOLD)),
-            Span::styled(format!("· {} · {} ", self.session, h.model), dim),
-        ];
-        if self.transcript.running {
-            spans.push(Span::styled("● en curso", Style::new().fg(Color::Yellow)));
-        } else {
-            spans.push(Span::styled("○ esperando mensaje", dim));
+        let sep = || Span::styled(" │ ", dim);
+        let t = &self.transcript;
+        let st = &t.stats;
+        let (label, style) = match t.phase() {
+            Phase::Ready => ("○ listo", Style::new().fg(Color::Green)),
+            Phase::Thinking => ("● pensando", Style::new().fg(Color::Yellow)),
+            Phase::Approval => (
+                "◆ esperando aprobación",
+                Style::new()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Phase::Tools => ("● corriendo tools", Style::new().fg(Color::Magenta)),
+            Phase::Cancelled => ("○ cancelado", Style::new().fg(Color::Yellow)),
+            Phase::Failed => ("✗ falló", Style::new().fg(Color::Red)),
+        };
+        let mut spans = vec![Span::styled(label, style)];
+        if let Some(start) = st.turn_started {
+            let now = self.now_ms.max(st.last_ts);
+            spans.push(Span::raw(format!(
+                " · paso {} · {}",
+                st.steps + 1,
+                duration(now.saturating_sub(start))
+            )));
+        } else if st.steps > 0 {
+            spans.push(Span::styled(format!(" · {} pasos", st.steps), dim));
         }
+        if let Some(ms) = st.last_step_ms {
+            spans.push(Span::styled(format!(" (modelo {})", duration(ms)), dim));
+        }
+        spans.push(sep());
+        spans.push(Span::raw(format!("turno {}", usage(&st.turn))));
+        spans.push(Span::styled(
+            format!(" · sesión {}", usage(&st.session)),
+            dim,
+        ));
+        spans.push(sep());
+        spans.push(match self.conn {
+            Conn::Connected => Span::styled("conectado", Style::new().fg(Color::Green)),
+            Conn::Lagged => Span::styled(
+                "atrasado, poniéndose al día",
+                Style::new().fg(Color::Yellow),
+            ),
+            Conn::Disconnected => Span::styled("desconectado", Style::new().fg(Color::Red)),
+        });
+        spans.push(sep());
+        let h = &t.header;
+        let id = self.session.to_string();
+        let short = id
+            .get(id.len().saturating_sub(8)..)
+            .unwrap_or(&id)
+            .to_owned();
+        let mut who = if h.model.is_empty() {
+            short
+        } else {
+            format!("{} · {short}", h.model)
+        };
+        if let Some(p) = &h.project {
+            who.push_str(&format!(" · {p}"));
+        }
+        if let Some(task) = &h.task {
+            who.push_str(&format!(" · {task}"));
+        }
+        spans.push(Span::styled(who, dim));
         if self.scroll > 0 {
             spans.push(Span::styled(
                 format!(" · ↑{} (End vuelve)", self.scroll),
                 dim,
             ));
         }
-        if let Some(n) = &self.notice {
-            spans.push(Span::styled(format!(" · {n}"), Style::new().fg(Color::Red)));
-        }
         Line::from(spans)
     }
+}
+
+/// Tokens en corto: `12,3k entrada (45 % caché) · 310 salida`.
+fn usage(u: &Usage) -> String {
+    let entrada = u.input + u.cache_read + u.cache_write;
+    let mut s = format!("{} entrada", tokens(entrada));
+    if u.cache_read > 0 {
+        s.push_str(&format!(" ({:.0} % caché)", u.cache_hit_ratio() * 100.0));
+    }
+    s.push_str(&format!(" · {} salida", tokens(u.output)));
+    s
+}
+
+fn tokens(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{},{}k", n / 1000, n % 1000 / 100),
+        _ => format!("{},{}M", n / 1_000_000, n % 1_000_000 / 100_000),
+    }
+}
+
+/// Estado de la conexión con el daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Conn {
+    Connected,
+    /// Llegó `Lagged`: se pidió el replay y aún no llegó nada nuevo.
+    Lagged,
+    Disconnected,
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::tui::transcript::tests::{frames, text, turn};
-    use merlin_domain::{Decision, PermissionClass, ToolCallId, TurnId};
-    use merlin_ports::Content;
+    use merlin_domain::{
+        Decision, PermissionClass, ToolCallId, TurnFailure, TurnId, TurnState, Usage,
+    };
+    use merlin_ports::{Content, StopReason, UnixMillis};
     use merlin_protocol::Event;
+    use merlin_protocol::wire::EventFrame;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
@@ -355,7 +458,7 @@ pub(crate) mod tests {
         assert!(s.contains("✗ línea 1"), "{s}");
         assert!(s.contains("línea 4"), "{s}");
         assert!(!s.contains("línea 5"), "{s}");
-        assert!(s.contains("… 6 líneas más (4096 B)"), "{s}");
+        assert!(s.contains("… 6 líneas más (4096 B · 1 ms)"), "{s}");
         let row = s.lines().position(|l| l.contains("✗")).expect("fila");
         let x = s
             .lines()
@@ -459,6 +562,290 @@ pub(crate) mod tests {
         assert_eq!(app.on_key(ctrl('d')), None);
         app.on_key(key(KeyCode::Backspace));
         assert_eq!(app.on_key(ctrl('d')), Some(Action::Quit));
+    }
+
+    /// Eventos con la hora (ms) en que los guardó el daemon.
+    fn timed(app: &mut App, events: Vec<(u64, Event)>) {
+        let from = app.transcript.last_offset();
+        for (i, (ts, ev)) in events.into_iter().enumerate() {
+            app.on_server(ServerMsg::Event(EventFrame {
+                session: app.session,
+                offset: Offset(from + i as u64 + 1),
+                ts: UnixMillis(ts),
+                kind: ev.kind().into(),
+                payload: ev.encode().expect("encode"),
+            }));
+        }
+    }
+
+    fn status_of(app: &mut App) -> String {
+        let s = text_of(&screen(app, 220, 8));
+        s.lines().next().unwrap_or_default().trim_end().to_owned()
+    }
+
+    fn responded(step: u32, input: u64, cache_read: u64, output: u64) -> Event {
+        Event::ModelResponded {
+            turn: TurnId::new(1),
+            step,
+            content: vec![text("…")],
+            stop: StopReason::ToolUse,
+            usage: Usage {
+                input,
+                output,
+                cache_read,
+                cache_write: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn la_linea_de_estado_muestra_modelo_sesion_proyecto_y_tarea() {
+        let mut app = App::new(SessionId::from_u128(1));
+        timed(
+            &mut app,
+            vec![(
+                1,
+                Event::SessionStarted {
+                    protocol: 1,
+                    workspace: "/ws".into(),
+                    provider: "gemini".into(),
+                    model: "gemini-4-hydrogen".into(),
+                    project: Some("pagos".into()),
+                    task: Some("HU-12".into()),
+                },
+            )],
+        );
+        let id = app.session.to_string();
+        let s = status_of(&mut app);
+        assert!(s.starts_with("○ listo"), "{s}");
+        assert!(
+            s.contains(&format!(
+                "gemini-4-hydrogen · {} · pagos · HU-12",
+                &id[id.len() - 8..]
+            )),
+            "{s}"
+        );
+        assert!(s.contains("conectado"), "{s}");
+    }
+
+    #[test]
+    fn la_fase_sigue_al_turno() {
+        let t = TurnId::new(1);
+        let call = ToolCallId::new(1);
+        let proposed = |decision| Event::ToolCallProposed {
+            turn: t,
+            call,
+            tool_use_id: "u".into(),
+            tool: "fs.write".into(),
+            class: PermissionClass::Write,
+            args_json: "{}".into(),
+            paths: vec!["a".into()],
+            decision,
+        };
+        let mut app = App::new(SessionId::from_u128(1));
+        timed(
+            &mut app,
+            vec![(
+                1,
+                Event::TurnStarted {
+                    turn: t,
+                    prompt: "p".into(),
+                },
+            )],
+        );
+        assert!(status_of(&mut app).starts_with("● pensando"));
+        timed(&mut app, vec![(2, proposed(Decision::Ask))]);
+        assert!(status_of(&mut app).starts_with("◆ esperando aprobación"));
+        timed(
+            &mut app,
+            vec![(
+                3,
+                Event::ApprovalResolved {
+                    call,
+                    approved: true,
+                },
+            )],
+        );
+        assert!(status_of(&mut app).starts_with("● corriendo tools"));
+        timed(
+            &mut app,
+            vec![(
+                4,
+                Event::ToolCallFinished {
+                    call,
+                    tool_use_id: "u".into(),
+                    head: "ok".into(),
+                    artifact: None,
+                    total_bytes: 2,
+                    is_error: false,
+                },
+            )],
+        );
+        assert!(status_of(&mut app).starts_with("● pensando"));
+        let fin = |state| Event::TurnFinished {
+            turn: t,
+            state,
+            usage: Usage::default(),
+        };
+        timed(&mut app, vec![(5, fin(TurnState::Cancelled))]);
+        assert!(status_of(&mut app).starts_with("○ cancelado"));
+        timed(
+            &mut app,
+            vec![
+                (
+                    6,
+                    Event::TurnStarted {
+                        turn: t,
+                        prompt: "p".into(),
+                    },
+                ),
+                (7, fin(TurnState::Failed(TurnFailure::StepLimit))),
+            ],
+        );
+        assert!(status_of(&mut app).starts_with("✗ falló"));
+        timed(
+            &mut app,
+            vec![
+                (
+                    8,
+                    Event::TurnStarted {
+                        turn: t,
+                        prompt: "p".into(),
+                    },
+                ),
+                (9, fin(TurnState::Finished)),
+            ],
+        );
+        assert!(status_of(&mut app).starts_with("○ listo"));
+    }
+
+    #[test]
+    fn paso_tiempos_y_tokens_del_turno_y_de_la_sesion() {
+        let t = TurnId::new(1);
+        let mut app = App::new(SessionId::from_u128(1));
+        timed(
+            &mut app,
+            vec![
+                (
+                    10_000,
+                    Event::TurnStarted {
+                        turn: t,
+                        prompt: "a".into(),
+                    },
+                ),
+                (13_400, responded(1, 1_000, 0, 100)),
+                (
+                    13_500,
+                    Event::TurnFinished {
+                        turn: t,
+                        state: TurnState::Finished,
+                        usage: Usage::default(),
+                    },
+                ),
+                (
+                    20_000,
+                    Event::TurnStarted {
+                        turn: t,
+                        prompt: "b".into(),
+                    },
+                ),
+                (21_000, responded(1, 500, 1_500, 50)),
+                (22_200, responded(2, 400, 1_600, 40)),
+            ],
+        );
+        app.tick(32_500);
+        let s = status_of(&mut app);
+        assert!(
+            s.contains("● pensando · paso 3 · 12,5 s (modelo 1,2 s)"),
+            "{s}"
+        );
+        assert!(
+            s.contains("turno 4,0k entrada (78 % caché) · 90 salida"),
+            "{s}"
+        );
+        assert!(
+            s.contains("sesión 5,0k entrada (62 % caché) · 190 salida"),
+            "{s}"
+        );
+        // El primer turno cerró en 3,5 s.
+        let all = text_of(&screen(&mut app, 120, 30));
+        assert!(all.contains("— terminado en 3,5 s"), "{all}");
+    }
+
+    #[test]
+    fn la_tool_mide_su_tiempo_sin_la_espera_por_permiso() {
+        let t = TurnId::new(1);
+        let call = ToolCallId::new(1);
+        let mut app = App::new(SessionId::from_u128(1));
+        timed(
+            &mut app,
+            vec![
+                (
+                    0,
+                    Event::TurnStarted {
+                        turn: t,
+                        prompt: "p".into(),
+                    },
+                ),
+                (
+                    100,
+                    Event::ToolCallProposed {
+                        turn: t,
+                        call,
+                        tool_use_id: "u".into(),
+                        tool: "shell".into(),
+                        class: PermissionClass::Write,
+                        args_json: r#"{"command":"cargo test"}"#.into(),
+                        paths: vec![".".into()],
+                        decision: Decision::Ask,
+                    },
+                ),
+                (
+                    60_000,
+                    Event::ApprovalResolved {
+                        call,
+                        approved: true,
+                    },
+                ),
+                (
+                    62_300,
+                    Event::ToolCallFinished {
+                        call,
+                        tool_use_id: "u".into(),
+                        head: "ok".into(),
+                        artifact: None,
+                        total_bytes: 2,
+                        is_error: false,
+                    },
+                ),
+            ],
+        );
+        let s = text_of(&screen(&mut app, 100, 10));
+        assert!(s.contains("✓ ok (2 B · 2,3 s)"), "{s}");
+    }
+
+    #[test]
+    fn la_conexion_se_ve_en_la_linea_de_estado() {
+        let mut app = app_with(turn("hola", vec![text("listo")]));
+        assert!(status_of(&mut app).contains("conectado"));
+        app.on_server(ServerMsg::Lagged {
+            session: app.session,
+            last: Offset(2),
+        });
+        assert!(status_of(&mut app).contains("atrasado, poniéndose al día"));
+        timed(
+            &mut app,
+            vec![(
+                9,
+                Event::TurnStarted {
+                    turn: TurnId::new(2),
+                    prompt: "x".into(),
+                },
+            )],
+        );
+        assert!(status_of(&mut app).contains("conectado"));
+        app.conn = Conn::Disconnected;
+        assert!(status_of(&mut app).contains("desconectado"));
     }
 
     #[test]

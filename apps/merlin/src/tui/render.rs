@@ -139,7 +139,7 @@ fn block_lines(b: &Block, o: Opts) -> Vec<Line<'static>> {
             );
             prefixed("↻ ", "  ", &text, w, st, st)
         }
-        Block::TurnEnd { state, usage } => {
+        Block::TurnEnd { state, usage, ms } => {
             let (label, st) = match state {
                 TurnState::Finished => ("terminado".to_owned(), Style::new().fg(Color::Green)),
                 TurnState::Cancelled => ("cancelado".to_owned(), Style::new().fg(Color::Yellow)),
@@ -153,8 +153,11 @@ fn block_lines(b: &Block, o: Opts) -> Vec<Line<'static>> {
                 TurnState::Open => ("abierto".to_owned(), Style::new()),
             };
             let text = format!(
-                "— {label} · tokens: {} entrada, {} desde caché, {} salida",
-                usage.input, usage.cache_read, usage.output
+                "— {label} en {} · tokens: {} entrada, {} desde caché, {} salida",
+                duration(*ms),
+                usage.input,
+                usage.cache_read,
+                usage.output
             );
             wrap(&text, w, st.add_modifier(Modifier::DIM))
         }
@@ -210,7 +213,10 @@ fn tool_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
         if lines.len() > shown {
             head.push_str(&format!("\n… {} líneas más", lines.len() - shown));
         }
-        head.push_str(&format!(" ({} B)", r.total_bytes));
+        match c.ran_ms {
+            Some(ms) => head.push_str(&format!(" ({} B · {})", r.total_bytes, duration(ms))),
+            None => head.push_str(&format!(" ({} B)", r.total_bytes)),
+        }
         let indent = format!("  {mark}");
         out.extend(prefixed(&indent, "    ", &head, w, st, st));
     }
@@ -271,6 +277,15 @@ pub fn wrap(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
     out
 }
 
+/// Duración legible: `850 ms`, `12,4 s`, `3 min 05 s`.
+pub fn duration(ms: u64) -> String {
+    match ms {
+        0..1_000 => format!("{ms} ms"),
+        1_000..60_000 => format!("{},{} s", ms / 1000, ms % 1000 / 100),
+        _ => format!("{} min {:02} s", ms / 60_000, ms % 60_000 / 1000),
+    }
+}
+
 fn cell(c: char) -> usize {
     if c == '\t' { 4 } else { c.width().unwrap_or(0) }
 }
@@ -281,6 +296,13 @@ mod tests {
 
     fn plain(lines: &[Line<'_>]) -> Vec<String> {
         lines.iter().map(|l| l.to_string()).collect()
+    }
+
+    #[test]
+    fn duraciones_legibles() {
+        assert_eq!(duration(850), "850 ms");
+        assert_eq!(duration(12_450), "12,4 s");
+        assert_eq!(duration(185_000), "3 min 05 s");
     }
 
     #[test]
