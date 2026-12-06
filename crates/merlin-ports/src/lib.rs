@@ -16,6 +16,7 @@
 
 mod artifacts;
 mod code_host;
+mod config;
 mod error;
 mod events;
 mod model;
@@ -34,6 +35,7 @@ pub use code_host::{
     CI_RERUN_CLASS, CheckConclusion, CheckRun, CheckStatus, CiProvider, CodeHost, NewPullRequest,
     OPEN_PR_CLASS, PUSH_CLASS, PullRequest, RepoRef,
 };
+pub use config::ConfigStore;
 pub use error::PortError;
 pub use events::{EventStore, Offset, StoredEvent};
 pub use model::{

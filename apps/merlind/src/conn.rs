@@ -13,10 +13,10 @@
 use crate::backend::Backend;
 use crate::hub::Live;
 use crate::{State, log, project, session};
-use merlin_domain::SessionId;
-use merlin_ports::{EventStore, Offset, PortError, ProjectStore};
+use merlin_domain::{SessionId, Settings, settings};
+use merlin_ports::{ConfigStore, EventStore, Offset, PortError, ProjectStore};
 use merlin_protocol::wire::{
-    ClientMsg, Codec, EventFrame, MAX_FRAME, ServerMsg, SessionInfo, frame_len,
+    ClientMsg, Codec, ConfigEntry, EventFrame, MAX_FRAME, ServerMsg, SessionInfo, frame_len,
 };
 use merlin_protocol::{Event, PROTOCOL_VERSION};
 use merlin_store::SqliteStore;
@@ -167,7 +167,12 @@ async fn command<B: Backend>(
             if let Some(old) = subs.insert(session, task.abort_handle()) {
                 old.abort();
             }
-            None
+            // Lo que no se guarda (como los deltas) no llega en el replay:
+            // si un turno espera lugar, se dice ahora.
+            state.sessions.queued(session).map(|w| ServerMsg::Queued {
+                session,
+                waiting: Some(w),
+            })
         }
         ClientMsg::Unsubscribe { session } => {
             if let Some(sub) = subs.remove(&session) {
@@ -189,6 +194,8 @@ async fn command<B: Backend>(
             Ok(projects) => ServerMsg::Projects { projects },
             Err(e) => error(&format!("leyendo proyectos: {e}")),
         }),
+        ClientMsg::SetConfig { key, value } => Some(set_config(state, &key, &value).await),
+        ClientMsg::GetConfig => Some(get_config(state).await),
         ClientMsg::Hello { .. } => Some(error("Hello repetido")),
         _ => Some(error("comando aún no disponible en este daemon")),
     }
@@ -367,11 +374,51 @@ async fn list_sessions<B: Backend>(state: &State<B>) -> Result<Vec<SessionInfo>,
             session,
             last_offset,
             live: state.sessions.is_live(session),
+            queued: state.sessions.queued(session).is_some(),
             project,
             task,
         });
     }
     Ok(out)
+}
+
+/// Valida, guarda y aplica en caliente una opción de la configuración.
+async fn set_config<B>(state: &State<B>, key: &str, value: &str) -> ServerMsg {
+    let value = match settings::validate(key, value) {
+        Ok(v) => v,
+        Err(e) => return error(&e),
+    };
+    if let Err(e) = state.store.set_config(key, &value).await {
+        return error(&format!("guardando {key}: {e}"));
+    }
+    if key == settings::MAX_AGENTS
+        && let Ok(n) = value.parse::<usize>()
+    {
+        state.slots.set_max(n);
+    }
+    get_config(state).await
+}
+
+async fn get_config<B>(state: &State<B>) -> ServerMsg {
+    let pairs = match state.store.config().await {
+        Ok(p) => p,
+        Err(e) => return error(&format!("leyendo la configuración: {e}")),
+    };
+    let current = Settings::from_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    let values = current.pairs();
+    let entries = settings::KEYS
+        .iter()
+        .map(|(key, default, about)| ConfigEntry {
+            key: (*key).to_owned(),
+            value: values
+                .iter()
+                .find(|(k, _)| k == key)
+                .map_or_else(|| (*default).to_owned(), |(_, v)| v.clone()),
+            default: (*default).to_owned(),
+            about: (*about).to_owned(),
+        })
+        .collect();
+    ServerMsg::Config { entries }
 }
 
 /// Lee un frame en `buf`. `Ok(None)` si el cliente cerró entre frames.

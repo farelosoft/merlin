@@ -202,3 +202,22 @@ pub async fn project_store<S: ProjectStore>(store: &S) -> Result<(), String> {
     check(d.name == "pagos", "un nombre quitado se puede reusar")?;
     Ok(())
 }
+
+/// Contrato de [`ConfigStore`]. Recibe uno **vacío**.
+pub async fn config_store<S: ConfigStore>(store: &S) -> Result<(), String> {
+    check(
+        store.config().await.map_err(port)?.is_empty(),
+        "sin nada guardado, vacío",
+    )?;
+    store.set_config("b", "1").await.map_err(port)?;
+    store.set_config("a", "2").await.map_err(port)?;
+    store.set_config("b", "3").await.map_err(port)?;
+    let all = store.config().await.map_err(port)?;
+    check(
+        all == [
+            ("a".to_owned(), "2".to_owned()),
+            ("b".to_owned(), "3".to_owned()),
+        ],
+        "por clave, y la última escritura manda",
+    )
+}

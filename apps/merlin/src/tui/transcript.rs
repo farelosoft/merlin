@@ -10,7 +10,7 @@ use crate::ui::summary;
 use merlin_domain::{Decision, PermissionClass, ToolCallId, TurnState, Usage};
 use merlin_ports::Content;
 use merlin_protocol::Event;
-use merlin_protocol::wire::EventFrame;
+use merlin_protocol::wire::{EventFrame, Waiting};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +123,8 @@ pub enum Phase {
     Tools,
     Cancelled,
     Failed,
+    /// Un mensaje espera lugar: ya trabajan `max-agents` agentes.
+    Queued,
     /// El turno no se cerró y la sesión ya no tiene agente (el daemon se
     /// reinició): no va a terminar.
     Interrupted,
@@ -144,6 +146,8 @@ pub enum Who<'a> {
     Tool { card: &'a ToolCard, running: usize },
     /// Una tool espera que alguien la apruebe.
     Approval(&'a ToolCard),
+    /// Un mensaje espera lugar entre los agentes que trabajan.
+    Queued(&'a Waiting),
 }
 
 /// Números del turno en curso (o del último) y de la sesión.
@@ -188,6 +192,9 @@ pub struct Transcript {
     last_end: Option<TurnState>,
     /// La sesión tiene agente vivo en el daemon (lo dice `ListSessions`).
     pub agent_live: bool,
+    /// Un mensaje que espera lugar (`ServerMsg::Queued`): como los deltas,
+    /// solo en vivo; el daemon lo repite al suscribirse.
+    pub queued: Option<Waiting>,
 }
 
 impl Transcript {
@@ -238,12 +245,20 @@ impl Transcript {
     /// replay trae la versión completa).
     pub fn on_attached(&mut self, live: bool) {
         self.agent_live = live;
+        self.queued = None;
         self.drop_live();
+    }
+
+    pub fn set_queued(&mut self, waiting: Option<Waiting>) {
+        self.queued = waiting;
     }
 
     pub fn phase(&self) -> Phase {
         if self.running && !self.agent_live {
             return Phase::Interrupted;
+        }
+        if !self.running && self.queued.is_some() && self.agent_live {
+            return Phase::Queued;
         }
         if !self.running {
             return match &self.last_end {
@@ -269,8 +284,14 @@ impl Transcript {
     /// o, si no hay ninguna, el modelo (desde el último evento guardado:
     /// lo que hubo antes ya terminó).
     pub fn activity(&self) -> Option<Activity<'_>> {
-        if !self.running || !self.agent_live {
+        if !self.agent_live {
             return None;
+        }
+        if !self.running {
+            return self.queued.as_ref().map(|w| Activity {
+                who: Who::Queued(w),
+                since: w.since.0,
+            });
         }
         let mut running: Option<&ToolCard> = None;
         let mut n = 0;

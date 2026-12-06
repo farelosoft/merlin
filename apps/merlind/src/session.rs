@@ -26,9 +26,10 @@ use merlin_core::{
     UlidGen,
 };
 use merlin_domain::{Decision, SessionId, ToolCallId, TurnId};
+use merlin_ports::Clock;
 use merlin_ports::{IdGen, ModelEvent, ModelSink};
 use merlin_protocol::Event;
-use merlin_protocol::wire::{EventFrame, ServerMsg};
+use merlin_protocol::wire::{self, EventFrame, ServerMsg};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -46,12 +47,16 @@ type Waiting = Arc<Mutex<Option<(ToolCallId, oneshot::Sender<bool>)>>>;
 /// El botón de cancelar del turno en curso; `None` entre turnos.
 type CancelSlot = Arc<Mutex<Option<oneshot::Sender<()>>>>;
 
+/// El turno que espera lugar, si hay uno.
+type Queue = Arc<Mutex<Option<wire::Waiting>>>;
+
 /// Lo que el daemon guarda de cada sesión viva.
 #[derive(Debug)]
 struct Handle {
     messages: mpsc::Sender<String>,
     approval: Waiting,
     cancel: CancelSlot,
+    queued: Queue,
 }
 
 /// Sesiones con agente vivo en este daemon.
@@ -61,6 +66,12 @@ pub struct Sessions(Mutex<HashMap<SessionId, Handle>>);
 impl Sessions {
     pub fn is_live(&self, s: SessionId) -> bool {
         self.lock().contains_key(&s)
+    }
+
+    /// El turno de la sesión que espera lugar, si hay uno.
+    pub fn queued(&self, s: SessionId) -> Option<wire::Waiting> {
+        let q = self.lock().get(&s).map(|h| Arc::clone(&h.queued))?;
+        q.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Encola un mensaje del usuario para la sesión.
@@ -172,15 +183,17 @@ pub async fn create<B: Backend>(
         .map_err(|e| e.to_string())?;
     let (messages, rx) = mpsc::channel(PENDING_MESSAGES);
     let cancel = CancelSlot::default();
+    let queued = Queue::default();
     state.sessions.lock().insert(
         id,
         Handle {
             messages,
             approval,
             cancel: Arc::clone(&cancel),
+            queued: Arc::clone(&queued),
         },
     );
-    tokio::spawn(run(agent, rx, obs, cancel, Arc::clone(state)));
+    tokio::spawn(run(agent, rx, obs, cancel, queued, Arc::clone(state)));
     Ok(id)
 }
 
@@ -189,13 +202,39 @@ async fn run<B: Backend>(
     mut rx: mpsc::Receiver<String>,
     mut obs: HubObserver,
     cancel: CancelSlot,
+    queued: Queue,
     state: Arc<State<B>>,
 ) {
     let id = agent.session_id();
     let mut approver = RemoteApprover(Arc::clone(&obs.answer));
     while let Some(text) = rx.recv().await {
-        let (button, pressed) = oneshot::channel();
+        let (button, mut pressed) = oneshot::channel();
         *cancel.lock().unwrap_or_else(PoisonError::into_inner) = Some(button);
+        // Un lugar entre los `max-agents`; sin lugar, el turno espera en
+        // la cola, a la vista, y `Cancel` lo saca sin correrlo.
+        let _slot = match state.slots.try_take() {
+            Ok(slot) => slot,
+            Err(turn) => {
+                let waiting = wire::Waiting {
+                    prompt: text.clone(),
+                    since: SystemClock.now(),
+                    max_agents: u32::try_from(state.slots.max()).unwrap_or(u32::MAX),
+                };
+                set_queued(&queued, &obs, Some(waiting));
+                let got = tokio::select! {
+                    slot = turn => slot.ok(),
+                    _ = &mut pressed => None,
+                };
+                set_queued(&queued, &obs, None);
+                match got {
+                    Some(slot) => slot,
+                    None => {
+                        cancel.lock().unwrap_or_else(PoisonError::into_inner).take();
+                        continue;
+                    }
+                }
+            }
+        };
         // Solo cuenta un `Cancel`: si el botón se suelta sin pulsar, se
         // espera para siempre.
         let cancelled = async {
@@ -217,6 +256,14 @@ async fn run<B: Backend>(
         }
     }
     state.sessions.lock().remove(&id);
+}
+
+fn set_queued(queued: &Queue, obs: &HubObserver, waiting: Option<wire::Waiting>) {
+    *queued.lock().unwrap_or_else(PoisonError::into_inner) = waiting.clone();
+    obs.publish(ServerMsg::Queued {
+        session: obs.session,
+        waiting,
+    });
 }
 
 /// Donde el observer deja, para el approver, la respuesta por llegar.

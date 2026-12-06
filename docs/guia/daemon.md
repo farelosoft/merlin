@@ -11,6 +11,7 @@ Cualquier comando de `merlin` que lo necesite lo levanta si no está corriendo:
 ```sh
 merlin sessions     # lista las sesiones; la primera vez arranca el daemon
 merlin project list # lista los proyectos (ver proyectos.md)
+merlin config       # configuración global (ver configuracion.md)
 ```
 
 Hay **un solo daemon por usuario**. Si se lanza otro, termina enseguida con un

@@ -110,6 +110,9 @@ impl App {
                 text,
                 ..
             } if session == self.session => self.transcript.delta(thinking, &text),
+            ServerMsg::Queued { session, waiting } if session == self.session => {
+                self.transcript.set_queued(waiting);
+            }
             ServerMsg::Lagged { session, last } if session == self.session => {
                 // El replay sigue justo después de lo último que se aplicó.
                 let from = Offset(last.0.max(self.transcript.last_offset()) + 1);
@@ -190,7 +193,10 @@ impl App {
             KeyCode::Tab => self.select(true),
             KeyCode::BackTab => self.select(false),
             KeyCode::Esc if self.selected.is_some() => self.selected = None,
-            KeyCode::Esc if self.transcript.running && self.transcript.agent_live => {
+            KeyCode::Esc
+                if (self.transcript.running || self.transcript.queued.is_some())
+                    && self.transcript.agent_live =>
+            {
                 return Some(Action::Send(ClientMsg::Cancel {
                     session: self.session,
                 }));
@@ -444,6 +450,8 @@ impl App {
             " Enter despliega o pliega · Tab/shift-Tab otra tool · Esc vuelve "
         } else if !empty {
             " Enter envía · alt-Enter nueva línea · ctrl-u borra la línea "
+        } else if self.transcript.queued.is_some() && empty {
+            " Esc lo saca de la cola · ? ayuda "
         } else if self.transcript.running {
             " Enter encola · Esc cancela el turno · ? ayuda "
         } else {
@@ -472,6 +480,7 @@ impl App {
             Phase::Cancelled => ("○ cancelado", Style::new().fg(Color::Yellow)),
             Phase::Failed => ("✗ falló", Style::new().fg(Color::Red)),
             Phase::Interrupted => ("⚠ interrumpido", Style::new().fg(Color::Red)),
+            Phase::Queued => ("⏸ en espera", Style::new().fg(Color::Cyan)),
         };
         let mut spans = vec![Span::styled(label, style)];
         if let Some(start) = st.turn_started.filter(|_| t.phase() != Phase::Interrupted) {
@@ -1849,6 +1858,49 @@ pub(crate) mod tests {
         // El error, en rojo también en el nombre.
         assert_eq!(color_of("shell.rm"), Some(Color::Red));
         assert_eq!(color_of("grep"), Some(Color::Reset));
+    }
+
+    #[test]
+    fn un_mensaje_en_espera_se_ve_y_esc_lo_saca() {
+        let s = SessionId::from_u128(1);
+        let mut app = app_with(turn("hola", vec![text("listo")]));
+        app.on_server(ServerMsg::Queued {
+            session: s,
+            waiting: Some(merlin_protocol::wire::Waiting {
+                prompt: "arregla el test de pagos".into(),
+                since: UnixMillis(10_000),
+                max_agents: 3,
+            }),
+        });
+        assert!(app.animating());
+        assert!(status_of(&mut app).starts_with("⏸ en espera"));
+        let l = now_line(&mut app, 22_000);
+        assert!(
+            l.contains(
+                "en espera de lugar: 3 de 3 agentes trabajando · «arregla el test de pagos»"
+            ),
+            "{l}"
+        );
+        assert!(l.ends_with("12,0 s"), "{l}");
+        let all = text_of(&screen(&mut app, 100, 12));
+        assert!(all.contains("Esc lo saca de la cola"), "{all}");
+        assert_eq!(
+            app.on_key(key(KeyCode::Esc)),
+            Some(Action::Send(ClientMsg::Cancel { session: s }))
+        );
+        // Otra sesión no cuenta.
+        app.on_server(ServerMsg::Queued {
+            session: SessionId::from_u128(2),
+            waiting: None,
+        });
+        assert!(status_of(&mut app).starts_with("⏸ en espera"));
+        app.on_server(ServerMsg::Queued {
+            session: s,
+            waiting: None,
+        });
+        assert!(status_of(&mut app).starts_with("○ listo"));
+        assert!(!app.animating());
+        assert_eq!(app.on_key(key(KeyCode::Esc)), None);
     }
 
     /// `cargo test --release -p merlin bench_ -- --ignored --nocapture`

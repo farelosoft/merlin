@@ -509,12 +509,30 @@ pub fn activity_line(a: &Activity<'_>, now_ms: u64) -> Line<'static> {
             format!("esperando tu aprobación · {} (y/n)", card.tool),
             Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
         ),
+        Who::Queued(w) => (
+            format!(
+                "en espera de lugar: {n} de {n} agentes trabajando · «{}» · Esc la saca",
+                clip_line(&w.prompt, 40),
+                n = w.max_agents
+            ),
+            Style::new().fg(Color::Cyan),
+        ),
     };
     Line::from(vec![
         Span::styled(format!("{frame} "), st),
         Span::styled(what, st),
         Span::styled(format!(" · {took}"), st.add_modifier(Modifier::BOLD)),
     ])
+}
+
+/// La primera línea de `s`, cortada a `max` caracteres.
+fn clip_line(s: &str, max: usize) -> String {
+    let line = s.lines().next().unwrap_or_default();
+    if line.chars().count() <= max && !s.contains('\n') {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(max).collect();
+    format!("{cut}…")
 }
 
 /// `text` ajustado a `width - prefijo`, con `first` en la primera línea y
