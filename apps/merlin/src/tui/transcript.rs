@@ -11,6 +11,7 @@ use merlin_domain::{Decision, PermissionClass, ToolCallId, TurnState, Usage};
 use merlin_ports::Content;
 use merlin_protocol::Event;
 use merlin_protocol::wire::EventFrame;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
@@ -40,7 +41,31 @@ pub enum Block {
         model_ms: u64,
         tools_ms: u64,
         steps: u32,
+        /// Cómo se repartió cada paso (para las barras).
+        per_step: Vec<Step>,
     },
+}
+
+/// Un paso del turno: una respuesta del modelo y las tools que pidió.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Step {
+    /// Lo que tardó el modelo (con los reintentos que hubo antes).
+    pub model_ms: u64,
+    pub tools_ms: u64,
+    pub usage: Usage,
+}
+
+/// Lo acumulado en toda la sesión.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub turns: u32,
+    pub steps: u32,
+    pub model_ms: u64,
+    pub tools_ms: u64,
+    /// Archivos que leyeron o escribieron las tools `fs.*` que salieron
+    /// bien, con cuántas veces.
+    pub read: BTreeMap<String, u32>,
+    pub written: BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +77,8 @@ pub struct ToolCard {
     pub class: PermissionClass,
     /// Los argumentos tal como los pidió el modelo (para el detalle).
     pub args_json: String,
+    /// Las rutas que toca, según la tool.
+    pub paths: Vec<String>,
     pub decision: Decision,
     /// Respuesta a una decisión `Ask`; `None` mientras espera.
     pub approved: Option<bool>,
@@ -152,6 +179,11 @@ pub struct Transcript {
     /// Hay un turno abierto.
     pub running: bool,
     pub stats: Stats,
+    /// Pasos del turno en curso (o del último).
+    pub steps: Vec<Step>,
+    /// Tiempo de modelo de reintentos que aún no tiene paso.
+    retry_ms: u64,
+    pub totals: Totals,
     /// Cómo terminó el último turno.
     last_end: Option<TurnState>,
     /// La sesión tiene agente vivo en el daemon (lo dice `ListSessions`).
@@ -343,6 +375,8 @@ impl Transcript {
                 self.stats.last_step_ms = None;
                 self.stats.model_ms = 0;
                 self.stats.tools_ms = 0;
+                self.steps.clear();
+                self.retry_ms = 0;
                 self.push(Block::User(prompt));
             }
             Event::ModelResponded { content, usage, .. } => {
@@ -354,6 +388,13 @@ impl Transcript {
                 let step = ts.saturating_sub(self.stats.last_ts);
                 self.stats.last_step_ms = Some(step);
                 self.stats.model_ms += step;
+                self.totals.steps += 1;
+                self.totals.model_ms += step;
+                self.steps.push(Step {
+                    model_ms: step + std::mem::take(&mut self.retry_ms),
+                    tools_ms: 0,
+                    usage,
+                });
                 for c in content {
                     match c {
                         Content::Text { text, .. } if !text.trim().is_empty() => {
@@ -376,7 +417,10 @@ impl Transcript {
                 // El paso se repite entero: lo que llegó en vivo no vale.
                 self.drop_live();
                 // El intento fallido también fue tiempo de modelo.
-                self.stats.model_ms += ts.saturating_sub(self.stats.last_ts);
+                let lost = ts.saturating_sub(self.stats.last_ts);
+                self.stats.model_ms += lost;
+                self.totals.model_ms += lost;
+                self.retry_ms += lost;
                 self.push(Block::Retry {
                     attempt,
                     error,
@@ -400,6 +444,7 @@ impl Transcript {
                     target,
                     class,
                     args_json,
+                    paths,
                     decision,
                     approved: None,
                     result: None,
@@ -421,8 +466,14 @@ impl Transcript {
                 ..
             } => {
                 let mut ran = 0;
+                let mut touched = None;
                 self.update_tool(call, |c| {
                     ran = ts.saturating_sub(c.run_from);
+                    let ran_ok =
+                        !is_error && c.decision != Decision::Deny && c.approved != Some(false);
+                    if ran_ok && c.tool.starts_with("fs.") {
+                        touched = Some((c.class, c.paths.clone()));
+                    }
                     c.ran_ms = Some(ran);
                     c.result = Some(ToolResult {
                         head,
@@ -431,6 +482,20 @@ impl Transcript {
                     });
                 });
                 self.stats.tools_ms += ran;
+                self.totals.tools_ms += ran;
+                if let Some(s) = self.steps.last_mut() {
+                    s.tools_ms += ran;
+                }
+                if let Some((class, paths)) = touched {
+                    let set = if class == PermissionClass::Read {
+                        &mut self.totals.read
+                    } else {
+                        &mut self.totals.written
+                    };
+                    for p in paths {
+                        *set.entry(p).or_default() += 1;
+                    }
+                }
             }
             Event::TurnFinished { state, usage, .. } => {
                 self.drop_live();
@@ -444,7 +509,9 @@ impl Transcript {
                     model_ms: self.stats.model_ms,
                     tools_ms: self.stats.tools_ms,
                     steps: self.stats.steps,
+                    per_step: self.steps.clone(),
                 });
+                self.totals.turns += 1;
             }
             _ => {}
         }

@@ -4,11 +4,11 @@
 //! [`ClientMsg`]. Nada de esto toca la terminal: se prueba con `TestBackend`.
 
 use super::editor::Editor;
+use super::panel;
 use super::render::{Layout, Opts, View};
-use super::render::{activity_line, duration};
+use super::render::{activity_line, duration, usage};
 use super::transcript::{Block as Item, Phase, Transcript};
 use merlin_domain::SessionId;
-use merlin_domain::Usage;
 use merlin_ports::Offset;
 use merlin_protocol::wire::{ClientMsg, ServerMsg};
 use ratatui::Frame;
@@ -18,6 +18,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use std::collections::HashSet;
+
+/// Desde este ancho el panel va al lado de la conversación; con menos, encima.
+const WIDE: u16 = 100;
 
 /// Filas de texto que la caja muestra como mucho; más, y se desplaza.
 const INPUT_ROWS: usize = 6;
@@ -46,6 +49,8 @@ pub struct App {
     reveal: Option<usize>,
     /// La ayuda (`?`) está abierta.
     help: bool,
+    /// El panel de tiempos, tokens y archivos (`ctrl-p`) está abierto.
+    panel: bool,
     /// Líneas por encima del final; 0 sigue lo que va llegando.
     scroll: usize,
     max_scroll: Option<usize>,
@@ -73,6 +78,7 @@ impl App {
             expanded: HashSet::new(),
             reveal: None,
             help: false,
+            panel: false,
             scroll: 0,
             max_scroll: None,
             page: 10,
@@ -147,6 +153,7 @@ impl App {
             }
             KeyCode::Char('d') if ctrl && empty => return Some(Action::Quit),
             KeyCode::Char('t') if ctrl => self.fold_thinking = !self.fold_thinking,
+            KeyCode::Char('p') if ctrl => self.panel = !self.panel,
             KeyCode::Char(c @ ('y' | 'n'))
                 if !ctrl && !alt && empty && self.transcript.pending_approval().is_some() =>
             {
@@ -327,6 +334,21 @@ impl App {
             Constraint::Length(u16::try_from(shown_rows + 2).unwrap_or(3)),
         ])
         .areas(f.area());
+        // El panel: al lado si hay ancho; si no, encima, a la derecha.
+        let (body, panel_area) = match self.panel {
+            false => (body, None),
+            true if body.width >= WIDE => {
+                let [conv, side] =
+                    Split::horizontal([Constraint::Min(1), Constraint::Length(panel::WIDTH)])
+                        .areas(body);
+                (conv, Some(side))
+            }
+            true => {
+                let w = panel::WIDTH.min(body.width);
+                let over = Rect::new(body.x + body.width - w, body.y, w, body.height);
+                (body, Some(over))
+            }
+        };
         // Con un turno en curso, la última línea dice quién lo tiene.
         let activity = self
             .transcript
@@ -397,6 +419,17 @@ impl App {
         let y = input.y + 1 + u16::try_from(crow - first).unwrap_or(0);
         f.set_cursor_position(Position::new(x, y));
 
+        if let Some(r) = panel_area {
+            f.render_widget(Clear, r);
+            f.render_widget(
+                Paragraph::new(panel::lines(&self.transcript, r.width)).block(
+                    Block::new()
+                        .borders(Borders::LEFT)
+                        .border_style(Style::new().add_modifier(Modifier::DIM)),
+                ),
+                r,
+            );
+        }
         if self.help {
             help(f, body);
         }
@@ -414,7 +447,7 @@ impl App {
         } else if self.transcript.running {
             " Enter encola · Esc cancela el turno · ? ayuda "
         } else {
-            " Enter envía · Tab recorre las tools · ↑ historial · ? ayuda "
+            " Enter envía · Tab recorre las tools · ctrl-p panel · ? ayuda "
         }
     }
 
@@ -521,6 +554,10 @@ const HELP: &[(&str, &str)] = &[
     ("End", "vuelve al final (con la caja vacía)"),
     ("ctrl-t", "despliega o pliega el pensamiento"),
     (
+        "ctrl-p",
+        "abre o cierra el panel de tiempos, tokens y archivos",
+    ),
+    (
         "ctrl-c ctrl-c · ctrl-d",
         "sale (el agente sigue en el daemon)",
     ),
@@ -569,25 +606,6 @@ fn help(f: &mut Frame<'_>, area: Rect) {
         ),
         r,
     );
-}
-
-/// Tokens en corto: `12,3k entrada (45 % caché) · 310 salida`.
-fn usage(u: &Usage) -> String {
-    let entrada = u.input + u.cache_read + u.cache_write;
-    let mut s = format!("{} entrada", tokens(entrada));
-    if u.cache_read > 0 {
-        s.push_str(&format!(" ({:.0} % caché)", u.cache_hit_ratio() * 100.0));
-    }
-    s.push_str(&format!(" · {} salida", tokens(u.output)));
-    s
-}
-
-fn tokens(n: u64) -> String {
-    match n {
-        0..1_000 => n.to_string(),
-        1_000..1_000_000 => format!("{},{}k", n / 1000, n % 1000 / 100),
-        _ => format!("{},{}M", n / 1_000_000, n % 1_000_000 / 100_000),
-    }
 }
 
 /// Estado de la conexión con el daemon.
@@ -709,7 +727,7 @@ pub(crate) mod tests {
         let buf = screen(&mut app, 80, 16);
         let s = text_of(&buf);
         assert!(
-            s.contains("✗ shell $ cargo test · 1 ms  [write · permitido]"),
+            s.contains("✗ shell $ cargo test · 1 ms  [✎ write · permitido]"),
             "{s}"
         );
         assert!(s.contains("└ línea 1"), "{s}");
@@ -1245,7 +1263,10 @@ pub(crate) mod tests {
             ],
         );
         let s = text_of(&screen(&mut app, 100, 12));
-        assert!(s.contains("⊘ fs.read src/main.rs  [read · negado]"), "{s}");
+        assert!(
+            s.contains("⊘ fs.read src/main.rs  [◦ read · negado]"),
+            "{s}"
+        );
     }
 
     #[test]
@@ -1574,7 +1595,7 @@ pub(crate) mod tests {
         typed(&mut app, "h");
         assert!(hint(&mut app).contains("alt-Enter nueva línea"));
         let mut app = con_tres_tools();
-        assert!(hint(&mut app).contains("Tab recorre las tools · ↑ historial"));
+        assert!(hint(&mut app).contains("Tab recorre las tools · ctrl-p panel"));
     }
 
     #[test]
@@ -1599,12 +1620,245 @@ pub(crate) mod tests {
         assert!(app.laid_out() <= 2, "{}", app.laid_out());
     }
 
+    /// Un turno de dos pasos: el modelo tarda 20 s, `fs.read` 2 s y
+    /// `fs.write` 1 s; luego el modelo tarda 9 s y cierra.
+    fn turno_medido() -> App {
+        let t = TurnId::new(1);
+        let (a, b) = (ToolCallId::new(1), ToolCallId::new(2));
+        let mut app = App::new(SessionId::from_u128(1));
+        let write = Event::ToolCallProposed {
+            turn: t,
+            call: b,
+            tool_use_id: "u".into(),
+            tool: "fs.write".into(),
+            class: PermissionClass::Write,
+            args_json: "{}".into(),
+            paths: vec!["src/pagos/cobro.rs".into()],
+            decision: Decision::Allow,
+        };
+        timed(
+            &mut app,
+            vec![
+                (
+                    0,
+                    Event::TurnStarted {
+                        turn: t,
+                        prompt: "p".into(),
+                    },
+                ),
+                (20_000, responded(1, 1_000, 0, 10)),
+                (20_000, proposed(a, Decision::Allow)),
+                (22_000, finished(a)),
+                (22_000, write),
+                (23_000, finished(b)),
+                (32_000, responded(2, 200, 1_800, 20)),
+                (
+                    32_000,
+                    Event::TurnFinished {
+                        turn: t,
+                        state: TurnState::Finished,
+                        usage: Usage::default(),
+                    },
+                ),
+            ],
+        );
+        app
+    }
+
+    /// Cuántas celdas de la fila `row` tienen `sym` con color `fg`.
+    fn cells(buf: &Buffer, row: usize, sym: &str, fg: Color) -> usize {
+        (0..buf.area.width)
+            .filter_map(|x| buf.cell((x, row as u16)))
+            .filter(|c| c.symbol() == sym && c.fg == fg)
+            .count()
+    }
+
+    fn row_of(s: &str, needle: &str) -> usize {
+        s.lines().position(|l| l.contains(needle)).expect(needle)
+    }
+
+    #[test]
+    fn cada_paso_tiene_su_barra_modelo_contra_tools() {
+        let mut app = turno_medido();
+        let buf = screen(&mut app, 100, 20);
+        let s = text_of(&buf);
+        assert!(
+            s.contains("— terminado en 32,0 s · modelo 29,0 s · tools 3,0 s"),
+            "{s}"
+        );
+        let uno = row_of(&s, "paso 1");
+        let dos = row_of(&s, "paso 2");
+        assert!(
+            s.lines()
+                .nth(uno)
+                .is_some_and(|l| l.contains("23,0 s · tools 3,0 s")),
+            "{s}"
+        );
+        assert!(
+            s.lines()
+                .nth(dos)
+                .is_some_and(|l| l.trim_end().ends_with("9,0 s")),
+            "{s}"
+        );
+        // El paso más largo ocupa las 20 celdas: 17 de modelo, 3 de tools.
+        assert_eq!(cells(&buf, uno, "█", Color::Yellow), 17);
+        assert_eq!(cells(&buf, uno, "▓", Color::Magenta), 3);
+        // El otro, proporcional y sin tools.
+        assert_eq!(cells(&buf, dos, "█", Color::Yellow), 8);
+        assert_eq!(cells(&buf, dos, "▓", Color::Magenta), 0);
+    }
+
+    #[test]
+    fn un_turno_de_un_paso_sin_tools_no_tiene_barras() {
+        let mut app = app_with(turn("hola", vec![text("listo")]));
+        let s = text_of(&screen(&mut app, 100, 12));
+        assert!(!s.contains("paso 1"), "{s}");
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    /// Las líneas del panel: lo que hay a la derecha de su borde (debajo
+    /// de la línea de estado, que también usa `│`).
+    fn panel_of(s: &str) -> Vec<String> {
+        s.lines()
+            .skip(1)
+            .filter_map(|l| l.split_once('│').map(|(_, r)| r.trim_end().to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn ctrl_p_abre_el_panel_al_lado_con_pasos_sesion_y_archivos() {
+        let mut app = turno_medido();
+        let s = text_of(&screen(&mut app, 120, 30));
+        assert!(!s.contains("Último turno"), "cerrado: {s}");
+        assert_eq!(app.on_key(ctrl('p')), None);
+        let buf = screen(&mut app, 120, 30);
+        let s = text_of(&buf);
+        let panel = panel_of(&s);
+        assert_eq!(
+            panel.get(..9).unwrap_or_default(),
+            [
+                "Último turno",
+                "paso entrada caché   tiempo",
+                "   1    1,0k   0 %  ██████████▓▓ 23,0 s",
+                "   2    2,0k  90 %  █████        9,0 s",
+                "█ modelo  ▓ tools",
+                "",
+                "Sesión",
+                "  1 turno · 2 pasos",
+                "  ████████████████████████████████████▓▓▓▓",
+            ],
+            "{s}"
+        );
+        assert!(s.contains("  modelo 29,0 s · tools 3,0 s"), "{s}");
+        assert!(s.contains("Escritos (1)"), "{s}");
+        assert!(s.contains("  src/pagos/cobro.rs"), "{s}");
+        assert!(s.contains("Leídos (1)"), "{s}");
+        assert!(s.contains("  src/main.rs"), "{s}");
+        // Al lado: la conversación se ajusta al ancho que le queda.
+        let x = s
+            .lines()
+            .nth(1)
+            .and_then(|l| l.find('│').map(|b| l[..b].chars().count()))
+            .expect("borde");
+        assert_eq!(x, 120 - usize::from(panel::WIDTH));
+        assert!(s.contains("✓ fs.read src/main.rs · 2,0 s"), "{s}");
+        app.on_key(ctrl('p'));
+        let s = text_of(&screen(&mut app, 120, 30));
+        assert!(!s.contains("Último turno"), "{s}");
+    }
+
+    #[test]
+    fn con_la_terminal_angosta_el_panel_va_encima_sin_reajustar_el_texto() {
+        let largo = "palabra ".repeat(12);
+        let mut app = app_with(turn("hola", vec![text(&largo)]));
+        let antes = text_of(&screen(&mut app, 80, 20));
+        app.on_key(ctrl('p'));
+        let s = text_of(&screen(&mut app, 80, 20));
+        assert!(s.contains("Último turno"), "{s}");
+        // El texto de debajo no se reajusta: lo que asoma a la izquierda
+        // del panel es igual que antes.
+        let izq = 80 - usize::from(panel::WIDTH);
+        let cut = |s: &str| -> Vec<String> {
+            s.lines()
+                .skip(1)
+                .take(16)
+                .map(|l| l.chars().take(izq).collect())
+                .collect()
+        };
+        assert_eq!(cut(&s), cut(&antes));
+        assert!(s.contains("palabra palabra"), "{s}");
+    }
+
+    #[test]
+    fn las_tarjetas_llevan_icono_y_color_por_clase() {
+        let mut app = App::new(SessionId::from_u128(1));
+        let t = TurnId::new(1);
+        let card = |n: u32, tool: &str, class| Event::ToolCallProposed {
+            turn: t,
+            call: ToolCallId::new(n),
+            tool_use_id: "u".into(),
+            tool: tool.into(),
+            class,
+            args_json: "{}".into(),
+            paths: vec![".".into()],
+            decision: Decision::Allow,
+        };
+        timed(
+            &mut app,
+            vec![
+                (
+                    0,
+                    Event::TurnStarted {
+                        turn: t,
+                        prompt: "p".into(),
+                    },
+                ),
+                (1, card(1, "grep", PermissionClass::Read)),
+                (2, card(2, "fs.write", PermissionClass::Write)),
+                (3, card(3, "shell.rm", PermissionClass::Destructive)),
+                (
+                    4,
+                    Event::ToolCallFinished {
+                        call: ToolCallId::new(3),
+                        tool_use_id: "u".into(),
+                        head: "falló".into(),
+                        artifact: None,
+                        total_bytes: 6,
+                        is_error: true,
+                    },
+                ),
+            ],
+        );
+        let buf = screen(&mut app, 100, 20);
+        let s = text_of(&buf);
+        let color_of = |needle: &str| {
+            let row = row_of(&s, needle);
+            let line = s.lines().nth(row).unwrap_or_default();
+            let x = line
+                .find(needle)
+                .map(|b| line[..b].chars().count())
+                .expect("x");
+            buf.cell((x as u16, row as u16)).map(|c| c.fg)
+        };
+        assert_eq!(color_of("◦ read"), Some(Color::Blue));
+        assert_eq!(color_of("✎ write"), Some(Color::Yellow));
+        assert_eq!(color_of("⚠ destructive"), Some(Color::Red));
+        // El error, en rojo también en el nombre.
+        assert_eq!(color_of("shell.rm"), Some(Color::Red));
+        assert_eq!(color_of("grep"), Some(Color::Reset));
+    }
+
     /// `cargo test --release -p merlin bench_ -- --ignored --nocapture`
     #[test]
     #[ignore = "medición, no prueba"]
     #[allow(clippy::print_stderr)]
     fn bench_cuadro_con_10k_eventos() {
         let mut app = sesion_larga(10_000);
+        // Con el panel abierto: es el caso más caro.
+        app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
         let mut term = Terminal::new(TestBackend::new(200, 60)).expect("terminal");
         let mut worst = 0f64;
         let mut first = 0f64;

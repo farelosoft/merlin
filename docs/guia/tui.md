@@ -19,15 +19,15 @@ Si el daemon no está corriendo, `merlin` lo levanta (ver [daemon.md](daemon.md)
 › arregla el test de pagos
 ▸ pensamiento · 3 líneas (ctrl-t para ver)
 Voy a leer el test primero.
-✓ fs.read tests/pagos.rs · 3 ms  [read · permitido]
+✓ fs.read tests/pagos.rs · 3 ms  [◦ read · permitido]
   └ use crate::pagos; … (2048 B)
-✗ shell $ cargo test pagos · 8,1 s  [write · aprobado]
+✗ shell $ cargo test pagos · 8,1 s  [✎ write · aprobado]
   └ error[E0425]: cannot find value `monto`
     … 12 líneas más (4096 B)
 ⠹ el modelo está pensando · 12,4 s
 ┌────────────────────────────────────────────────────────┐
 │ escribe aquí                                           │
-└ Enter envía · Tab recorre las tools · ↑ historial · ? ayuda
+└ Enter envía · Tab recorre las tools · ctrl-p panel · ? ayuda
 ```
 
 - **Tu mensaje** empieza con `›`.
@@ -49,7 +49,21 @@ Voy a leer el test primero.
 - **El cierre del turno** dice cómo terminó y cómo se repartió el tiempo:
   `— terminado en 52,7 s · modelo 44,1 s · tools 8,1 s · 4 pasos`. Lo que
   falta para llegar al total es lo que el turno esperó tus aprobaciones.
-  Debajo van los tokens que usó.
+  Debajo, una barra por paso (una llamada al modelo y las tools que pidió) y
+  los tokens que usó:
+
+  ```text
+    paso 1  █████████████████▓▓▓ 23,0 s · tools 3,0 s
+    paso 2  ████████             9,0 s
+  ```
+
+  `█` (amarillo) es el modelo y `▓` (magenta) las tools. El paso más largo
+  ocupa la barra entera y los demás, en proporción: de un vistazo se ve si
+  el cuello de botella es el modelo o las tools. Un turno de un solo paso sin
+  tools no lleva barras.
+- **La clase de permiso** de cada tool va con ícono y color: `◦ read` en azul,
+  `✎ write` en amarillo y `⚠ destructive` en rojo. Si la tool falló, su
+  nombre también va en rojo.
 - Si el daemon responde con un error, el aviso aparece en rojo en el borde de
   la caja de texto.
 
@@ -73,7 +87,7 @@ correr comandos), su tarjeta muestra la tool, su clase (`write`,
 `destructive`) y a qué archivos o comando apunta, con la pregunta debajo:
 
 ```text
-▸ fs.write src/pagos.rs  [write · espera aprobación]
+▸ fs.write src/pagos.rs  [✎ write · espera aprobación]
   ¿Permitir? y aprueba · n niega
 ```
 
@@ -86,6 +100,40 @@ correr comandos), su tarjeta muestra la tool, su clase (`write`,
   `Esc` no hace nada.
 - Si el daemon rechaza algo (por ejemplo, responder una pregunta que ya se
   respondió), el aviso aparece arriba en rojo y la TUI sigue igual.
+
+## El panel (`ctrl-p`)
+
+`ctrl-p` abre y cierra un panel con dónde se van el tiempo y los tokens:
+
+```text
+Último turno
+paso entrada caché   tiempo
+   1    1,0k   0 %  ██████████▓▓ 23,0 s
+   2    2,0k  90 %  █████        9,0 s
+█ modelo  ▓ tools
+
+Sesión
+  1 turno · 2 pasos
+  ████████████████████████████████████▓▓▓▓
+  modelo 29,0 s · tools 3,0 s
+  3,0k entrada (60 % caché) · 30 salida
+
+Escritos (1)
+  src/pagos/cobro.rs
+
+Leídos (1)
+  src/main.rs
+```
+
+- **Por paso** del turno en curso (o del último): tokens de entrada, qué
+  parte salió de la caché (más barato) y la barra modelo/tools.
+- **La sesión:** turnos, pasos, el reparto total de tiempo y los tokens.
+- **Archivos** que escribieron y leyeron las tools `fs.*` que salieron bien;
+  `×3` dice que se tocó tres veces.
+
+Con la terminal de 100 columnas o más, el panel va a la derecha y la
+conversación se ajusta al ancho que queda. Con menos, se dibuja encima, a la
+derecha, sin reacomodar el texto de debajo: ciérralo con `ctrl-p` para leer.
 
 ## Recorrer la conversación
 
@@ -119,6 +167,7 @@ correr comandos), su tarjeta muestra la tool, su clase (`write`,
 | `Esc` | Suelta la tarjeta elegida; si no hay, cancela el turno en curso. |
 | `?` | Ayuda con todas las teclas (con la caja vacía). |
 | `ctrl-t` | Despliega o pliega el pensamiento. |
+| `ctrl-p` | Abre o cierra el panel de tiempos, tokens y archivos. |
 | `PgUp` / `PgDn`, `shift-↑` / `shift-↓` | Sube o baja por la conversación. |
 | `End` | Con la caja vacía, vuelve al final y sigue lo que va llegando. |
 | `ctrl-c` dos veces | Sale de la TUI. El agente **no** se detiene: sigue en el daemon. |
