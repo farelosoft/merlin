@@ -332,3 +332,37 @@ impl ArtifactStore for MemArtifactStore {
         })
     }
 }
+
+/// Registro de proyectos en memoria.
+#[derive(Debug, Default)]
+pub struct MemProjectStore {
+    projects: Mutex<Vec<merlin_domain::Project>>,
+}
+
+impl ProjectStore for MemProjectStore {
+    async fn add_project(&self, root: &str) -> Result<(merlin_domain::Project, bool), PortError> {
+        let mut g = lock(&self.projects)?;
+        if let Some(p) = g.iter().find(|p| p.root == root) {
+            return Ok((p.clone(), false));
+        }
+        let name = merlin_domain::project_name(root, |n| g.iter().any(|p| p.name == n));
+        let p = merlin_domain::Project {
+            name,
+            root: root.to_owned(),
+        };
+        g.push(p.clone());
+        g.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok((p, true))
+    }
+
+    async fn remove_project(&self, name: &str) -> Result<bool, PortError> {
+        let mut g = lock(&self.projects)?;
+        let before = g.len();
+        g.retain(|p| p.name != name);
+        Ok(g.len() < before)
+    }
+
+    async fn projects(&self) -> Result<Vec<merlin_domain::Project>, PortError> {
+        Ok(lock(&self.projects)?.clone())
+    }
+}

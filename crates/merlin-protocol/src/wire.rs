@@ -19,7 +19,7 @@
 //! [`Codec::decode`].
 
 use crate::{Event, PROTOCOL_VERSION, ProtocolError};
-use merlin_domain::{SessionId, ToolCallId, TurnId};
+use merlin_domain::{Project, SessionId, ToolCallId, TurnId};
 use merlin_ports::{Offset, UnixMillis};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -89,6 +89,18 @@ pub enum ClientMsg {
         session: SessionId,
     },
     ListSessions,
+    /// Registra el repo que contiene `path` (ADR-0012); responde
+    /// `ProjectAdded`. Una ruta que no está en un repo git es un error.
+    AddProject {
+        path: String,
+    },
+    /// Quita un proyecto del registro, sin tocar sus sesiones; responde
+    /// `ProjectRemoved`.
+    RemoveProject {
+        name: String,
+    },
+    /// Responde `Projects`.
+    ListProjects,
 }
 
 /// Del daemon al frontend.
@@ -124,6 +136,17 @@ pub enum ServerMsg {
     },
     Sessions {
         sessions: Vec<SessionInfo>,
+    },
+    /// `new`: no estaba registrado (registrar dos veces no duplica).
+    ProjectAdded {
+        project: Project,
+        new: bool,
+    },
+    ProjectRemoved {
+        name: String,
+    },
+    Projects {
+        projects: Vec<Project>,
     },
     /// Error de un comando (sesión desconocida, aprobación ya resuelta…).
     Error {
@@ -347,6 +370,13 @@ mod tests {
             },
             ClientMsg::Cancel { session: sid() },
             ClientMsg::ListSessions,
+            ClientMsg::AddProject {
+                path: "/repos/pagos/src".into(),
+            },
+            ClientMsg::RemoveProject {
+                name: "pagos".into(),
+            },
+            ClientMsg::ListProjects,
         ]
     }
 
@@ -398,6 +428,17 @@ mod tests {
                     },
                 ],
             },
+            ServerMsg::ProjectAdded {
+                project: Project {
+                    name: "pagos".into(),
+                    root: "/repos/pagos".into(),
+                },
+                new: true,
+            },
+            ServerMsg::ProjectRemoved {
+                name: "pagos".into(),
+            },
+            ServerMsg::Projects { projects: vec![] },
             ServerMsg::Error {
                 message: "sesión desconocida".into(),
             },

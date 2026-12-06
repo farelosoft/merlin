@@ -8,6 +8,9 @@ pub const USAGE: &str = "uso:
   merlin --session <id>            abre la TUI en una sesión existente
   merlin run [opciones] <tarea…>   resuelve una tarea en el directorio actual, sin TUI
   merlin sessions                  lista las sesiones (levanta el daemon si no corre)
+  merlin project add <ruta>        registra el repo git que contiene <ruta>
+  merlin project list              lista los proyectos registrados
+  merlin project rm <nombre>       quita un proyecto del registro (sus sesiones quedan)
   merlin --version
   merlin --help
 
@@ -28,6 +31,15 @@ pub enum Command {
     Tui(TuiOpts),
     Run(RunOpts),
     Sessions,
+    Project(ProjectCmd),
+}
+
+/// `merlin project …`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectCmd {
+    Add(PathBuf),
+    List,
+    Rm(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,7 +69,27 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
             None => Ok(Command::Sessions),
             Some(a) => Err(format!("sessions no lleva argumentos: {a}")),
         },
+        Some("project") => parse_project(it).map(Command::Project),
         Some(other) => Err(format!("comando desconocido: {other}")),
+    }
+}
+
+fn parse_project<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<ProjectCmd, String> {
+    let cmd = match (it.next().map(String::as_str), it.next()) {
+        (Some("add"), Some(path)) => ProjectCmd::Add(PathBuf::from(path)),
+        (Some("add"), None) => return Err("falta la ruta: merlin project add <ruta>".into()),
+        (Some("list" | "ls"), None) => ProjectCmd::List,
+        (Some("rm"), Some(name)) => ProjectCmd::Rm(name.clone()),
+        (Some("rm"), None) => return Err("falta el nombre: merlin project rm <nombre>".into()),
+        (None, _) => return Err("project necesita un subcomando: add, list o rm".into()),
+        (Some(sub @ ("list" | "ls")), Some(extra)) => {
+            return Err(format!("project {sub}: argumento de más: {extra}"));
+        }
+        (Some(other), _) => return Err(format!("project: subcomando desconocido: {other}")),
+    };
+    match it.next() {
+        Some(extra) => Err(format!("argumento de más: {extra}")),
+        None => Ok(cmd),
     }
 }
 
@@ -158,6 +190,32 @@ mod tests {
         assert!(p(&["nada"]).is_err());
         assert_eq!(p(&["sessions"]), Ok(Command::Sessions));
         assert!(p(&["sessions", "x"]).is_err());
+    }
+
+    #[test]
+    fn subcomandos_de_project() {
+        assert_eq!(
+            p(&["project", "add", "../pagos"]),
+            Ok(Command::Project(ProjectCmd::Add("../pagos".into())))
+        );
+        assert_eq!(
+            p(&["project", "list"]),
+            Ok(Command::Project(ProjectCmd::List))
+        );
+        assert_eq!(
+            p(&["project", "rm", "pagos"]),
+            Ok(Command::Project(ProjectCmd::Rm("pagos".into())))
+        );
+        for bad in [
+            &["project"][..],
+            &["project", "add"],
+            &["project", "rm"],
+            &["project", "list", "x"],
+            &["project", "add", "a", "b"],
+            &["project", "borra", "x"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

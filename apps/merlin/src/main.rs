@@ -6,6 +6,7 @@
 
 mod args;
 mod config;
+mod projects;
 mod run;
 mod sessions;
 mod tui;
@@ -41,6 +42,13 @@ fn main() -> ExitCode {
         },
         Ok(args::Command::Run(opts)) => match run::run(opts) {
             Ok(code) => code,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(args::Command::Project(cmd)) => match projects::project(cmd) {
+            Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
                 ExitCode::FAILURE

@@ -648,6 +648,22 @@ fn cerrar_a_mitad_de_turno_y_volver_sin_perder_nada() {
     assert_eq!(screen(&mut c, 80, 20), screen(&mut b, 80, 20));
 }
 
+/// Aplica lo que llega hasta el fin del primer turno, resuscribiéndose tras
+/// cada `Lagged`, como el bucle de la TUI. Dice si hubo alguno.
+fn catch_up(app: &mut App, tx: &mut ClientTx, inbox: &mpsc::Receiver<ServerMsg>) -> bool {
+    let mut lagged = false;
+    while turns_done(app) < 1 {
+        let m = inbox
+            .recv_timeout(Duration::from_secs(10))
+            .expect("no se puso al día");
+        lagged |= matches!(m, ServerMsg::Lagged { .. });
+        if let Some(cmd) = app.on_server(m) {
+            tx.send(&cmd).expect("resuscribir");
+        }
+    }
+    lagged
+}
+
 #[test]
 fn tras_lagged_se_pone_al_dia_sola_y_sin_huecos() {
     let d = Daemon::start_with(Limits {
@@ -658,20 +674,13 @@ fn tras_lagged_se_pone_al_dia_sola_y_sin_huecos() {
     let (mut rapido, mut tx_r, inbox_r) = d.open(Some(lento.session));
     type_and_send(&mut rapido, &mut tx_r, MUCHOS);
     d.open_gate(1);
-    until_turns(&mut rapido, &inbox_r, 1);
+    // En una máquina lenta también el que lee enseguida puede atrasarse:
+    // se pone al día igual.
+    catch_up(&mut rapido, &mut tx_r, &inbox_r);
 
     // El lento empieza a leer recién ahora: se atrasó y se pone al día solo.
     let inbox = pump(rx_lento);
-    let mut lagged = false;
-    while turns_done(&lento) < 1 {
-        let m = inbox
-            .recv_timeout(Duration::from_secs(10))
-            .expect("no se puso al día");
-        lagged |= matches!(m, ServerMsg::Lagged { .. });
-        if let Some(cmd) = lento.on_server(m) {
-            tx_lento.send(&cmd).expect("resuscribir");
-        }
-    }
+    let lagged = catch_up(&mut lento, &mut tx_lento, &inbox);
     assert!(lagged, "el lento debía atrasarse");
     assert_complete(&lento, &d);
     assert_eq!(screen(&mut lento, 80, 20), screen(&mut rapido, 80, 20));

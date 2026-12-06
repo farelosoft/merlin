@@ -19,6 +19,7 @@ mod code_host;
 mod error;
 mod events;
 mod model;
+mod projects;
 mod sandbox;
 mod time;
 mod tool;
@@ -39,6 +40,7 @@ pub use model::{
     Block, Capabilities, Content, Message, ModelEvent, ModelPort, ModelRequest, ModelResponse,
     ModelSink, Role, StopReason, ToolSpec,
 };
+pub use projects::ProjectStore;
 pub use sandbox::{Access, Command, ExecOutput, NetworkAccess, Sandbox};
 pub use time::{Clock, IdGen, UnixMillis};
 pub use tool::{ArtifactId, ToolContext, ToolOutput, ToolPort};

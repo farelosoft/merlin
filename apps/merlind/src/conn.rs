@@ -12,9 +12,9 @@
 
 use crate::backend::Backend;
 use crate::hub::Live;
-use crate::{State, log, session};
+use crate::{State, log, project, session};
 use merlin_domain::SessionId;
-use merlin_ports::{EventStore, Offset, PortError};
+use merlin_ports::{EventStore, Offset, PortError, ProjectStore};
 use merlin_protocol::wire::{
     ClientMsg, Codec, EventFrame, MAX_FRAME, ServerMsg, SessionInfo, frame_len,
 };
@@ -176,6 +176,19 @@ async fn command<B: Backend>(
             state.hub.release(session, state.sessions.is_live(session));
             None
         }
+        ClientMsg::AddProject { path } => Some(match project::add(state, &path).await {
+            Ok((project, new)) => ServerMsg::ProjectAdded { project, new },
+            Err(e) => error(&e),
+        }),
+        ClientMsg::RemoveProject { name } => Some(match state.store.remove_project(&name).await {
+            Ok(true) => ServerMsg::ProjectRemoved { name },
+            Ok(false) => error(&format!("no hay un proyecto llamado {name}")),
+            Err(e) => error(&format!("quitando {name}: {e}")),
+        }),
+        ClientMsg::ListProjects => Some(match state.store.projects().await {
+            Ok(projects) => ServerMsg::Projects { projects },
+            Err(e) => error(&format!("leyendo proyectos: {e}")),
+        }),
         ClientMsg::Hello { .. } => Some(error("Hello repetido")),
         _ => Some(error("comando aún no disponible en este daemon")),
     }

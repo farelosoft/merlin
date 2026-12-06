@@ -3,10 +3,10 @@
 use crate::error::{closed, db, from_sql, to_sql};
 use crate::schema::{self, ARTIFACT_CHUNK};
 use futures_channel::oneshot;
-use merlin_domain::SessionId;
+use merlin_domain::{Project, SessionId, project_name};
 use merlin_ports::{
-    ArtifactChunk, ArtifactId, ArtifactStore, EventStore, Offset, PortError, StoredEvent,
-    UnixMillis,
+    ArtifactChunk, ArtifactId, ArtifactStore, EventStore, Offset, PortError, ProjectStore,
+    StoredEvent, UnixMillis,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
@@ -37,6 +37,14 @@ enum WriteJob {
         bytes: Vec<u8>,
         reply: Reply<ArtifactId>,
     },
+    AddProject {
+        root: String,
+        reply: Reply<(Project, bool)>,
+    },
+    RemoveProject {
+        name: String,
+        reply: Reply<bool>,
+    },
 }
 
 enum ReadJob {
@@ -52,6 +60,9 @@ enum ReadJob {
     },
     Sessions {
         reply: Reply<Vec<SessionId>>,
+    },
+    Projects {
+        reply: Reply<Vec<Project>>,
     },
     GetArtifact {
         id: i64,
@@ -186,6 +197,87 @@ impl EventStore for SqliteStore {
     }
 }
 
+impl ProjectStore for SqliteStore {
+    async fn add_project(&self, root: &str) -> Result<(Project, bool), PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(
+            self.writes.as_ref(),
+            WriteJob::AddProject {
+                root: root.to_owned(),
+                reply,
+            },
+        )?;
+        answer(rx).await
+    }
+
+    async fn remove_project(&self, name: &str) -> Result<bool, PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(
+            self.writes.as_ref(),
+            WriteJob::RemoveProject {
+                name: name.to_owned(),
+                reply,
+            },
+        )?;
+        answer(rx).await
+    }
+
+    async fn projects(&self) -> Result<Vec<Project>, PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(self.reads.as_ref(), ReadJob::Projects { reply })?;
+        answer(rx).await
+    }
+}
+
+/// Busca el repo por su raíz y, si no está, lo agrega con un nombre libre;
+/// todo en una transacción, así dos registros a la vez no chocan.
+fn add_project(conn: &mut Connection, root: &str) -> Result<(Project, bool), PortError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db)?;
+    let found: Option<String> = tx
+        .prepare_cached("SELECT name FROM projects WHERE root = ?1")
+        .and_then(|mut st| st.query_row([root], |r| r.get(0)).optional())
+        .map_err(db)?;
+    if let Some(name) = found {
+        let p = Project {
+            name,
+            root: root.to_owned(),
+        };
+        return Ok((p, false));
+    }
+    let names: Vec<String> = tx
+        .prepare_cached("SELECT name FROM projects")
+        .and_then(|mut st| st.query_map([], |r| r.get(0))?.collect())
+        .map_err(db)?;
+    let name = project_name(root, |n| names.iter().any(|t| t == n));
+    tx.prepare_cached("INSERT INTO projects (root, name) VALUES (?1, ?2)")
+        .and_then(|mut st| st.execute(params![root, name]))
+        .map_err(db)?;
+    tx.commit().map_err(db)?;
+    Ok((
+        Project {
+            name,
+            root: root.to_owned(),
+        },
+        true,
+    ))
+}
+
+fn projects(conn: &Connection) -> Result<Vec<Project>, PortError> {
+    conn.prepare_cached("SELECT name, root FROM projects ORDER BY name")
+        .and_then(|mut st| {
+            st.query_map([], |r| {
+                Ok(Project {
+                    name: r.get(0)?,
+                    root: r.get(1)?,
+                })
+            })?
+            .collect()
+        })
+        .map_err(db)
+}
+
 /// Prefijo de los handles: `art-<rowid>`.
 const ARTIFACT_PREFIX: &str = "art-";
 
@@ -282,6 +374,17 @@ fn writer_loop(mut conn: Connection, jobs: Receiver<WriteJob>) {
             WriteJob::PutArtifact { kind, bytes, reply } => {
                 let _ = reply.send(put_artifact(&mut conn, &kind, &bytes));
             }
+            WriteJob::AddProject { root, reply } => {
+                let _ = reply.send(add_project(&mut conn, &root));
+            }
+            WriteJob::RemoveProject { name, reply } => {
+                let _ = reply.send(
+                    conn.prepare_cached("DELETE FROM projects WHERE name = ?1")
+                        .and_then(|mut st| st.execute([&name]))
+                        .map(|n| n > 0)
+                        .map_err(db),
+                );
+            }
         }
     }
 }
@@ -307,6 +410,9 @@ fn reader_loop(conn: Connection, jobs: Arc<Mutex<Receiver<ReadJob>>>) {
             }
             ReadJob::Sessions { reply } => {
                 let _ = reply.send(sessions(&conn));
+            }
+            ReadJob::Projects { reply } => {
+                let _ = reply.send(projects(&conn));
             }
             ReadJob::GetArtifact {
                 id,
