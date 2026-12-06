@@ -3,10 +3,10 @@
 //! cada cuadro, pero solo con números ya sumados (pasos de un turno y
 //! archivos de la sesión), no recorriendo la conversación.
 
-use super::render::{MODEL, TOOLS, bar, duration, tokens, usage};
+use super::render::{bar, duration, tokens, usage};
+use super::theme::{Role, Theme};
 use super::transcript::Transcript;
 use merlin_domain::Usage;
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::collections::BTreeMap;
 use unicode_width::UnicodeWidthStr;
@@ -16,10 +16,12 @@ pub const WIDTH: u16 = 44;
 /// Celdas de las barras del panel.
 const BAR: usize = 12;
 
-pub fn lines(t: &Transcript, width: u16) -> Vec<Line<'static>> {
+pub fn lines(t: &Transcript, width: u16, th: &Theme) -> Vec<Line<'static>> {
     let w = usize::from(width.saturating_sub(2));
-    let head = Style::new().add_modifier(Modifier::BOLD);
-    let dim = Style::new().add_modifier(Modifier::DIM);
+    let head = th.strong();
+    let dim = th.muted();
+    let model = th.text(Role::Merlin);
+    let tools = th.text(Role::Tool);
     let mut out = vec![Line::styled(
         if t.running {
             "Turno en curso"
@@ -47,8 +49,8 @@ pub fn lines(t: &Transcript, width: u16) -> Vec<Line<'static>> {
                     tokens(input(&s.usage)),
                     cache(&s.usage)
                 )),
-                Span::styled("█".repeat(m), Style::new().fg(MODEL)),
-                Span::styled("▓".repeat(k), Style::new().fg(TOOLS)),
+                Span::styled("█".repeat(m), model),
+                Span::styled("▓".repeat(k), tools),
                 Span::raw(format!(
                     "{} {}",
                     " ".repeat(BAR - m - k),
@@ -58,9 +60,9 @@ pub fn lines(t: &Transcript, width: u16) -> Vec<Line<'static>> {
         }
     }
     out.push(Line::from(vec![
-        Span::styled("█ modelo", Style::new().fg(MODEL)),
+        Span::styled("█ modelo", model),
         Span::raw("  "),
-        Span::styled("▓ tools", Style::new().fg(TOOLS)),
+        Span::styled("▓ tools", tools),
     ]));
 
     let to = &t.totals;
@@ -81,37 +83,35 @@ pub fn lines(t: &Transcript, width: u16) -> Vec<Line<'static>> {
     );
     out.push(Line::from(vec![
         Span::raw("  "),
-        Span::styled("█".repeat(m), Style::new().fg(MODEL)),
-        Span::styled("▓".repeat(k), Style::new().fg(TOOLS)),
+        Span::styled("█".repeat(m), model),
+        Span::styled("▓".repeat(k), tools),
     ]));
     out.push(Line::from(vec![
-        Span::styled(
-            format!("  modelo {}", duration(to.model_ms)),
-            Style::new().fg(MODEL),
-        ),
-        Span::styled(
-            format!(" · tools {}", duration(to.tools_ms)),
-            Style::new().fg(TOOLS),
-        ),
+        Span::styled(format!("  modelo {}", duration(to.model_ms)), model),
+        Span::styled(format!(" · tools {}", duration(to.tools_ms)), tools),
     ]));
     out.push(Line::raw(format!("  {}", usage(&t.stats.session))));
 
-    files(&mut out, "Escritos", &to.written, w);
-    files(&mut out, "Leídos", &to.read, w);
+    files(&mut out, "Escritos", &to.written, w, th);
+    files(&mut out, "Leídos", &to.read, w, th);
     out
 }
 
-fn files(out: &mut Vec<Line<'static>>, title: &str, set: &BTreeMap<String, u32>, w: usize) {
+fn files(
+    out: &mut Vec<Line<'static>>,
+    title: &str,
+    set: &BTreeMap<String, u32>,
+    w: usize,
+    th: &Theme,
+) {
     out.push(Line::default());
     out.push(Line::styled(
         format!("{title} ({})", set.len()),
-        Style::new().add_modifier(Modifier::BOLD),
+        th.text(Role::Files)
+            .add_modifier(ratatui::style::Modifier::BOLD),
     ));
     if set.is_empty() {
-        out.push(Line::styled(
-            "  ninguno",
-            Style::new().add_modifier(Modifier::DIM),
-        ));
+        out.push(Line::styled("  ninguno", th.muted()));
     }
     for (path, n) in set {
         let times = if *n > 1 {
@@ -122,7 +122,7 @@ fn files(out: &mut Vec<Line<'static>>, title: &str, set: &BTreeMap<String, u32>,
         let room = w.saturating_sub(2 + times.width());
         out.push(Line::from(vec![
             Span::raw(format!("  {}", tail(path, room))),
-            Span::styled(times, Style::new().add_modifier(Modifier::DIM)),
+            Span::styled(times, th.muted()),
         ]));
     }
 }

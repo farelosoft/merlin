@@ -4,9 +4,10 @@
 //! al dibujar se recorre desde el final hasta llenar la pantalla, así el
 //! costo de un cuadro depende de lo visible y no del largo de la sesión.
 
+use super::theme::{Role, Theme};
 use super::transcript::{Activity, Block, PauseCard, Step, ToolCard, Transcript, Who};
 use merlin_domain::{Decision, PermissionClass, TurnFailure, TurnState, Usage};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::collections::HashSet;
 use unicode_width::UnicodeWidthChar;
@@ -19,6 +20,8 @@ pub struct Opts {
     pub width: u16,
     /// El pensamiento se muestra plegado (una línea).
     pub fold_thinking: bool,
+    /// Cambiar de tema redibuja cada bloque una vez.
+    pub theme: Theme,
 }
 
 /// Cómo se ve una tarjeta: con el cursor encima y/o desplegada.
@@ -165,14 +168,15 @@ impl Layout {
 
 fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
     let w = usize::from(o.width.max(8));
+    let th = &o.theme;
     match b {
         Block::User(text) => {
-            let st = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+            let st = th.text(Role::You).add_modifier(Modifier::BOLD);
             prefixed("› ", "  ", text, w, st, st)
         }
         Block::Text { text, .. } => wrap(text, w, Style::new()),
         Block::Thinking { text, .. } => {
-            let dim = Style::new().add_modifier(Modifier::DIM);
+            let dim = th.muted();
             let n = text.lines().filter(|l| !l.trim().is_empty()).count();
             if o.fold_thinking {
                 return vec![Line::styled(
@@ -191,10 +195,10 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
             ));
             out
         }
-        Block::Tool(c) => tool_lines(c, w, card),
-        Block::Pause(p) => pause_lines(p, w),
+        Block::Tool(c) => tool_lines(c, w, card, th),
+        Block::Pause(p) => pause_lines(p, w, th),
         Block::Note(text) => {
-            let st = Style::new().fg(Color::Yellow);
+            let st = th.text(Role::Paused);
             prefixed("⚠ ", "  ", text, w, st, st)
         }
         Block::Retry {
@@ -202,7 +206,7 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
             error,
             wait_ms,
         } => {
-            let st = Style::new().fg(Color::Yellow);
+            let st = th.text(Role::Paused);
             let text = format!(
                 "{error} — reintento {attempt} en {:.1} s",
                 *wait_ms as f64 / 1000.0
@@ -219,14 +223,14 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
             per_step,
         } => {
             let (label, st) = match state {
-                TurnState::Finished => ("terminado".to_owned(), Style::new().fg(Color::Green)),
-                TurnState::Cancelled => ("cancelado".to_owned(), Style::new().fg(Color::Yellow)),
+                TurnState::Finished => ("terminado".to_owned(), th.text(Role::Done)),
+                TurnState::Cancelled => ("cancelado".to_owned(), th.text(Role::Paused)),
                 TurnState::Failed(TurnFailure::StepLimit) => (
                     "falló: se agotaron los pasos".to_owned(),
-                    Style::new().fg(Color::Red),
+                    th.text(Role::Danger),
                 ),
                 TurnState::Failed(TurnFailure::Error(e)) => {
-                    (format!("falló: {e}"), Style::new().fg(Color::Red))
+                    (format!("falló: {e}"), th.text(Role::Danger))
                 }
                 TurnState::Open => ("abierto".to_owned(), Style::new()),
             };
@@ -246,7 +250,7 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
                 let longest = per_step.iter().map(step_ms).max().unwrap_or(0);
                 let bar_w = BAR.min(w.saturating_sub(24));
                 for (i, s) in per_step.iter().enumerate() {
-                    out.push(step_line(i + 1, s, longest, bar_w));
+                    out.push(step_line(i + 1, s, longest, bar_w, th));
                 }
             }
             out.extend(prefixed(
@@ -258,37 +262,41 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
                 ),
                 w,
                 st,
-                Style::new().add_modifier(Modifier::DIM),
+                th.muted(),
             ));
             out
         }
     }
 }
 
-fn tool_lines(c: &ToolCard, w: usize, card: Card) -> Vec<Line<'static>> {
+fn tool_lines(c: &ToolCard, w: usize, card: Card, th: &Theme) -> Vec<Line<'static>> {
     let (verdict, vst) = match (c.decision, c.approved) {
-        (Decision::Allow, _) => ("permitido", Style::new().fg(Color::Green)),
-        (Decision::Deny, _) => ("bloqueado por la política", Style::new().fg(Color::Red)),
-        (Decision::Ask, None) => ("espera aprobación", Style::new().fg(Color::Yellow)),
-        (Decision::Ask, Some(true)) => ("aprobado", Style::new().fg(Color::Green)),
-        (Decision::Ask, Some(false)) => ("negado", Style::new().fg(Color::Red)),
+        (Decision::Allow, _) => ("permitido", th.text(Role::Done)),
+        (Decision::Deny, _) => ("bloqueado por la política", th.text(Role::Danger)),
+        (Decision::Ask, None) => ("espera aprobación", th.text(Role::You)),
+        (Decision::Ask, Some(true)) => ("aprobado", th.text(Role::Done)),
+        (Decision::Ask, Some(false)) => ("negado", th.text(Role::Danger)),
     };
-    let (class, cst) = class_style(c.class);
+    let (class, cst) = class_style(c.class, th);
     // La marca dice cómo terminó; mientras espera o corre, ▸.
     let (mark, mst) = match &c.result {
-        None => ("▸ ", Style::new().fg(Color::Magenta)),
+        None => ("▸ ", th.text(Role::Tool)),
         Some(_) if c.decision == Decision::Deny || c.approved == Some(false) => {
-            ("⊘ ", Style::new().fg(Color::Red))
+            ("⊘ ", th.text(Role::Danger))
         }
-        Some(r) if r.is_error => ("✗ ", Style::new().fg(Color::Red)),
-        Some(_) => ("✓ ", Style::new().fg(Color::Green)),
+        Some(r) if r.is_error => ("✗ ", th.text(Role::Danger)),
+        Some(_) => ("✓ ", th.text(Role::Done)),
     };
     let mut head = vec![
         Span::styled(mark, mst),
         Span::styled(c.tool.clone(), {
             let failed = c.result.as_ref().is_some_and(|r| r.is_error);
-            let st = Style::new().add_modifier(Modifier::BOLD);
-            let st = if failed { st.fg(Color::Red) } else { st };
+            let st = if failed {
+                th.text(Role::Danger)
+            } else {
+                Style::new()
+            }
+            .add_modifier(Modifier::BOLD);
             if card.selected {
                 st.add_modifier(Modifier::REVERSED)
             } else {
@@ -306,15 +314,15 @@ fn tool_lines(c: &ToolCard, w: usize, card: Card) -> Vec<Line<'static>> {
     {
         head.push(Span::styled(
             format!(" · {}", duration(ms)),
-            Style::new().fg(slow(ms)).add_modifier(Modifier::BOLD),
+            slow(ms, th).add_modifier(Modifier::BOLD),
         ));
     }
     head.extend([
-        Span::styled("  [", Style::new().add_modifier(Modifier::DIM)),
+        Span::styled("  [", th.muted()),
         Span::styled(class, cst),
-        Span::styled(" · ", Style::new().add_modifier(Modifier::DIM)),
+        Span::styled(" · ", th.muted()),
         Span::styled(verdict, vst),
-        Span::styled("]", Style::new().add_modifier(Modifier::DIM)),
+        Span::styled("]", th.muted()),
     ]);
     if card.selected {
         head.push(Span::styled(
@@ -323,30 +331,28 @@ fn tool_lines(c: &ToolCard, w: usize, card: Card) -> Vec<Line<'static>> {
             } else {
                 "  ◂ Enter despliega"
             },
-            Style::new().fg(Color::Cyan),
+            th.text(Role::Read),
         ));
     }
-    let mut out = vec![Line::from(head)];
+    let mut head = Line::from(head);
+    if card.selected {
+        head = head.patch_style(th.tint(Role::Tool));
+    }
+    let mut out = vec![head];
     if card.expanded {
-        out.extend(detail_lines(c, w));
+        out.extend(detail_lines(c, w, th));
     }
     if c.waiting() {
         out.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled(
-                "¿Permitir? y aprueba · n niega",
-                Style::new()
-                    .fg(Color::Black)
-                    .bg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Span::styled("¿Permitir? y aprueba · n niega", th.fill(Role::You)),
         ]));
     }
     if let Some(r) = &c.result {
         let st = if r.is_error {
-            Style::new().fg(Color::Red)
+            th.text(Role::Danger)
         } else {
-            Style::new().add_modifier(Modifier::DIM)
+            th.muted()
         };
         let lines: Vec<&str> = r.head.lines().collect();
         let limit = if card.expanded {
@@ -375,12 +381,12 @@ fn tool_lines(c: &ToolCard, w: usize, card: Card) -> Vec<Line<'static>> {
 
 /// Lo que pidió la tool, desplegado: el diff de lo que escribe o edita,
 /// el comando entero o los argumentos.
-fn detail_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
+fn detail_lines(c: &ToolCard, w: usize, th: &Theme) -> Vec<Line<'static>> {
     let args: serde_json::Value = serde_json::from_str(&c.args_json).unwrap_or_default();
     let field = |k: &str| args.get(k).and_then(|v| v.as_str());
-    let del = Style::new().fg(Color::Red);
-    let add = Style::new().fg(Color::Green);
-    let dim = Style::new().add_modifier(Modifier::DIM);
+    let del = th.text(Role::Danger);
+    let add = th.text(Role::Done);
+    let dim = th.muted();
     let mut out = Vec::new();
     let mut diff = |sign: &str, text: &str, st: Style| {
         for l in text.lines() {
@@ -403,22 +409,19 @@ fn detail_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
 
 /// Ícono, nombre y color de una clase de permiso: lo que solo lee no
 /// llama la atención; lo destructivo, sí.
-pub fn class_style(c: PermissionClass) -> (&'static str, Style) {
+pub fn class_style(c: PermissionClass, th: &Theme) -> (&'static str, Style) {
     match c {
-        PermissionClass::Read => ("◦ read", Style::new().fg(Color::Blue)),
-        PermissionClass::Write => ("✎ write", Style::new().fg(Color::Yellow)),
+        PermissionClass::Read => ("◦ read", th.text(Role::Read)),
+        PermissionClass::Write => ("✎ write", th.text(Role::Files)),
         PermissionClass::Destructive => (
             "⚠ destructive",
-            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+            th.text(Role::Danger).add_modifier(Modifier::BOLD),
         ),
     }
 }
 
 /// Celdas de la barra de un paso, como mucho.
 const BAR: usize = 20;
-/// Colores de las dos partes de un paso, también en la línea de estado.
-pub const MODEL: Color = Color::Yellow;
-pub const TOOLS: Color = Color::Magenta;
 
 fn step_ms(s: &Step) -> u64 {
     s.model_ms + s.tools_ms
@@ -426,23 +429,20 @@ fn step_ms(s: &Step) -> u64 {
 
 /// `  paso 2 ███████▓▓          9,2 s · tools 1,1 s`: el largo es el del
 /// paso frente al más largo del turno; `█` es modelo y `▓` tools.
-fn step_line(n: usize, s: &Step, longest: u64, width: usize) -> Line<'static> {
+fn step_line(n: usize, s: &Step, longest: u64, width: usize, th: &Theme) -> Line<'static> {
     let total = step_ms(s);
     let (model, tools) = bar(s.model_ms, s.tools_ms, longest, width);
     let mut spans = vec![
-        Span::styled(
-            format!("  paso {n:<2} "),
-            Style::new().add_modifier(Modifier::DIM),
-        ),
-        Span::styled("█".repeat(model), Style::new().fg(MODEL)),
-        Span::styled("▓".repeat(tools), Style::new().fg(TOOLS)),
+        Span::styled(format!("  paso {n:<2} "), th.muted()),
+        Span::styled("█".repeat(model), th.text(Role::Merlin)),
+        Span::styled("▓".repeat(tools), th.text(Role::Tool)),
         Span::raw(" ".repeat(width.saturating_sub(model + tools) + 1)),
         Span::raw(duration(total)),
     ];
     if s.tools_ms > 0 {
         spans.push(Span::styled(
             format!(" · tools {}", duration(s.tools_ms)),
-            Style::new().fg(TOOLS),
+            th.text(Role::Tool),
         ));
     }
     Line::from(spans)
@@ -478,11 +478,11 @@ pub fn bar(model_ms: u64, tools_ms: u64, longest: u64, width: usize) -> (usize, 
 }
 
 /// Color de una duración: lo rápido no llama la atención.
-fn slow(ms: u64) -> Color {
+fn slow(ms: u64, th: &Theme) -> Style {
     match ms {
-        0..1_000 => Color::DarkGray,
-        1_000..10_000 => Color::Yellow,
-        _ => Color::Red,
+        0..1_000 => th.muted(),
+        1_000..10_000 => th.text(Role::Paused),
+        _ => th.text(Role::Danger),
     }
 }
 
@@ -491,28 +491,25 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 pub const SPIN_MS: u64 = 100;
 
 /// La línea de quién tiene el turno: «⠋ el modelo está pensando · 12,0 s».
-pub fn activity_line(a: &Activity<'_>, now_ms: u64) -> Line<'static> {
+pub fn activity_line(a: &Activity<'_>, now_ms: u64, th: &Theme) -> Line<'static> {
     let frame = SPINNER
         .get(usize::try_from(now_ms / SPIN_MS % 10).unwrap_or(0))
         .copied()
         .unwrap_or("·");
     let took = duration(now_ms.saturating_sub(a.since));
     let (what, st) = match a.who {
-        Who::Model => (
-            "el modelo está pensando".to_owned(),
-            Style::new().fg(Color::Yellow),
-        ),
+        Who::Model => ("el modelo está pensando".to_owned(), th.text(Role::Merlin)),
         Who::Tool { card, running } if running > 1 => (
             format!("corriendo {running} tools · {} {}", card.tool, card.target),
-            Style::new().fg(Color::Magenta),
+            th.text(Role::Tool),
         ),
         Who::Tool { card, .. } => (
             format!("corriendo {} {}", card.tool, card.target),
-            Style::new().fg(Color::Magenta),
+            th.text(Role::Tool),
         ),
         Who::Approval(card) => (
             format!("esperando tu aprobación · {} (y/n)", card.tool),
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            th.text(Role::You).add_modifier(Modifier::BOLD),
         ),
         Who::Paused(p) => (
             match p.extend_to {
@@ -526,7 +523,7 @@ pub fn activity_line(a: &Activity<'_>, now_ms: u64) -> Line<'static> {
                     percent(p.used, p.window)
                 ),
             },
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            th.text(Role::You).add_modifier(Modifier::BOLD),
         ),
         Who::Queued(w) => (
             format!(
@@ -534,7 +531,7 @@ pub fn activity_line(a: &Activity<'_>, now_ms: u64) -> Line<'static> {
                 clip_line(&w.prompt, 40),
                 n = w.max_agents
             ),
-            Style::new().fg(Color::Cyan),
+            th.text(Role::Paused),
         ),
     };
     Line::from(vec![
@@ -552,9 +549,9 @@ fn percent(used: u64, window: u32) -> u64 {
 }
 
 /// La tarjeta de la pausa: qué pasó, qué cuesta seguir y qué se decidió.
-fn pause_lines(p: &PauseCard, w: usize) -> Vec<Line<'static>> {
-    let st = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
-    let dim = Style::new().add_modifier(Modifier::DIM);
+fn pause_lines(p: &PauseCard, w: usize, th: &Theme) -> Vec<Line<'static>> {
+    let st = th.text(Role::Paused).add_modifier(Modifier::BOLD);
+    let dim = th.muted();
     let mut out = prefixed(
         "⏸ ",
         "  ",
@@ -579,10 +576,7 @@ fn pause_lines(p: &PauseCard, w: usize) -> Vec<Line<'static>> {
                 None => "ya es la ventana del modelo: no se puede ampliar".to_owned(),
             };
             what.push_str(" · t termina el turno (sigue en una sesión nueva)");
-            let ask = Style::new()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
-                .add_modifier(Modifier::BOLD);
+            let ask = th.fill(Role::You);
             out.extend(prefixed("  ", "  ", &what, w, ask, ask));
         }
         Some(Some(n)) => out.extend(prefixed(

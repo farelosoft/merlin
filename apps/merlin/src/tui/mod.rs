@@ -20,6 +20,7 @@ mod editor;
 mod panel;
 mod picker;
 mod render;
+mod theme;
 mod transcript;
 
 use crate::args::TuiOpts;
@@ -27,7 +28,7 @@ use crate::config;
 use anyhow::{Context, Result, bail};
 use app::{Action, App};
 use merlin_client::{Client, ClientRx, ClientTx};
-use merlin_domain::SessionId;
+use merlin_domain::{SessionId, Settings};
 use merlin_ports::Offset;
 use merlin_protocol::wire::{ClientMsg, ServerMsg};
 use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
@@ -91,8 +92,17 @@ pub fn tui(opts: TuiOpts) -> Result<ExitCode> {
             create(&mut client, &workspace, opts.model)?
         }
     };
+    let settings = settings(&mut client);
+    // Solo la TUI pregunta el fondo a la terminal, y solo con `auto`.
+    let dark = theme::resolve(settings.theme, theme::ask_terminal);
+    let depth = theme::Depth::from_env(
+        std::env::var("NO_COLOR").ok().as_deref(),
+        std::env::var("COLORTERM").ok().as_deref(),
+    );
     let attached = attach(client, session, Offset(0))?;
-    run(App::new(session), attached, connector)?;
+    let mut app = App::new(session);
+    app.theme = theme::Theme::new(dark, depth);
+    run(app, attached, connector)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -107,6 +117,16 @@ fn create(client: &mut Client, workspace: &Path, model: Option<String>) -> Resul
         ServerMsg::SessionCreated { session } => Ok(session),
         ServerMsg::Error { message } => bail!("el daemon no pudo crear la sesión: {message}"),
         other => bail!("respuesta inesperada del daemon: {other:?}"),
+    }
+}
+
+/// La configuración global; si el daemon no la da, la de por defecto.
+fn settings(client: &mut Client) -> Settings {
+    match client.request(&ClientMsg::GetConfig) {
+        Ok(ServerMsg::Config { entries }) => {
+            Settings::from_pairs(entries.iter().map(|e| (e.key.as_str(), e.value.as_str())))
+        }
+        _ => Settings::default(),
     }
 }
 

@@ -9,6 +9,69 @@ pub const MAX_AGENTS: &str = "max-agents";
 /// modelo acepte más. El `merlin.toml` del repo puede fijar otro.
 pub const WORK_WINDOW: &str = "work-window";
 
+/// Tema de la TUI (ADR-0016): `auto`, `oscuro` o `claro`.
+pub const THEME: &str = "theme";
+
+/// Cómo cuenta la TUI lo que hace el agente (ADR-0016): `simple` o
+/// `detallado`.
+pub const TUI_DETAIL: &str = "tui-detail";
+
+/// Tema de la TUI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ThemeChoice {
+    /// Según el fondo de la terminal; oscuro si no lo informa.
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+impl ThemeChoice {
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "oscuro" => Some(Self::Dark),
+            "claro" => Some(Self::Light),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Dark => "oscuro",
+            Self::Light => "claro",
+        }
+    }
+}
+
+/// Cuánto detalle muestra la TUI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Detail {
+    /// Frases en español, sin comandos.
+    #[default]
+    Simple,
+    /// Nombre de la tool, argumentos, diff y comando.
+    Detailed,
+}
+
+impl Detail {
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_lowercase().as_str() {
+            "simple" => Some(Self::Simple),
+            "detallado" => Some(Self::Detailed),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Simple => "simple",
+            Self::Detailed => "detallado",
+        }
+    }
+}
+
 /// Ventana de trabajo por defecto. Provisional: se ajusta con los datos
 /// del simulador de costo (#28).
 pub const DEFAULT_WORK_WINDOW: u32 = 200_000;
@@ -27,12 +90,24 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         "200000",
         "tokens de contexto como máximo (8000 a 10000000); el merlin.toml del repo manda",
     ),
+    (
+        THEME,
+        "auto",
+        "tema de la TUI: auto (según la terminal), oscuro o claro",
+    ),
+    (
+        TUI_DETAIL,
+        "simple",
+        "la TUI cuenta lo que hace en frases simples o en detalle (simple, detallado)",
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub max_agents: u32,
     pub work_window: u32,
+    pub theme: ThemeChoice,
+    pub detail: Detail,
 }
 
 impl Default for Settings {
@@ -40,6 +115,8 @@ impl Default for Settings {
         Self {
             max_agents: 3,
             work_window: DEFAULT_WORK_WINDOW,
+            theme: ThemeChoice::Auto,
+            detail: Detail::Simple,
         }
     }
 }
@@ -58,6 +135,11 @@ impl Settings {
     }
 
     fn set(&mut self, key: &str, value: &str) {
+        match key {
+            THEME => self.theme = ThemeChoice::parse(value).unwrap_or_default(),
+            TUI_DETAIL => self.detail = Detail::parse(value).unwrap_or_default(),
+            _ => {}
+        }
         let Ok(n) = value.parse() else { return };
         match key {
             MAX_AGENTS => self.max_agents = n,
@@ -71,6 +153,8 @@ impl Settings {
         vec![
             (MAX_AGENTS, self.max_agents.to_string()),
             (WORK_WINDOW, self.work_window.to_string()),
+            (THEME, self.theme.as_str().to_owned()),
+            (TUI_DETAIL, self.detail.as_str().to_owned()),
         ]
     }
 }
@@ -90,6 +174,12 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
                 WORK_WINDOW_RANGE.end()
             )),
         },
+        THEME => ThemeChoice::parse(value)
+            .map(|t| t.as_str().to_owned())
+            .ok_or_else(|| format!("{THEME} es auto, oscuro o claro, no {value:?}")),
+        TUI_DETAIL => Detail::parse(value)
+            .map(|d| d.as_str().to_owned())
+            .ok_or_else(|| format!("{TUI_DETAIL} es simple o detallado, no {value:?}")),
         other => {
             let known: Vec<&str> = KEYS.iter().map(|(k, _, _)| *k).collect();
             Err(format!(
@@ -155,6 +245,19 @@ mod tests {
         let s = Settings::from_pairs([(MAX_AGENTS, "0")]);
         assert_eq!(s.max_agents, 3);
         assert_eq!(s.pairs()[0], (MAX_AGENTS, "3".to_owned()));
+    }
+
+    #[test]
+    fn tema_y_detalle_de_la_tui() {
+        let s = Settings::default();
+        assert_eq!((s.theme, s.detail), (ThemeChoice::Auto, Detail::Simple));
+        assert_eq!(validate(THEME, " Claro "), Ok("claro".into()));
+        assert!(validate(THEME, "rosa").is_err());
+        assert_eq!(validate(TUI_DETAIL, "detallado"), Ok("detallado".into()));
+        assert!(validate(TUI_DETAIL, "mucho").is_err());
+        let s = Settings::from_pairs([(THEME, "oscuro"), (TUI_DETAIL, "detallado")]);
+        assert_eq!((s.theme, s.detail), (ThemeChoice::Dark, Detail::Detailed));
+        assert_eq!(s.pairs().len(), KEYS.len());
     }
 
     #[test]

@@ -675,6 +675,7 @@ dependencies = [
  "merlind",
  "pollster",
  "ratatui",
+ "rustix",
  "serde_json",
  "tempfile",
  "tokio",
