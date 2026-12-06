@@ -41,7 +41,7 @@ flowchart LR
         core["merlin-core<br/>loop del agente"]
     end
     sock{{"socket unix 0600<br/>protocolo v1"}}
-    db[("~/.merlin/merlin.db<br/>SQLite WAL: eventos, artifacts, proyectos, config")]
+    db[("~/.merlin/merlin.db<br/>SQLite WAL: eventos, artifacts, proyectos, config<br/>usage_events y prices (M3, objetivo)")]
     sbx["Sandbox<br/>Seatbelt / bubblewrap"]
 
     tui <--> sock
@@ -73,10 +73,11 @@ flowchart TB
         st["merlin-store"]
         sb["merlin-sandbox"]
         t["merlin-tools"]
+        mb["merlin-melba<br/>(M3, objetivo)"]
     end
     core["merlin-core<br/>Agent, context pack"]
     proto["merlin-protocol<br/>eventos v1, wire"]
-    ports["merlin-ports<br/>ModelPort, ToolPort, EventStore, Clock"]
+    ports["merlin-ports<br/>ModelPort, ToolPort, EventStore, Clock,<br/>ChangeSource (M3)"]
     dom["merlin-domain<br/>Session, Turn, ToolCall, PermissionPolicy"]
 
     a1 --> core
@@ -90,6 +91,8 @@ flowchart TB
     st --> ports
     t --> ports
     t --> sb
+    mb --> ports
+    a2 --> mb
     ports --> dom
     proto --> dom
 ```
@@ -105,6 +108,9 @@ flowchart TB
 | `merlin-sandbox` | Aislamiento de procesos por SO | Sí |
 | `merlin-tools` | `fs.*`, `grep`, `glob`, `shell`, `artifact.read` | Sí, dentro del sandbox |
 | `merlin-model-gemini` | Adaptador de Gemini con streaming | Sí, red |
+| `merlin-melba` *(M3, objetivo)* | Melba v0: paquete de revisión, tools `melba.*` con validación y veredicto por regla (ADR-0018) | Solo por puertos |
+
+*(M3, objetivo)*: el monitor v0 no es un crate aparte. `merlin-store` proyecta el consumo a `usage_events` en la misma transacción del append y guarda la tabla `prices`; `apps/merlin` suma `merlin usage` y `merlin prices` (ADR-0019).
 
 ## 4. Un turno (diagrama de secuencia)
 
@@ -152,14 +158,42 @@ Hay dos invariantes que se cumplen siempre:
 
 *(Objetivo, ADR-0013)*: la misma idea se extiende a toda regla verificable. Los guardrails corren en `pre_tool`, `post_tool`, `pre_finish` y `phase_gate`; "terminé" solo cierra el turno si pasan los sensores del perfil.
 
-## 5. Contexto que ve el modelo
+## 5. Revisión con Melba *(M3, objetivo, ADR-0018)*
+
+Melba revisa el diff de la rama en una sesión aparte, de solo lectura, sin ver la conversación del agente. El harness arma el diff, valida cada hallazgo contra el disco y calcula el veredicto. El modelo solo opina dónde está el bug y por qué.
+
+```mermaid
+sequenceDiagram
+    actor U as Persona
+    participant D as merlind
+    participant C as ChangeSource (git, solo lectura)
+    participant M as Melba (sesión aislada)
+    participant V as Validación (harness)
+    participant S as Store
+
+    U->>D: StartReview
+    D->>C: merge-base, diff, HEAD
+    C-->>D: paquete de revisión + huella
+    D->>S: SessionStarted { role: melba, parent } + ReviewStarted
+    loop hasta melba.done
+        D->>M: spec + diff (o lista + handle)
+        M-->>D: lecturas y/o melba.report
+        D->>V: ¿archivo existe? ¿línea en rango? ¿campos obligatorios?
+        V->>S: MelbaFinding (o error al modelo)
+    end
+    D->>S: ReviewFinished { veredicto por regla, costo }
+```
+
+El costo de cada paso, de Melba o del agente, queda en `usage_events` y se consulta con `merlin usage` (ADR-0019).
+
+## 6. Contexto que ve el modelo
 
 | Hoy (context pack v0, `context.rs`) | Objetivo (ADR-0007) |
 | --- | --- |
 | tools → instrucciones base → `AGENTS.md` → conversación completa | tools → rol → perfil → artefactos de la HU → registro de la tarea → lecciones → conversación reciente |
 | Corte duro al 85 % de la ventana del modelo | Pausa al 85 % de la ventana de trabajo de merlin (global → proyecto → tarea). En M2: ampliar o terminar. Después, con #14 y las tareas: limpiar, compactar y dividir. En modo autónomo: limpiar y, si no alcanza, esperar al humano (ADR-0008) |
 
-## 6. Hacia dónde va *(objetivo)*
+## 7. Hacia dónde va *(objetivo)*
 
 Modelo de trabajo que definen los ADR 0009 a 0013. En la planeación no hay HU sueltas: Épica → Feature/Spike → HU, y la Feature o el Spike enlazan los ADR, el HLD y los diagramas (ADR-0010).
 
@@ -187,7 +221,7 @@ stateDiagram-v2
     Hecha --> [*]
 ```
 
-## 7. Presupuestos de rendimiento
+## 8. Presupuestos de rendimiento
 
 El CI falla si se pasan. Cada pieza se mide contra su referencia (ver `CLAUDE.md`).
 
@@ -198,3 +232,6 @@ El CI falla si se pasan. Cada pieza se mide contra su referencia (ver `CLAUDE.md
 | Binario | < 40 MB | `scripts/budgets.sh` |
 | Overhead del harness por turno | < 5 ms | `--example overhead -p merlin-core` |
 | Replay de 10.000 eventos | < 200 ms | #21 |
+| Paquete de revisión de Melba (diff de 5.000 líneas) *(M3)* | < 100 ms | bench de `merlin-melba` contra `git diff` |
+| Append con proyección de uso *(M3)* | < 5 % sobre el append actual | `--example store -p merlin-store` |
+| `merlin usage --month` con 1 M de filas *(M3)* | < 50 ms | bench de `merlin-store` |
