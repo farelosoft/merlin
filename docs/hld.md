@@ -160,7 +160,7 @@ Hay dos invariantes que se cumplen siempre:
 
 ## 5. Revisión con Melba *(M3, objetivo, ADR-0018)*
 
-Melba revisa el diff de la rama en una sesión aparte, de solo lectura, sin ver la conversación del agente. El harness arma el diff, valida cada hallazgo contra el disco y calcula el veredicto. El modelo solo opina dónde está el bug y por qué.
+Melba revisa el diff de la rama en una sesión aparte, a pedido o sola cuando el riesgo del cambio (que calcula el harness) lo amerita. El modelo sale de una tabla de ruteo por riesgo y tamaño del diff. Trabaja de solo lectura, sin ver la conversación del agente. El harness arma el diff, valida cada hallazgo contra el disco y calcula el veredicto. El modelo solo opina dónde está el bug y por qué.
 
 ```mermaid
 sequenceDiagram

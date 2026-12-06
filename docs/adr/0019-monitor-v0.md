@@ -1,6 +1,6 @@
 # ADR-0019: Monitor v0: el consumo se proyecta desde los eventos en la misma transacción y el costo sale de una tabla de precios versionada en la DB
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-06)
 - **Fecha:** 2026-12-06
 - **Decide:** Fabio
 - **Relacionado:** M3 en `docs/mvp-v0.1.md`, `docs/design/monitor.md`, ADR-0002 (event store), ADR-0007 (el contexto se mide), ADR-0008 (ventana de trabajo), ADR-0015 (la configuración no se edita a mano), ADR-0018 (Melba v0), #28 (simulador de costo)
@@ -73,7 +73,7 @@ Fuerzas:
 
 - `merlin prices` lista los precios vigentes y los modelos usados que no tienen precio.
 - `merlin prices set <provider> <model> --input <US$/Mtok> --output … --cache-read … --cache-write … [--from <fecha>] [--above <tokens>]` agrega una versión; no sobrescribe la historia. La validación vive en `merlin-domain`: valores ≥ 0, fecha no futura más allá de 1 año, y tramos crecientes.
-- El panel de configuración de la TUI (#123) muestra los precios en solo lectura y avisa de los modelos sin precio. Editarlos desde la TUI queda para después.
+- **TUI:** el panel de configuración (#123) tiene una sección de precios. Lista los vigentes, marca los modelos usados sin precio y permite agregar una versión nueva con el mismo formulario y la misma validación que la CLI. Nunca sobrescribe la historia.
 
 ### 5. `merlin usage`
 
@@ -84,12 +84,18 @@ Fuerzas:
 
 ### 6. En vivo, en la TUI
 
-- La status line suma **US$ de la sesión** y **% de caché**. El daemon calcula el costo de la sesión al responder `ListSessions` o `Subscribe` y lo actualiza con cada `ModelResponded`. El cliente no consulta la DB.
+- La status line suma **US$ de la sesión** y **% de caché**, siempre visibles (en modo simple y en detallado). El daemon calcula el costo de la sesión al responder `ListSessions` o `Subscribe` y lo actualiza con cada `ModelResponded`. El cliente no consulta la DB.
 - Una revisión de Melba muestra su costo en el `ReviewFinished` (ADR-0018). Es el primer dato del «ROI de Melba» de `monitor.md`.
 
-### 7. Lo que no entra en v0
+### 7. Avisos de gasto (configurables, sin pausa)
 
-Detectores, optimizador, presupuestos con pausa por dinero, rollups por hora o por día, `context_snapshots` y exportar a OpenTelemetry. `usage_events` y `prices` son la base sobre la que se agregan sin migrar datos.
+- Dos umbrales en la configuración global: `monitor.aviso_sesion_usd` (por defecto US$ 2) y `monitor.aviso_dia_usd` (por defecto US$ 10). Vacío = apagado. Se editan desde la TUI y desde `merlin config`.
+- Cuando una sesión o el día cruzan su umbral, el daemon emite **una vez** un evento `SpendWarning { scope, limit, spent }` en esa sesión. La TUI lo muestra como aviso (y Manolo se preocupa, cuando esté conectado en M4). **No pausa ni bloquea nada.**
+- El cruce se calcula en el daemon con el costo en vivo de la sección 6. Si hay llamadas sin precio, el aviso lo dice: el gasto real puede ser mayor.
+
+### 8. Lo que no entra en v0
+
+Detectores, optimizador, presupuestos que pausan por dinero, rollups por hora o por día, `context_snapshots` y exportar a OpenTelemetry. `usage_events` y `prices` son la base sobre la que se agregan sin migrar datos.
 
 ## Diagramas
 
@@ -141,6 +147,9 @@ flowchart TB
 | Overflow al sumar | `MicroUsd` y `Usage` suman saturando; las sumas en SQL se hacen en `INTEGER` de 64 bits |
 | Zona horaria | Se guarda en UTC; `--by day` agrupa por el día local de la máquina |
 | Moneda | Solo USD en v0 |
+| Un aviso de gasto ya emitido | No se repite en la misma sesión o el mismo día, aunque siga subiendo |
+| Se cambia el umbral a mitad de una sesión | Vale el nuevo desde el siguiente paso; si ya se pasó, avisa una vez |
+| Precios base desactualizados | Son una base: `prices set` agrega una versión nueva y la base queda como historia |
 
 ## Consecuencias
 
@@ -153,10 +162,13 @@ flowchart TB
   - Tests de costo: sin precio, con cambio de precio en el medio, con tramo y con redondeo.
   - Bench: append con proyección < 5 % más lento que sin ella; `merlin usage --month` < 50 ms con 1 M de filas; arranque de `merlin usage` dentro del presupuesto de la CLI (< 50 ms).
   - En la TUI, el US$ de la sesión coincide con `merlin usage --session <id>`.
+  - Tests del aviso de gasto: se emite una sola vez por sesión y por día, y con umbral vacío no se emite.
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-1. **Precios iniciales:** ¿cargo los de los modelos de Gemini que usas hoy (con la fuente de la página de precios y su fecha), o prefieres cargarlos tú con `merlin prices set`?
-2. **Presupuestos de dinero:** el MVP los deja fuera. ¿Quieres al menos un aviso, sin pausa, cuando una sesión pase un monto (por ejemplo, US$ 1)?
-3. **Status line:** ¿US$ de la sesión siempre visible, o solo en el modo detallado (ADR-0016)?
-4. **Editar precios desde la TUI:** ¿basta con la CLI en v0, o lo quieres en el panel de configuración (#123)?
+Respuestas de Fabio (2026-12-06). Mandan sobre el resto del documento si algo choca.
+
+- **Precios iniciales:** se cargan como base los de los modelos de Gemini que usa merlin, con su fuente y su fecha. Se corrigen con versiones nuevas.
+- **Avisos de gasto:** configurables, por sesión y por día, sin pausa (sección 7).
+- **Status line:** el US$ de la sesión va siempre en la barra de estado.
+- **Precios desde la TUI:** sí, en el panel de configuración, además de la CLI.
