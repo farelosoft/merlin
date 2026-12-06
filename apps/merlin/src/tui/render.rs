@@ -192,6 +192,10 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
             out
         }
         Block::Tool(c) => tool_lines(c, w, card),
+        Block::Note(text) => {
+            let st = Style::new().fg(Color::Yellow);
+            prefixed("⚠ ", "  ", text, w, st, st)
+        }
         Block::Retry {
             attempt,
             error,

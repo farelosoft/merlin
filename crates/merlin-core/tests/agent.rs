@@ -577,6 +577,56 @@ fn contexto_casi_lleno_corta_el_turno() {
     assert!(h.runs.lock().expect("lock").is_empty());
 }
 
+#[test]
+fn el_corte_es_al_85_por_ciento_de_la_ventana_de_trabajo() {
+    // 60k de entrada: lejos del modelo (200k), pero pasa el 85 % de 64k.
+    let mut big = uses(&[("u1", "fs.read", "{}")]);
+    big.usage.input = 60_000;
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(big)],
+        PermissionPolicy::default(),
+        AgentConfig {
+            work_window: 64_000,
+            ..AgentConfig::default()
+        },
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
+    assert!(
+        matches!(out.state, TurnState::Failed(TurnFailure::Error(ref m)) if m.contains("contexto"))
+    );
+    assert!(h.runs.lock().expect("lock").is_empty());
+    assert!(matches!(
+        rec.events.first(),
+        Some(Event::SessionStarted {
+            work_window: Some(64_000),
+            window_clamped_from: None,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn una_ventana_mayor_que_la_del_modelo_se_recorta_y_se_dice() {
+    let (_h, _agent, rec) = harness(
+        vec![],
+        PermissionPolicy::default(),
+        AgentConfig {
+            work_window: 1_000_000,
+            ..AgentConfig::default()
+        },
+        |_| vec![],
+    );
+    assert!(matches!(
+        rec.events.first(),
+        Some(Event::SessionStarted {
+            work_window: Some(200_000),
+            window_clamped_from: Some(1_000_000),
+            ..
+        })
+    ));
+}
+
 // ── Cancelación (HU #49) ────────────────────────────────────────────────
 
 fn turn_finished(rec: &Recorder) -> &TurnState {

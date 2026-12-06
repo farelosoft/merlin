@@ -69,7 +69,11 @@ fn por_defecto_tres_y_se_cambia_sin_reiniciar() {
     let ServerMsg::Config { entries } = &reply else {
         unreachable!()
     };
-    assert!(matches!(&entries[..], [ConfigEntry { default, .. }] if default == "3"));
+    assert!(
+        entries
+            .iter()
+            .any(|ConfigEntry { key, default, .. }| key == "max-agents" && default == "3")
+    );
     assert_eq!(max_agents(&set(&mut c, "max-agents", "5")), "5");
     match set(&mut c, "max-agents", "0") {
         ServerMsg::Error { message } => assert!(message.contains("de 1 a 32"), "{message}"),

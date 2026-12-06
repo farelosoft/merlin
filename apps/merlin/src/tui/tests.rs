@@ -254,6 +254,8 @@ impl Daemon {
             model: "falso".into(),
             project: None,
             task: None,
+            work_window: Some(200_000),
+            window_clamped_from: None,
         }];
         let mut turn = 0;
         while evs.len() < n {
@@ -518,10 +520,15 @@ fn la_pregunta_se_responde_desde_la_tui_y_las_demas_la_ven_cerrarse() {
     assert!(s.contains("vi: escrito"), "{s}");
 
     // Responder una pregunta ya cerrada: el daemon avisa y la TUI sigue.
-    let call = match &a.transcript.blocks()[1] {
-        Block::Tool(c) => c.call,
-        other => panic!("{other:?}"),
-    };
+    let call = a
+        .transcript
+        .blocks()
+        .iter()
+        .find_map(|b| match b {
+            Block::Tool(c) => Some(c.call),
+            _ => None,
+        })
+        .expect("tarjeta de la tool");
     tx_a.send(&ClientMsg::Approve {
         session: a.session,
         call,

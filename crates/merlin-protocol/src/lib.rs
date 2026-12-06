@@ -37,6 +37,13 @@ pub enum Event {
         /// (ADR-0009).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
+        /// Ventana de trabajo de la sesión en tokens (ADR-0008): el turno se
+        /// detiene al 85 % de ella. Falta en sesiones de antes de #51.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work_window: Option<u32>,
+        /// Lo que se pidió, si superaba la ventana del modelo y se recortó.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_clamped_from: Option<u32>,
     },
     TurnStarted {
         turn: TurnId,
@@ -132,6 +139,8 @@ mod tests {
                 model: "gemini-4-hydrogen".into(),
                 project: None,
                 task: None,
+                work_window: None,
+                window_clamped_from: None,
             },
             Event::SessionStarted {
                 protocol: PROTOCOL_VERSION,
@@ -140,6 +149,8 @@ mod tests {
                 model: "gemini-4-hydrogen".into(),
                 project: Some("pagos".into()),
                 task: Some("HU-12".into()),
+                work_window: Some(200_000),
+                window_clamped_from: Some(2_000_000),
             },
             Event::ToolCallProposed {
                 turn: TurnId::new(1),
@@ -198,6 +209,8 @@ mod tests {
                 model: "m".into(),
                 project: None,
                 task: None,
+                work_window: None,
+                window_clamped_from: None,
             }
         );
         assert_eq!(ev.encode().expect("encode"), viejo.to_vec());

@@ -25,9 +25,10 @@ use merlin_core::{
     Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, Observer, Stored, SystemClock,
     UlidGen,
 };
+use merlin_domain::Settings;
 use merlin_domain::{Decision, SessionId, ToolCallId, TurnId};
 use merlin_ports::Clock;
-use merlin_ports::{IdGen, ModelEvent, ModelSink};
+use merlin_ports::{ConfigStore, IdGen, ModelEvent, ModelSink};
 use merlin_protocol::Event;
 use merlin_protocol::wire::{self, EventFrame, ServerMsg};
 use std::collections::HashMap;
@@ -197,7 +198,16 @@ pub async fn create<B: Backend>(
         answer: Answer::default(),
         changes: state.changes.clone(),
     };
+    // Ventana de trabajo (ADR-0008): la del repo o la global.
+    let work_window = match merlin_core::repo_work_window(&workspace).map_err(|e| e.to_string())? {
+        Some(n) => n,
+        None => {
+            let pairs = state.store.config().await.map_err(|e| e.to_string())?;
+            Settings::from_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str()))).work_window
+        }
+    };
     let config = AgentConfig {
+        work_window,
         model: model.unwrap_or_else(|| state.backend.default_model()),
         project,
         task,

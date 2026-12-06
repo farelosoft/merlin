@@ -7,7 +7,7 @@ use super::editor::Editor;
 use super::panel;
 use super::picker;
 use super::render::{Layout, Opts, View};
-use super::render::{activity_line, duration, usage};
+use super::render::{activity_line, duration, tokens, usage};
 use super::transcript::{Block as Item, Phase, Transcript};
 use merlin_domain::Project;
 use merlin_domain::SessionId;
@@ -619,6 +619,21 @@ impl App {
             format!(" · sesión {}", usage(&st.session)),
             dim,
         ));
+        // Cuánto de la ventana de trabajo ocupa el contexto: al 85 % el
+        // turno se detiene (ADR-0008).
+        if let Some(w) = t.header.work_window.filter(|w| *w > 0) {
+            let pct = st.context.saturating_mul(100) / u64::from(w);
+            let color = match pct {
+                0..70 => Color::Reset,
+                70..85 => Color::Yellow,
+                _ => Color::Red,
+            };
+            spans.push(sep());
+            spans.push(Span::styled(
+                format!("ventana {pct} % de {}", tokens(u64::from(w))),
+                Style::new().fg(color),
+            ));
+        }
         spans.push(sep());
         spans.push(match self.conn {
             Conn::Connected => Span::styled("conectado", Style::new().fg(Color::Green)),
@@ -1018,6 +1033,8 @@ pub(crate) mod tests {
                     model: "gemini-4-hydrogen".into(),
                     project: Some("pagos".into()),
                     task: Some("HU-12".into()),
+                    work_window: None,
+                    window_clamped_from: None,
                 },
             )],
         );
@@ -2022,6 +2039,68 @@ pub(crate) mod tests {
         assert!(status_of(&mut app).starts_with("○ listo"));
         assert!(!app.animating());
         assert_eq!(app.on_key(key(KeyCode::Esc)), None);
+    }
+
+    fn started(work_window: Option<u32>, clamped: Option<u32>) -> Event {
+        Event::SessionStarted {
+            protocol: 1,
+            workspace: "/ws".into(),
+            provider: "gemini".into(),
+            model: "m".into(),
+            project: None,
+            task: None,
+            work_window,
+            window_clamped_from: clamped,
+        }
+    }
+
+    #[test]
+    fn la_linea_de_estado_muestra_cuanto_de_la_ventana_se_usa() {
+        let mut app = App::new(SessionId::from_u128(1));
+        timed(
+            &mut app,
+            vec![
+                (1, started(Some(200_000), None)),
+                (
+                    2,
+                    Event::TurnStarted {
+                        turn: TurnId::new(1),
+                        prompt: "p".into(),
+                    },
+                ),
+                (3, responded(1, 20_000, 48_000, 10)),
+            ],
+        );
+        let s = status_of(&mut app);
+        assert!(s.contains("ventana 34 % de 200,0k"), "{s}");
+        // Cerca del corte, en rojo.
+        timed(&mut app, vec![(4, responded(2, 10_000, 160_000, 10))]);
+        let buf = screen(&mut app, 220, 8);
+        let line = text_of(&buf).lines().next().unwrap_or_default().to_owned();
+        assert!(line.contains("ventana 85 %"), "{line}");
+        let x = line
+            .find("ventana 85")
+            .map(|b| line[..b].chars().count())
+            .expect("x");
+        assert_eq!(buf.cell((x as u16, 0)).map(|c| c.fg), Some(Color::Red));
+        // Una sesión vieja, sin ventana: no se muestra.
+        let mut app = App::new(SessionId::from_u128(1));
+        timed(&mut app, vec![(1, started(None, None))]);
+        assert!(!status_of(&mut app).contains("ventana"));
+    }
+
+    #[test]
+    fn si_la_ventana_se_recorto_se_avisa_en_la_conversacion() {
+        let mut app = App::new(SessionId::from_u128(1));
+        timed(
+            &mut app,
+            vec![(1, started(Some(1_000_000), Some(2_000_000)))],
+        );
+        let s = text_of(&screen(&mut app, 120, 10));
+        assert!(
+            s.contains("⚠ la ventana de trabajo pedida (2000000 tokens) supera la del modelo"),
+            "{s}"
+        );
     }
 
     /// `cargo test --release -p merlin bench_ -- --ignored --nocapture`
