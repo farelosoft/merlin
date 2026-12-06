@@ -139,6 +139,7 @@ impl Observer for Recorder {
 struct FixedApprover {
     answer: bool,
     asked: Vec<String>,
+    note: Option<String>,
 }
 
 impl Approver for FixedApprover {
@@ -147,12 +148,17 @@ impl Approver for FixedApprover {
             .push(format!("{}:{}", req.tool, req.paths.join(",")));
         self.answer
     }
+
+    fn note(&mut self) -> Option<String> {
+        self.note.take()
+    }
 }
 
 fn approver(answer: bool) -> FixedApprover {
     FixedApprover {
         answer,
         asked: Vec::new(),
+        note: None,
     }
 }
 
@@ -361,6 +367,30 @@ fn tool_de_lectura_corre_sin_preguntar_y_el_resultado_vuelve_con_la_firma() {
 }
 
 #[test]
+fn al_negar_con_una_nota_el_modelo_la_recibe() {
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(uses(&[("u1", "fs.write", "{}")])), Ok(text("ok"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let mut ap = approver(false);
+    ap.note = Some("explica por qué antes de pedirlo otra vez".into());
+    block_on(agent.run_turn("escribe", &mut ap, &mut rec)).expect("turno");
+    assert!(rec.events.contains(&Event::ApprovalResolved {
+        call: merlin_domain::ToolCallId::new(1),
+        approved: false,
+        note: Some("explica por qué antes de pedirlo otra vez".into()),
+    }));
+    let result = &h.model.requests()[1].messages[2].content[0];
+    assert!(
+        matches!(result, Content::ToolResult { is_error: true, content, .. }
+            if content.contains("no aprobó") && content.contains("explica por qué antes")),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn escritura_pregunta_y_si_el_usuario_rechaza_no_corre() {
     let (h, mut agent, mut rec) = harness(
         vec![Ok(uses(&[("u1", "fs.write", "{}")])), Ok(text("ok"))],
@@ -374,7 +404,8 @@ fn escritura_pregunta_y_si_el_usuario_rechaza_no_corre() {
     assert!(h.runs.lock().expect("lock").is_empty(), "no corrió");
     assert!(rec.events.contains(&Event::ApprovalResolved {
         call: merlin_domain::ToolCallId::new(1),
-        approved: false
+        approved: false,
+        note: None,
     }));
     let result = &h.model.requests()[1].messages[2].content[0];
     assert!(

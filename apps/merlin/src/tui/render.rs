@@ -470,8 +470,23 @@ fn simple_lines(c: &ToolCard, w: usize, card: Card, th: &Theme) -> Vec<Line<'sta
     if c.waiting() {
         out.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled("¿Permitir? y aprueba · n niega", th.fill(Role::You)),
+            Span::styled(
+                "¿Permitir? s sí · n no · e explícame más",
+                th.fill(Role::You),
+            ),
         ]));
+    }
+    if let Some(n) = &c.note {
+        let st = th.muted();
+        out.extend(prefixed(
+            "  └ ",
+            "    ",
+            &format!("Le dijiste: {n}"),
+            w,
+            st,
+            st,
+        ));
+        return out;
     }
     // Del resultado, solo el error: lo demás está en el detalle.
     if let Some(r) = c.result.as_ref().filter(|r| r.is_error && !denied) {
@@ -635,7 +650,10 @@ fn tool_lines(c: &ToolCard, w: usize, card: Card, th: &Theme) -> Vec<Line<'stati
     if c.waiting() {
         out.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled("¿Permitir? y aprueba · n niega", th.fill(Role::You)),
+            Span::styled(
+                "¿Permitir? s sí · n no · e explícame más",
+                th.fill(Role::You),
+            ),
         ]));
     }
     if let Some(r) = &c.result {
@@ -812,13 +830,13 @@ pub fn activity_line(a: &Activity<'_>, now_ms: u64, th: &Theme, detail: Detail) 
         ),
         Who::Approval(card) if simple => (
             format!(
-                "te pide permiso para {} (y/n)",
+                "te pide permiso para {} (s/n/e)",
                 phrases::phrase(card, Form::Want).unwrap_or_else(|| format!("usar {}", card.tool))
             ),
             th.text(Role::You).add_modifier(Modifier::BOLD),
         ),
         Who::Approval(card) => (
-            format!("esperando tu aprobación · {} (y/n)", card.tool),
+            format!("esperando tu aprobación · {} (s/n/e)", card.tool),
             th.text(Role::You).add_modifier(Modifier::BOLD),
         ),
         Who::Paused(p) => (

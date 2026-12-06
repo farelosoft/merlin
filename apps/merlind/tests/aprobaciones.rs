@@ -64,7 +64,7 @@ fn asked(got: &[Got]) -> ToolCallId {
 fn resolutions(got: &[Got]) -> Vec<(ToolCallId, bool)> {
     got.iter()
         .filter_map(|g| match g {
-            Got::Ev(Event::ApprovalResolved { call, approved }) => Some((*call, *approved)),
+            Got::Ev(Event::ApprovalResolved { call, approved, .. }) => Some((*call, *approved)),
             _ => None,
         })
         .collect()
@@ -125,7 +125,12 @@ fn negar_sigue_el_turno_sin_correr_la_tool() {
     let d = Daemon::start(0, Limits::default());
     let (mut a, mut b, session, call) = two_clients_at_question(&d);
 
-    a.send(&ClientMsg::Deny { session, call }).expect("deny");
+    a.send(&ClientMsg::Deny {
+        session,
+        call,
+        note: None,
+    })
+    .expect("deny");
 
     let seen_a = read_until(&mut a, is_end);
     let seen_b = read_until(&mut b, is_end);
@@ -133,6 +138,31 @@ fn negar_sigue_el_turno_sin_correr_la_tool() {
         assert_eq!(resolutions(seen), [(call, false)]);
         let (head, is_error) = tool_output(seen);
         assert!(is_error && head.contains("no aprobó"), "{head}");
+    }
+}
+
+#[test]
+fn negar_con_una_nota_la_guarda_y_se_la_dice_al_modelo() {
+    let d = Daemon::start(0, Limits::default());
+    let (mut a, mut b, session, call) = two_clients_at_question(&d);
+
+    let note = "explica por qué antes de pedirlo otra vez";
+    a.send(&ClientMsg::Deny {
+        session,
+        call,
+        note: Some(note.into()),
+    })
+    .expect("deny");
+
+    for c in [&mut a, &mut b] {
+        let seen = read_until(c, is_end);
+        let saved = seen.iter().find_map(|g| match g {
+            Got::Ev(Event::ApprovalResolved { note, .. }) => Some(note.clone()),
+            _ => None,
+        });
+        assert_eq!(saved, Some(Some(note.to_owned())));
+        let (head, _) = tool_output(&seen);
+        assert!(head.contains(note), "lo que ve el modelo: {head}");
     }
 }
 
@@ -185,6 +215,7 @@ fn una_segunda_respuesta_es_error_y_no_cambia_nada() {
         .request(&ClientMsg::Deny {
             session,
             call: otra,
+            note: None,
         })
         .expect("deny");
     assert!(matches!(reply, ServerMsg::Error { .. }), "{reply:?}");
@@ -193,7 +224,12 @@ fn una_segunda_respuesta_es_error_y_no_cambia_nada() {
     a.send(&ClientMsg::Approve { session, call })
         .expect("approve");
     let mut seen_a = read_until(&mut a, |e| matches!(e, Event::ApprovalResolved { .. }));
-    b.send(&ClientMsg::Deny { session, call }).expect("deny");
+    b.send(&ClientMsg::Deny {
+        session,
+        call,
+        note: None,
+    })
+    .expect("deny");
 
     seen_a.extend(read_until(&mut a, is_end));
     assert_eq!(resolutions(&seen_a), [(call, true)]);

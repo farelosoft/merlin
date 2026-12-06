@@ -143,24 +143,49 @@ eventos de la sesión, así que al reabrir una sesión se ve igual.
 
 ## Aprobar, negar y cancelar
 
-Cuando el agente quiere usar una tool que pide permiso (escribir archivos,
-correr comandos), su tarjeta muestra la tool, su clase (`write`,
-`destructive`) y a qué archivos o comando apunta, con la pregunta debajo:
+Cuando Merlin quiere hacer algo que pide permiso (escribir archivos, correr
+comandos), se abre una ventana encima de la conversación. La franja del turno
+sigue a la vista.
 
 ```text
-▸ fs.write src/pagos.rs  [✎ write · espera aprobación]
-  ¿Permitir? y aprueba · n niega
+╭ Merlin te pide permiso ──────────────────────────────────────╮
+│ Quiere correr: cargo test                                    │
+│                                                              │
+│  ✎ cambia archivos   solo dentro del proyecto                │
+│                                                              │
+│ Por qué                                                      │
+│ Voy a correr los tests para ver si el arreglo funciona.      │
+│                                                              │
+│ Lo técnico                                                   │
+│ shell $ cargo test                                           │
+│                                                              │
+│  s  Sí, esta vez    n  No    e  Explícame más                │
+╰──────────────────────────────────────────────────────────────╯
 ```
 
-- `y` aprueba y `n` niega. Solo cuentan si no estás escribiendo un mensaje:
-  con texto en la caja, son letras normales.
+- **Qué quiere hacer**, en una frase.
+- **El riesgo:** si solo lee, si cambia archivos o si es **peligroso** (en
+  rojo), y hasta dónde llega: solo dentro del proyecto o con internet.
+- **Por qué:** lo último que dijo Merlin antes de pedirlo.
+- **Lo técnico**, aparte: la tool y el comando o los archivos.
+
+| Tecla | Hace |
+| --- | --- |
+| `s` (o `y`) | Sí, esta vez. |
+| `n` | No. Merlin sigue sin hacerlo. |
+| `e` | Explícame más: niega y le pide a Merlin que explique en palabras simples qué quiere hacer y por qué, antes de pedirlo otra vez. |
+
+- Las teclas solo cuentan con la caja vacía. Si empiezas a escribir, la
+  ventana se aparta y las letras escriben; la pregunta sigue en la tarjeta.
 - Si otra ventana responde antes, la pregunta se cierra sola con esa
-  respuesta (`aprobado` o `negado`).
+  respuesta. Si cierras la TUI y vuelves, la ventana aparece igual.
 - `Esc` cancela el turno en curso: se corta el modelo, mueren los comandos que
   estuvieran corriendo y el turno queda como `cancelado`. Sin turno en curso,
   `Esc` no hace nada.
 - Si el daemon rechaza algo (por ejemplo, responder una pregunta que ya se
-  respondió), el aviso aparece arriba en rojo y la TUI sigue igual.
+  respondió), el aviso aparece arriba de la caja y la TUI sigue igual.
+- «Sí, siempre en este proyecto» todavía no existe: guardar un permiso cambia
+  el modelo de permisos y tendrá su propio ADR.
 
 ## Pausa por la ventana de trabajo
 
@@ -309,7 +334,7 @@ la TUI te lo recuerda, y la ayuda (`?`) también.
 | `ctrl-u` · `ctrl-w` · `alt-Backspace` | Borran hasta el principio de la línea · la palabra anterior. |
 | `↑` / `↓` | Con la caja vacía, recorren los mensajes que enviaste en la sesión. Con varias líneas, mueven el cursor entre ellas. |
 | `Tab` / `shift-Tab` | Recorren las tarjetas de tools. |
-| `y` / `n` | Aprueba o niega la tool que espera permiso (con la caja de texto vacía). |
+| `s` / `n` / `e` | Sí, no o «explícame más» a la tool que espera permiso (con la caja de texto vacía). |
 | `a` / `t` | En una pausa por la ventana de trabajo, amplía o termina (con la caja vacía). |
 | `Esc` | Suelta la tarjeta elegida; si no hay, cancela el turno en curso o saca de la cola el que espera lugar. |
 | `?` | Ayuda con todas las teclas (con la caja vacía). |

@@ -523,8 +523,9 @@ fn la_pregunta_se_responde_desde_la_tui_y_las_demas_la_ven_cerrarse() {
         b.transcript.pending_approval().is_some()
     });
     let s = text_of(&screen(&mut a, 80, 20));
-    assert!(s.contains("▸ Quiere usar escribir"), "{s}");
-    assert!(s.contains("¿Permitir? y aprueba · n niega"), "{s}");
+    assert!(s.contains("│ Quiere usar escribir"), "{s}");
+    assert!(s.contains("Merlin te pide permiso"), "{s}");
+    assert!(s.contains("s  Sí, esta vez"), "{s}");
 
     // Responde B; A ve la pregunta cerrarse sin hacer nada.
     press(&mut b, &mut tx_b, KeyCode::Char('y'));
@@ -926,7 +927,7 @@ fn el_selector_muestra_las_sesiones_por_proyecto_y_cambia_de_una_a_otra() {
     });
     let s = text_of(&screen(&mut app, 120, 20));
     assert!(s.contains("Tú  usa la tool"), "{s}");
-    assert!(s.contains("¿Permitir?"), "{s}");
+    assert!(s.contains("Merlin te pide permiso"), "{s}");
     // Desde aquí se puede aprobar la de B.
     press(&mut app, &mut tx, KeyCode::Char('y'));
     until_turns(&mut app, &inbox, 1);

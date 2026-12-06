@@ -86,6 +86,8 @@ pub struct ToolCard {
     pub decision: Decision,
     /// Respuesta a una decisión `Ask`; `None` mientras espera.
     pub approved: Option<bool>,
+    /// Lo que la persona le dijo al modelo al negar.
+    pub note: Option<String>,
     pub result: Option<ToolResult>,
     /// Desde cuándo corre (propuesta o, si pidió permiso, su respuesta).
     run_from: u64,
@@ -261,6 +263,24 @@ impl Transcript {
             Block::User(_) => Some(None),
             _ => None,
         })?
+    }
+
+    /// El último texto del modelo antes del bloque `i`, en el mismo turno:
+    /// por qué pide lo que pide.
+    pub fn reason_before(&self, i: usize) -> Option<&str> {
+        self.blocks.get(..i)?.iter().rev().find_map(|b| match b {
+            Block::Text { text, .. } => Some(Some(text.as_str())),
+            Block::User(_) => Some(None),
+            _ => None,
+        })?
+    }
+
+    /// Índice del bloque de la llamada que espera aprobación.
+    pub fn pending_index(&self) -> Option<usize> {
+        let call = self.pending_approval()?.call;
+        self.blocks
+            .iter()
+            .rposition(|b| matches!(b, Block::Tool(c) if c.call == call))
     }
 
     /// La pausa sin decidir del turno en curso, si hay una.
@@ -520,14 +540,20 @@ impl Transcript {
                     paths,
                     decision,
                     approved: None,
+                    note: None,
                     result: None,
                     run_from: ts,
                     ran_ms: None,
                 })));
             }
-            Event::ApprovalResolved { call, approved } => {
+            Event::ApprovalResolved {
+                call,
+                approved,
+                note,
+            } => {
                 self.update_tool(call, |c| {
                     c.approved = Some(approved);
+                    c.note = note;
                     c.run_from = ts;
                 });
             }
@@ -734,6 +760,7 @@ pub(crate) mod tests {
             Event::ApprovalResolved {
                 call,
                 approved: true,
+                note: None,
             },
             Event::ToolCallFinished {
                 call,

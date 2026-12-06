@@ -83,6 +83,10 @@ pub enum ClientMsg {
     Deny {
         session: SessionId,
         call: ToolCallId,
+        /// Una nota para el modelo (v1, opcional): por qué se niega o qué
+        /// le falta explicar.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// Corta el turno en curso (y mata los procesos que haya lanzado).
     Cancel {
@@ -436,6 +440,7 @@ mod tests {
             ClientMsg::Deny {
                 session: sid(),
                 call: ToolCallId::new(4),
+                note: None,
             },
             ClientMsg::Cancel { session: sid() },
             ClientMsg::ResolvePause {
