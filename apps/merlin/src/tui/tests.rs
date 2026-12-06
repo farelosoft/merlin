@@ -366,7 +366,7 @@ fn enter_envia_y_el_turno_aparece_y_otra_tui_ve_lo_mismo() {
     until_turns(&mut app, &inbox, 2);
     assert!(!app.transcript.running);
 
-    let mine = screen(&mut app, 70, 20);
+    let mine = screen(&mut app, 70, 24);
     let s = text_of(&mine);
     assert!(s.contains("› arregla el test"), "{s}");
     assert!(s.contains("› y ahora el otro"), "{s}");
@@ -377,7 +377,7 @@ fn enter_envia_y_el_turno_aparece_y_otra_tui_ve_lo_mismo() {
     // Otra TUI sobre la misma sesión, solo con el replay.
     let (mut other, _tx, inbox2) = d.open(Some(app.session));
     until_turns(&mut other, &inbox2, 2);
-    assert_eq!(screen(&mut other, 70, 20), mine);
+    assert_eq!(screen(&mut other, 70, 24), mine);
 }
 
 #[test]

@@ -36,6 +36,10 @@ pub enum Block {
         usage: Usage,
         /// Duración del turno.
         ms: u64,
+        /// Cuánto de eso fue esperar al modelo y cuánto correr tools.
+        model_ms: u64,
+        tools_ms: u64,
+        steps: u32,
     },
 }
 
@@ -95,6 +99,24 @@ pub enum Phase {
     Interrupted,
 }
 
+/// Quién tiene el turno ahora mismo y desde cuándo (ms Unix, reloj del
+/// daemon). Solo existe con un turno en curso y agente vivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Activity<'a> {
+    pub who: Who<'a>,
+    pub since: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Who<'a> {
+    /// El modelo está pensando el paso siguiente.
+    Model,
+    /// Corre una tool (`running` cuenta las que corren a la vez).
+    Tool { card: &'a ToolCard, running: usize },
+    /// Una tool espera que alguien la apruebe.
+    Approval(&'a ToolCard),
+}
+
 /// Números del turno en curso (o del último) y de la sesión.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -108,6 +130,9 @@ pub struct Stats {
     pub last_step_ms: Option<u64>,
     /// Hora del último evento aplicado.
     pub last_ts: u64,
+    /// Tiempo del turno esperando al modelo y corriendo tools.
+    pub model_ms: u64,
+    pub tools_ms: u64,
 }
 
 #[derive(Debug, Default)]
@@ -193,6 +218,44 @@ impl Transcript {
         Phase::Thinking
     }
 
+    /// Quién trabaja ahora: la tool que espera aprobación, las que corren
+    /// o, si no hay ninguna, el modelo (desde el último evento guardado:
+    /// lo que hubo antes ya terminó).
+    pub fn activity(&self) -> Option<Activity<'_>> {
+        if !self.running || !self.agent_live {
+            return None;
+        }
+        let mut running: Option<&ToolCard> = None;
+        let mut n = 0;
+        for b in self.blocks.iter().rev() {
+            match b {
+                Block::Tool(c) if c.waiting() => {
+                    return Some(Activity {
+                        who: Who::Approval(c),
+                        since: c.run_from,
+                    });
+                }
+                Block::Tool(c) if c.result.is_none() && c.decision != Decision::Deny => {
+                    n += 1;
+                    // La que más lleva corriendo es la que se nombra.
+                    running = Some(c);
+                }
+                Block::User(_) => break,
+                _ => {}
+            }
+        }
+        Some(match running {
+            Some(card) => Activity {
+                who: Who::Tool { card, running: n },
+                since: card.run_from,
+            },
+            None => Activity {
+                who: Who::Model,
+                since: self.stats.last_ts,
+            },
+        })
+    }
+
     pub fn last_offset(&self) -> u64 {
         self.last_offset
     }
@@ -263,6 +326,8 @@ impl Transcript {
                 self.stats.turn = Usage::default();
                 self.stats.turn_started = Some(ts);
                 self.stats.last_step_ms = None;
+                self.stats.model_ms = 0;
+                self.stats.tools_ms = 0;
                 self.push(Block::User(prompt));
             }
             Event::ModelResponded { content, usage, .. } => {
@@ -271,7 +336,9 @@ impl Transcript {
                 self.stats.turn += usage;
                 self.stats.session += usage;
                 // El modelo trabajó desde el evento anterior hasta este.
-                self.stats.last_step_ms = Some(ts.saturating_sub(self.stats.last_ts));
+                let step = ts.saturating_sub(self.stats.last_ts);
+                self.stats.last_step_ms = Some(step);
+                self.stats.model_ms += step;
                 for c in content {
                     match c {
                         Content::Text { text, .. } if !text.trim().is_empty() => {
@@ -293,6 +360,8 @@ impl Transcript {
             } => {
                 // El paso se repite entero: lo que llegó en vivo no vale.
                 self.drop_live();
+                // El intento fallido también fue tiempo de modelo.
+                self.stats.model_ms += ts.saturating_sub(self.stats.last_ts);
                 self.push(Block::Retry {
                     attempt,
                     error,
@@ -334,20 +403,32 @@ impl Transcript {
                 total_bytes,
                 is_error,
                 ..
-            } => self.update_tool(call, |c| {
-                c.ran_ms = Some(ts.saturating_sub(c.run_from));
-                c.result = Some(ToolResult {
-                    head,
-                    total_bytes,
-                    is_error,
+            } => {
+                let mut ran = 0;
+                self.update_tool(call, |c| {
+                    ran = ts.saturating_sub(c.run_from);
+                    c.ran_ms = Some(ran);
+                    c.result = Some(ToolResult {
+                        head,
+                        total_bytes,
+                        is_error,
+                    });
                 });
-            }),
+                self.stats.tools_ms += ran;
+            }
             Event::TurnFinished { state, usage, .. } => {
                 self.drop_live();
                 self.running = false;
                 let ms = ts.saturating_sub(self.stats.turn_started.take().unwrap_or(ts));
                 self.last_end = Some(state.clone());
-                self.push(Block::TurnEnd { state, usage, ms });
+                self.push(Block::TurnEnd {
+                    state,
+                    usage,
+                    ms,
+                    model_ms: self.stats.model_ms,
+                    tools_ms: self.stats.tools_ms,
+                    steps: self.stats.steps,
+                });
             }
             _ => {}
         }

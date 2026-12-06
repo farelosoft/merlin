@@ -34,8 +34,8 @@ use std::process::ExitCode;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-/// Cada cuánto avanza el reloj del turno en pantalla.
-const TICK: Duration = Duration::from_secs(1);
+/// Cada cuánto se redibuja con un turno en curso (el indicador animado).
+const TICK: Duration = Duration::from_millis(render::SPIN_MS);
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -196,9 +196,9 @@ fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
         app.tick(now_ms());
         terminal.draw(|f| app.draw(f))?;
         loop {
-            // Con un turno en curso se redibuja cada segundo para que avance
-            // su reloj; sin turno, se duerme hasta que pase algo.
-            let first = if app.transcript.running {
+            // Con un turno en curso se redibuja seguido para que avancen el
+            // indicador y los relojes; sin turno, se duerme hasta que pase algo.
+            let first = if app.animating() {
                 match inbox.recv_timeout(TICK) {
                     Ok(m) => Some(m),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,

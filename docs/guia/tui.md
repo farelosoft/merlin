@@ -19,12 +19,12 @@ Si el daemon no está corriendo, `merlin` lo levanta (ver [daemon.md](daemon.md)
 › arregla el test de pagos
 ▸ pensamiento · 3 líneas (ctrl-t para ver)
 Voy a leer el test primero.
-▸ fs.read tests/pagos.rs  [read · permitido]
-  ✓ use crate::pagos; … (2048 B · 3 ms)
-▸ shell $ cargo test pagos  [write · aprobado]
-  ✗ error[E0425]: cannot find value `monto`
-    … 12 líneas más (4096 B · 8,1 s)
-— terminado en 52,7 s · tokens: 9120 entrada, 8000 desde caché, 310 salida
+✓ fs.read tests/pagos.rs · 3 ms  [read · permitido]
+  └ use crate::pagos; … (2048 B)
+✗ shell $ cargo test pagos · 8,1 s  [write · aprobado]
+  └ error[E0425]: cannot find value `monto`
+    … 12 líneas más (4096 B)
+⠹ el modelo está pensando · 12,4 s
 ┌────────────────────────────────────────────────────────┐
 │ escribe aquí                                           │
 └ Enter envía · ctrl-t pensamiento · PgUp/PgDn · ctrl-d sale
@@ -36,10 +36,20 @@ Voy a leer el test primero.
   lo despliega o lo vuelve a plegar.
 - **Cada tool** muestra su nombre, a qué archivos o comando apunta y qué dijo
   la política: `permitido`, `espera aprobación`, `aprobado`, `negado` o
-  `bloqueado por la política`. Al terminar se ven las primeras líneas del
-  resultado: `✓` si salió bien, `✗` en rojo si fue un error, con su tamaño
-  y cuánto tardó en correr (sin contar lo que esperó tu aprobación).
-- **El cierre del turno** dice cómo terminó, cuánto tardó y cuántos tokens usó.
+  `bloqueado por la política`. La marca del principio dice cómo terminó:
+  `▸` mientras espera o corre, `✓` bien, `✗` error, `⊘` negada. Al lado del
+  nombre va **cuánto tardó la tool en sí** (sin contar lo que esperó tu
+  aprobación): gris si fue menos de un segundo, amarillo hasta 10 s, rojo si
+  pasó de eso. Debajo, con `└`, las primeras líneas del resultado y su tamaño.
+- **Quién tiene el turno:** mientras el turno corre, la línea animada justo
+  encima de la caja dice quién trabaja y desde cuándo:
+  `el modelo está pensando · 12,4 s`, `corriendo fs.read src/main.rs · 40 ms`
+  o `esperando tu aprobación · shell (y/n) · 5,0 s`. Si una tool ya terminó y
+  la espera sigue, es el modelo, no la tool.
+- **El cierre del turno** dice cómo terminó y cómo se repartió el tiempo:
+  `— terminado en 52,7 s · modelo 44,1 s · tools 8,1 s · 4 pasos`. Lo que
+  falta para llegar al total es lo que el turno esperó tus aprobaciones.
+  Debajo van los tokens que usó.
 - Si el daemon responde con un error, el aviso aparece en rojo en el borde de
   la caja de texto.
 

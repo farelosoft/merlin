@@ -4,7 +4,7 @@
 //! al dibujar se recorre desde el final hasta llenar la pantalla, así el
 //! costo de un cuadro depende de lo visible y no del largo de la sesión.
 
-use super::transcript::{Block, ToolCard, Transcript};
+use super::transcript::{Activity, Block, ToolCard, Transcript, Who};
 use merlin_domain::{Decision, PermissionClass, TurnFailure, TurnState};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -139,7 +139,14 @@ fn block_lines(b: &Block, o: Opts) -> Vec<Line<'static>> {
             );
             prefixed("↻ ", "  ", &text, w, st, st)
         }
-        Block::TurnEnd { state, usage, ms } => {
+        Block::TurnEnd {
+            state,
+            usage,
+            ms,
+            model_ms,
+            tools_ms,
+            steps,
+        } => {
             let (label, st) = match state {
                 TurnState::Finished => ("terminado".to_owned(), Style::new().fg(Color::Green)),
                 TurnState::Cancelled => ("cancelado".to_owned(), Style::new().fg(Color::Yellow)),
@@ -152,14 +159,29 @@ fn block_lines(b: &Block, o: Opts) -> Vec<Line<'static>> {
                 }
                 TurnState::Open => ("abierto".to_owned(), Style::new()),
             };
-            let text = format!(
-                "— {label} en {} · tokens: {} entrada, {} desde caché, {} salida",
-                duration(*ms),
-                usage.input,
-                usage.cache_read,
-                usage.output
+            let pasos = if *steps == 1 { "paso" } else { "pasos" };
+            let mut out = wrap(
+                &format!(
+                    "— {label} en {} · modelo {} · tools {} · {steps} {pasos}",
+                    duration(*ms),
+                    duration(*model_ms),
+                    duration(*tools_ms),
+                ),
+                w,
+                st,
             );
-            wrap(&text, w, st.add_modifier(Modifier::DIM))
+            out.extend(prefixed(
+                "  ",
+                "  ",
+                &format!(
+                    "tokens: {} entrada, {} desde caché, {} salida",
+                    usage.input, usage.cache_read, usage.output
+                ),
+                w,
+                st,
+                Style::new().add_modifier(Modifier::DIM),
+            ));
+            out
         }
     }
 }
@@ -177,18 +199,41 @@ fn tool_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
         PermissionClass::Write => "write",
         PermissionClass::Destructive => "destructive",
     };
-    let mut out = vec![Line::from(vec![
-        Span::styled("▸ ", Style::new().fg(Color::Magenta)),
+    // La marca dice cómo terminó; mientras espera o corre, ▸.
+    let (mark, mst) = match &c.result {
+        None => ("▸ ", Style::new().fg(Color::Magenta)),
+        Some(_) if c.decision == Decision::Deny || c.approved == Some(false) => {
+            ("⊘ ", Style::new().fg(Color::Red))
+        }
+        Some(r) if r.is_error => ("✗ ", Style::new().fg(Color::Red)),
+        Some(_) => ("✓ ", Style::new().fg(Color::Green)),
+    };
+    let mut head = vec![
+        Span::styled(mark, mst),
         Span::styled(c.tool.clone(), Style::new().add_modifier(Modifier::BOLD)),
         Span::raw(" "),
         Span::raw(c.target.clone()),
+    ];
+    // Lo que tardó la tool en sí, al lado de su nombre: que no se confunda
+    // con lo que tarda el modelo después.
+    if let Some(ms) = c
+        .ran_ms
+        .filter(|_| c.decision != Decision::Deny && c.approved != Some(false))
+    {
+        head.push(Span::styled(
+            format!(" · {}", duration(ms)),
+            Style::new().fg(slow(ms)).add_modifier(Modifier::BOLD),
+        ));
+    }
+    head.extend([
         Span::styled(
             format!("  [{class} · "),
             Style::new().add_modifier(Modifier::DIM),
         ),
         Span::styled(verdict, vst),
         Span::styled("]", Style::new().add_modifier(Modifier::DIM)),
-    ])];
+    ]);
+    let mut out = vec![Line::from(head)];
     if c.waiting() {
         out.push(Line::from(vec![
             Span::raw("  "),
@@ -202,10 +247,10 @@ fn tool_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
         ]));
     }
     if let Some(r) = &c.result {
-        let (mark, st) = if r.is_error {
-            ("✗ ", Style::new().fg(Color::Red))
+        let st = if r.is_error {
+            Style::new().fg(Color::Red)
         } else {
-            ("✓ ", Style::new().add_modifier(Modifier::DIM))
+            Style::new().add_modifier(Modifier::DIM)
         };
         let lines: Vec<&str> = r.head.lines().collect();
         let shown = lines.len().min(RESULT_LINES);
@@ -213,14 +258,55 @@ fn tool_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
         if lines.len() > shown {
             head.push_str(&format!("\n… {} líneas más", lines.len() - shown));
         }
-        match c.ran_ms {
-            Some(ms) => head.push_str(&format!(" ({} B · {})", r.total_bytes, duration(ms))),
-            None => head.push_str(&format!(" ({} B)", r.total_bytes)),
-        }
-        let indent = format!("  {mark}");
-        out.extend(prefixed(&indent, "    ", &head, w, st, st));
+        head.push_str(&format!(" ({} B)", r.total_bytes));
+        out.extend(prefixed("  └ ", "    ", &head, w, st, st));
     }
     out
+}
+
+/// Color de una duración: lo rápido no llama la atención.
+fn slow(ms: u64) -> Color {
+    match ms {
+        0..1_000 => Color::DarkGray,
+        1_000..10_000 => Color::Yellow,
+        _ => Color::Red,
+    }
+}
+
+/// Cuadros del indicador animado (uno cada [`SPIN_MS`]).
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+pub const SPIN_MS: u64 = 100;
+
+/// La línea de quién tiene el turno: «⠋ el modelo está pensando · 12,0 s».
+pub fn activity_line(a: &Activity<'_>, now_ms: u64) -> Line<'static> {
+    let frame = SPINNER
+        .get(usize::try_from(now_ms / SPIN_MS % 10).unwrap_or(0))
+        .copied()
+        .unwrap_or("·");
+    let took = duration(now_ms.saturating_sub(a.since));
+    let (what, st) = match a.who {
+        Who::Model => (
+            "el modelo está pensando".to_owned(),
+            Style::new().fg(Color::Yellow),
+        ),
+        Who::Tool { card, running } if running > 1 => (
+            format!("corriendo {running} tools · {} {}", card.tool, card.target),
+            Style::new().fg(Color::Magenta),
+        ),
+        Who::Tool { card, .. } => (
+            format!("corriendo {} {}", card.tool, card.target),
+            Style::new().fg(Color::Magenta),
+        ),
+        Who::Approval(card) => (
+            format!("esperando tu aprobación · {} (y/n)", card.tool),
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ),
+    };
+    Line::from(vec![
+        Span::styled(format!("{frame} "), st),
+        Span::styled(what, st),
+        Span::styled(format!(" · {took}"), st.add_modifier(Modifier::BOLD)),
+    ])
 }
 
 /// `text` ajustado a `width - prefijo`, con `first` en la primera línea y
