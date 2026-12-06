@@ -74,6 +74,7 @@ flowchart TB
         sb["merlin-sandbox"]
         t["merlin-tools"]
         mb["merlin-melba<br/>(M3, objetivo)"]
+        oa["merlin-model-openai<br/>dialectos (objetivo)"]
     end
     core["merlin-core<br/>Agent, context pack"]
     proto["merlin-protocol<br/>eventos v1, wire"]
@@ -88,6 +89,7 @@ flowchart TB
     core --> ports
     core --> proto
     g --> ports
+    oa --> ports
     st --> ports
     t --> ports
     t --> sb
@@ -109,6 +111,7 @@ flowchart TB
 | `merlin-tools` | `fs.*`, `grep`, `glob`, `shell`, `artifact.read` | Sí, dentro del sandbox |
 | `merlin-model-gemini` | Adaptador de Gemini con streaming | Sí, red |
 | `merlin-melba` *(M3, objetivo)* | Melba v0: paquete de revisión, tools `melba.*` con validación y veredicto por regla (ADR-0018) | Solo por puertos |
+| `merlin-model-openai` *(objetivo)* | Chat Completions con dialectos: Groq, Cerebras, OpenRouter y compatibles (ADR-0020) | Sí, red |
 
 *(M3, objetivo)*: el monitor v0 no es un crate aparte. `merlin-store` proyecta el consumo a `usage_events` en la misma transacción del append y guarda la tabla `prices`; `apps/merlin` suma `merlin usage` y `merlin prices` (ADR-0019).
 

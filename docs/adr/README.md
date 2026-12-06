@@ -27,6 +27,7 @@ Un ADR por decisión difícil de revertir. Plantilla: [`0000-plantilla.md`](0000
 | [0017](0017-tools-que-entienden-codigo.md) | Las tools entienden la estructura del código (tree-sitter) para gastar menos tokens y pasos; LSP opcional tras un Spike | Aceptado |
 | [0018](0018-melba-v0.md) | Melba v0 revisa el cambio en una sesión aislada, de solo lectura, y sus hallazgos los valida el harness | Aceptado |
 | [0019](0019-monitor-v0.md) | Monitor v0: el consumo se proyecta desde los eventos en la misma transacción; el costo sale de una tabla de precios versionada | Aceptado |
+| [0020](0020-adaptador-openai-con-dialectos.md) | Un adaptador Chat Completions con dialectos declarativos para Groq, Cerebras, OpenRouter y compatibles | Aceptado |
 
 Las decisiones menores siguen en [`../decisions.md`](../decisions.md), una línea cada una.
 
