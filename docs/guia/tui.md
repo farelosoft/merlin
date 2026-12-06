@@ -27,7 +27,7 @@ Voy a leer el test primero.
 ⠹ el modelo está pensando · 12,4 s
 ┌────────────────────────────────────────────────────────┐
 │ escribe aquí                                           │
-└ Enter envía · Tab recorre las tools · ctrl-p panel · ? ayuda
+└ Enter envía · Tab tools · ctrl-s sesiones · ctrl-p panel · ? ayuda
 ```
 
 - **Tu mensaje** empieza con `›`.
@@ -101,6 +101,48 @@ correr comandos), su tarjeta muestra la tool, su clase (`write`,
 - Si el daemon rechaza algo (por ejemplo, responder una pregunta que ya se
   respondió), el aviso aparece arriba en rojo y la TUI sigue igual.
 
+## Proyectos y sesiones (`ctrl-s`)
+
+`ctrl-s` abre a la izquierda la lista de tus proyectos y, bajo cada uno, sus
+sesiones (la más reciente arriba), con su estado:
+
+```text
+api
+› ○ agrega el endpoint de reembolsos
+  ● refactor del cliente http
+
+pagos
+  ◆ arregla el test de pagos
+      esperando aprobación
+  ⏸ sube la cobertura
+      en espera
+
+sin proyecto
+  · sesión 4F2K9Q
+```
+
+| Marca | Estado |
+| --- | --- |
+| `●` | En curso: el agente está trabajando. |
+| `◆` | Espera que apruebes una tool (en amarillo, con el aviso debajo). |
+| `⏸` | En espera de lugar: ya trabajan todos los agentes permitidos ([configuracion.md](configuracion.md)). |
+| `○` | Lista para tu próximo mensaje. |
+| `·` | Sin agente: es de antes de reiniciar el daemon; se puede ver, no continuar. |
+
+- `›` marca la sesión que estás viendo.
+- `↑` / `↓` mueven el cursor y `Enter` pasa a esa sesión: ves su historia
+  y lo que llega en vivo, y puedes aprobar, cancelar o escribirle. Lo que
+  tenías escrito en la caja se queda.
+- `Esc` o `ctrl-s` cierran la lista. Las letras siguen escribiendo en la
+  caja.
+- La lista se actualiza sola cuando una sesión empieza, termina, pregunta o
+  entra en espera. No guarda nada propio: al reabrir la TUI se arma de
+  nuevo con lo que dice el daemon.
+- Aparecen también los proyectos registrados que aún no tienen sesiones
+  ([proyectos.md](proyectos.md)).
+- Con la terminal de menos de 100 columnas, la lista se dibuja encima de la
+  conversación en vez de al lado.
+
 ## El panel (`ctrl-p`)
 
 `ctrl-p` abre y cierra un panel con dónde se van el tiempo y los tokens:
@@ -168,6 +210,7 @@ derecha, sin reacomodar el texto de debajo: ciérralo con `ctrl-p` para leer.
 | `?` | Ayuda con todas las teclas (con la caja vacía). |
 | `ctrl-t` | Despliega o pliega el pensamiento. |
 | `ctrl-p` | Abre o cierra el panel de tiempos, tokens y archivos. |
+| `ctrl-s` | Abre o cierra la lista de proyectos y sesiones; con ella abierta, `↑`/`↓` eligen y `Enter` cambia de sesión. |
 | `PgUp` / `PgDn`, `shift-↑` / `shift-↓` | Sube o baja por la conversación. |
 | `End` | Con la caja vacía, vuelve al final y sigue lo que va llegando. |
 | `ctrl-c` dos veces | Sale de la TUI. El agente **no** se detiene: sigue en el daemon. |

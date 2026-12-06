@@ -5,12 +5,14 @@
 
 use super::editor::Editor;
 use super::panel;
+use super::picker;
 use super::render::{Layout, Opts, View};
 use super::render::{activity_line, duration, usage};
 use super::transcript::{Block as Item, Phase, Transcript};
+use merlin_domain::Project;
 use merlin_domain::SessionId;
 use merlin_ports::Offset;
-use merlin_protocol::wire::{ClientMsg, ServerMsg};
+use merlin_protocol::wire::{ClientMsg, ServerMsg, SessionInfo};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout as Split, Position, Rect};
@@ -29,6 +31,8 @@ const INPUT_ROWS: usize = 6;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Send(ClientMsg),
+    /// Pasar a otra sesión: el bucle cambia la suscripción.
+    Switch(SessionId),
     Quit,
 }
 
@@ -51,6 +55,11 @@ pub struct App {
     help: bool,
     /// El panel de tiempos, tokens y archivos (`ctrl-p`) está abierto.
     panel: bool,
+    /// Las sesiones y los proyectos, como los manda el daemon.
+    sessions: Vec<SessionInfo>,
+    projects: Vec<Project>,
+    /// El selector de sesiones (`ctrl-s`) está abierto, con su cursor.
+    picker: Option<Option<SessionId>>,
     /// Líneas por encima del final; 0 sigue lo que va llegando.
     scroll: usize,
     max_scroll: Option<usize>,
@@ -79,6 +88,9 @@ impl App {
             reveal: None,
             help: false,
             panel: false,
+            sessions: Vec::new(),
+            projects: Vec::new(),
+            picker: None,
             scroll: 0,
             max_scroll: None,
             page: 10,
@@ -119,6 +131,8 @@ impl App {
                 self.conn = Conn::Lagged;
                 return Some(ClientMsg::Subscribe { session, from });
             }
+            ServerMsg::Sessions { sessions } => self.sessions = sessions,
+            ServerMsg::Projects { projects } => self.projects = projects,
             ServerMsg::Error { message } => self.notice = Some(message),
             _ => {}
         }
@@ -145,6 +159,12 @@ impl App {
             return None;
         }
         let empty = self.input.is_empty();
+        if self.picker.is_some()
+            && !ctrl
+            && let Some(a) = self.on_picker_key(k.code)
+        {
+            return a;
+        }
         match k.code {
             KeyCode::Char('c') if ctrl => {
                 if armed {
@@ -157,6 +177,15 @@ impl App {
             KeyCode::Char('d') if ctrl && empty => return Some(Action::Quit),
             KeyCode::Char('t') if ctrl => self.fold_thinking = !self.fold_thinking,
             KeyCode::Char('p') if ctrl => self.panel = !self.panel,
+            KeyCode::Char('s') if ctrl => {
+                self.picker = match self.picker {
+                    Some(_) => None,
+                    None => Some(Some(self.session)),
+                };
+                if self.picker.is_some() {
+                    return Some(Action::Send(ClientMsg::ListProjects));
+                }
+            }
             KeyCode::Char(c @ ('y' | 'n'))
                 if !ctrl && !alt && empty && self.transcript.pending_approval().is_some() =>
             {
@@ -244,6 +273,56 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    /// Las teclas del selector abierto: `↑`/`↓` mueven el cursor, `Enter`
+    /// cambia de sesión y `Esc` lo cierra. `None`: la tecla sigue su
+    /// camino (las letras escriben en la caja, como siempre).
+    fn on_picker_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
+        let rows = picker::rows(&self.sessions, &self.projects);
+        let ids = picker::session_ids(&rows);
+        let cursor = self.picker.flatten();
+        let at = cursor.and_then(|c| ids.iter().position(|s| *s == c));
+        let moved = |d: isize| {
+            let i = at.map_or(0, |i| i.saturating_add_signed(d));
+            ids.get(i.min(ids.len().saturating_sub(1))).copied()
+        };
+        match code {
+            KeyCode::Up => self.picker = Some(moved(-1)),
+            KeyCode::Down => self.picker = Some(moved(1)),
+            KeyCode::Esc => self.picker = None,
+            KeyCode::Enter => {
+                let target = cursor.filter(|c| ids.contains(c))?;
+                self.picker = None;
+                if target == self.session {
+                    return Some(None);
+                }
+                return Some(Some(Action::Switch(target)));
+            }
+            _ => return None,
+        }
+        Some(None)
+    }
+
+    /// Pasa a ver otra sesión: conversación nueva desde el daemon; la caja
+    /// de texto y los paneles quedan como estaban.
+    pub fn switch_to(&mut self, session: SessionId) {
+        let live = self
+            .sessions
+            .iter()
+            .find(|s| s.session == session)
+            .is_some_and(|s| s.live);
+        self.session = session;
+        self.transcript = Transcript::new();
+        self.layout = Layout::default();
+        self.selected = None;
+        self.expanded.clear();
+        self.reveal = None;
+        self.history = None;
+        self.scroll = 0;
+        self.max_scroll = None;
+        self.notice = None;
+        self.on_attached(live);
     }
 
     /// Un cambio del texto: deja de recorrer el historial.
@@ -340,6 +419,20 @@ impl App {
             Constraint::Length(u16::try_from(shown_rows + 2).unwrap_or(3)),
         ])
         .areas(f.area());
+        // El selector: a la izquierda si hay ancho; si no, encima.
+        let (body, picker_area) = match self.picker {
+            None => (body, None),
+            Some(_) if body.width >= WIDE => {
+                let [side, conv] =
+                    Split::horizontal([Constraint::Length(picker::WIDTH), Constraint::Min(1)])
+                        .areas(body);
+                (conv, Some(side))
+            }
+            Some(_) => {
+                let w = picker::WIDTH.min(body.width);
+                (body, Some(Rect::new(body.x, body.y, w, body.height)))
+            }
+        };
         // El panel: al lado si hay ancho; si no, encima, a la derecha.
         let (body, panel_area) = match self.panel {
             false => (body, None),
@@ -425,6 +518,30 @@ impl App {
         let y = input.y + 1 + u16::try_from(crow - first).unwrap_or(0);
         f.set_cursor_position(Position::new(x, y));
 
+        if let Some(r) = picker_area {
+            let rows = picker::rows(&self.sessions, &self.projects);
+            let inner = usize::from(r.height.saturating_sub(1));
+            f.render_widget(Clear, r);
+            f.render_widget(
+                Paragraph::new(picker::lines(
+                    &rows,
+                    self.picker.flatten(),
+                    self.session,
+                    r.width,
+                    inner,
+                ))
+                .block(
+                    Block::new()
+                        .borders(Borders::RIGHT | Borders::BOTTOM)
+                        .border_style(Style::new().add_modifier(Modifier::DIM))
+                        .title_bottom(Line::styled(
+                            " ↑↓ elige · Enter abre · Esc ",
+                            Style::new().add_modifier(Modifier::DIM),
+                        )),
+                ),
+                r,
+            );
+        }
         if let Some(r) = panel_area {
             f.render_widget(Clear, r);
             f.render_widget(
@@ -455,7 +572,7 @@ impl App {
         } else if self.transcript.running {
             " Enter encola · Esc cancela el turno · ? ayuda "
         } else {
-            " Enter envía · Tab recorre las tools · ctrl-p panel · ? ayuda "
+            " Enter envía · Tab tools · ctrl-s sesiones · ctrl-p panel · ? ayuda "
         }
     }
 
@@ -565,6 +682,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "ctrl-p",
         "abre o cierra el panel de tiempos, tokens y archivos",
+    ),
+    (
+        "ctrl-s",
+        "proyectos y sesiones: ↑↓ elige, Enter abre, Esc cierra",
     ),
     (
         "ctrl-c ctrl-c · ctrl-d",
@@ -1604,7 +1725,7 @@ pub(crate) mod tests {
         typed(&mut app, "h");
         assert!(hint(&mut app).contains("alt-Enter nueva línea"));
         let mut app = con_tres_tools();
-        assert!(hint(&mut app).contains("Tab recorre las tools · ctrl-p panel"));
+        assert!(hint(&mut app).contains("Tab tools · ctrl-s sesiones · ctrl-p panel"));
     }
 
     #[test]

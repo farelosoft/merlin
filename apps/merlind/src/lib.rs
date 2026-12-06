@@ -55,6 +55,20 @@ pub(crate) struct State<B> {
     pub limits: Limits,
     /// Lugares para agentes trabajando (`max-agents`).
     pub slots: slots::Slots,
+    /// Cambia (cuenta) cada vez que cambia el estado de alguna sesión; lo
+    /// miran las conexiones con `WatchSessions`.
+    pub changes: tokio::sync::watch::Sender<u64>,
+}
+
+impl<B> State<B> {
+    /// Avisa a quien mire la lista de sesiones que algo cambió.
+    pub fn touch(&self) {
+        touch(&self.changes);
+    }
+}
+
+pub(crate) fn touch(changes: &tokio::sync::watch::Sender<u64>) {
+    changes.send_modify(|n| *n = n.wrapping_add(1));
 }
 
 /// Atiende el socket hasta que `shutdown` se resuelve.
@@ -76,6 +90,7 @@ pub async fn serve<B: Backend>(
     };
     let state = Arc::new(State {
         slots: slots::Slots::new(settings.max_agents as usize),
+        changes: tokio::sync::watch::Sender::new(0),
         store: Arc::new(store),
         backend,
         hub: hub::Hub::new(limits.live_queue),

@@ -89,6 +89,10 @@ pub enum ClientMsg {
         session: SessionId,
     },
     ListSessions,
+    /// Como `ListSessions`, y después un `Sessions` nuevo cada vez que
+    /// cambia el estado de alguna (turno que empieza o termina, pregunta,
+    /// cola, sesión nueva o que se cierra). Para el selector de la TUI.
+    WatchSessions,
     /// Registra el repo que contiene `path` (ADR-0012); responde
     /// `ProjectAdded`. Una ruta que no está en un repo git es un error.
     AddProject {
@@ -225,6 +229,15 @@ pub struct SessionInfo {
     /// Tiene un turno esperando lugar (ver `ServerMsg::Queued`).
     #[serde(default)]
     pub queued: bool,
+    /// Tiene un turno corriendo.
+    #[serde(default)]
+    pub running: bool,
+    /// Ese turno espera que alguien apruebe una tool.
+    #[serde(default)]
+    pub approval: bool,
+    /// El primer mensaje de la sesión, para reconocerla.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,6 +427,7 @@ mod tests {
             },
             ClientMsg::Cancel { session: sid() },
             ClientMsg::ListSessions,
+            ClientMsg::WatchSessions,
             ClientMsg::AddProject {
                 path: "/repos/pagos/src".into(),
             },
@@ -466,6 +480,9 @@ mod tests {
                         last_offset: Offset(42),
                         live: true,
                         queued: true,
+                        running: true,
+                        approval: true,
+                        title: Some("arregla el test".into()),
                         project: Some("pagos".into()),
                         task: Some("HU-12".into()),
                     },
@@ -474,6 +491,9 @@ mod tests {
                         last_offset: Offset(1),
                         live: false,
                         queued: false,
+                        running: false,
+                        approval: false,
+                        title: None,
                         project: None,
                         task: None,
                     },

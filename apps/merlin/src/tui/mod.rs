@@ -18,6 +18,7 @@
 mod app;
 mod editor;
 mod panel;
+mod picker;
 mod render;
 mod transcript;
 
@@ -126,6 +127,9 @@ fn existing(client: &mut Client, session: SessionId) -> Result<bool> {
 fn attach(mut client: Client, session: SessionId, from: Offset) -> Result<Attached> {
     let live = existing(&mut client, session)?;
     client.send(&ClientMsg::Subscribe { session, from })?;
+    // El selector de sesiones se mantiene al día solo.
+    client.send(&ClientMsg::WatchSessions)?;
+    client.send(&ClientMsg::ListProjects)?;
     let (tx, rx) = client.split()?;
     Ok(Attached { tx, rx, live })
 }
@@ -234,6 +238,15 @@ fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
                     Input::Term(Event::Key(k)) => match app.on_key(k) {
                         Some(Action::Quit) => return Ok(()),
                         Some(Action::Send(msg)) => Some(msg),
+                        Some(Action::Switch(to)) => {
+                            let old = app.session;
+                            app.switch_to(to);
+                            let _ = tx.send(&ClientMsg::Unsubscribe { session: old });
+                            Some(ClientMsg::Subscribe {
+                                session: to,
+                                from: Offset(0),
+                            })
+                        }
                         None => None,
                     },
                     Input::Term(Event::Paste(s)) => {
