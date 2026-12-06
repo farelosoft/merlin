@@ -4,7 +4,7 @@
 //! al dibujar se recorre desde el final hasta llenar la pantalla, así el
 //! costo de un cuadro depende de lo visible y no del largo de la sesión.
 
-use super::transcript::{Activity, Block, Step, ToolCard, Transcript, Who};
+use super::transcript::{Activity, Block, PauseCard, Step, ToolCard, Transcript, Who};
 use merlin_domain::{Decision, PermissionClass, TurnFailure, TurnState, Usage};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -192,6 +192,7 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
             out
         }
         Block::Tool(c) => tool_lines(c, w, card),
+        Block::Pause(p) => pause_lines(p, w),
         Block::Note(text) => {
             let st = Style::new().fg(Color::Yellow);
             prefixed("⚠ ", "  ", text, w, st, st)
@@ -513,6 +514,20 @@ pub fn activity_line(a: &Activity<'_>, now_ms: u64) -> Line<'static> {
             format!("esperando tu aprobación · {} (y/n)", card.tool),
             Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
         ),
+        Who::Paused(p) => (
+            match p.extend_to {
+                Some(n) => format!(
+                    "ventana de trabajo al {} %: a amplía a {} · t termina",
+                    percent(p.used, p.window),
+                    tokens(u64::from(n))
+                ),
+                None => format!(
+                    "ventana del modelo al {} %: t termina",
+                    percent(p.used, p.window)
+                ),
+            },
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ),
         Who::Queued(w) => (
             format!(
                 "en espera de lugar: {n} de {n} agentes trabajando · «{}» · Esc la saca",
@@ -527,6 +542,67 @@ pub fn activity_line(a: &Activity<'_>, now_ms: u64) -> Line<'static> {
         Span::styled(what, st),
         Span::styled(format!(" · {took}"), st.add_modifier(Modifier::BOLD)),
     ])
+}
+
+fn percent(used: u64, window: u32) -> u64 {
+    if window == 0 {
+        return 0;
+    }
+    used.saturating_mul(100) / u64::from(window)
+}
+
+/// La tarjeta de la pausa: qué pasó, qué cuesta seguir y qué se decidió.
+fn pause_lines(p: &PauseCard, w: usize) -> Vec<Line<'static>> {
+    let st = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+    let dim = Style::new().add_modifier(Modifier::DIM);
+    let mut out = prefixed(
+        "⏸ ",
+        "  ",
+        &format!(
+            "pausa: el contexto llegó al {} % de la ventana de trabajo ({} de {} tokens)",
+            percent(p.used, p.window),
+            tokens(p.used),
+            tokens(u64::from(p.window))
+        ),
+        w,
+        st,
+        st,
+    );
+    match p.resolved {
+        None => {
+            let mut what = match p.extend_to {
+                Some(n) => format!(
+                    "a amplía a {}: cada paso más reenvía {} tokens o más",
+                    tokens(u64::from(n)),
+                    tokens(p.used)
+                ),
+                None => "ya es la ventana del modelo: no se puede ampliar".to_owned(),
+            };
+            what.push_str(" · t termina el turno (sigue en una sesión nueva)");
+            let ask = Style::new()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD);
+            out.extend(prefixed("  ", "  ", &what, w, ask, ask));
+        }
+        Some(Some(n)) => out.extend(prefixed(
+            "  └ ",
+            "    ",
+            &format!("ampliada a {}", tokens(u64::from(n))),
+            w,
+            dim,
+            dim,
+        )),
+        Some(None) => out.extend(prefixed(
+            "  └ ",
+            "    ",
+            "terminado: para seguir, abre una sesión nueva (merlin)",
+            w,
+            dim,
+            dim,
+        )),
+    }
+    out
 }
 
 /// La primera línea de `s`, cortada a `max` caracteres.

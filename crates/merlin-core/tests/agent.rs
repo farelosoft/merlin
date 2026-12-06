@@ -1,9 +1,9 @@
 #![allow(clippy::expect_used, clippy::panic)] // tests de integración
 //! El loop del agente con modelo guionizado, store en memoria y tools falsas.
 
-use merlin_core::{Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, Observer};
+use merlin_core::{Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, Observer, PauseOffer};
 use merlin_domain::{
-    Decision, PathPattern, PermissionClass, PermissionPolicy, Rule, SessionId, TurnFailure,
+    Decision, PathPattern, PermissionClass, PermissionPolicy, Rule, SessionId, TurnFailure, TurnId,
     TurnState, Usage,
 };
 use merlin_ports::fakes::{MemEventStore, ScriptedModel, StepClock};
@@ -560,25 +560,33 @@ fn limite_de_pasos() {
     assert_eq!(kinds(&rec).last(), Some(&"TurnFinished"));
 }
 
-#[test]
-fn contexto_casi_lleno_corta_el_turno() {
-    let mut big = uses(&[("u1", "fs.read", "{}")]);
-    big.usage.input = 190_000; // ventana del fake: 200k
-    let (h, mut agent, mut rec) = harness(
-        vec![Ok(big)],
-        PermissionPolicy::default(),
-        AgentConfig::default(),
-        |_| vec![],
-    );
-    let out = block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
-    assert!(
-        matches!(out.state, TurnState::Failed(TurnFailure::Error(ref m)) if m.contains("contexto"))
-    );
-    assert!(h.runs.lock().expect("lock").is_empty());
+/// Decide la pausa por la ventana de trabajo: amplía o no, y anota la
+/// oferta.
+struct Decides {
+    extend: bool,
+    offers: Vec<PauseOffer>,
+}
+
+impl Approver for Decides {
+    async fn approve(&mut self, _: &ApprovalRequest<'_>) -> bool {
+        true
+    }
+
+    async fn extend(&mut self, offer: &PauseOffer) -> bool {
+        self.offers.push(*offer);
+        self.extend
+    }
+}
+
+fn pauses(rec: &Recorder) -> Vec<&Event> {
+    rec.events
+        .iter()
+        .filter(|e| matches!(e, Event::TurnPaused { .. } | Event::PauseResolved { .. }))
+        .collect()
 }
 
 #[test]
-fn el_corte_es_al_85_por_ciento_de_la_ventana_de_trabajo() {
+fn al_85_por_ciento_se_pausa_y_sin_humano_termina_sin_error() {
     // 60k de entrada: lejos del modelo (200k), pero pasa el 85 % de 64k.
     let mut big = uses(&[("u1", "fs.read", "{}")]);
     big.usage.input = 60_000;
@@ -591,11 +599,26 @@ fn el_corte_es_al_85_por_ciento_de_la_ventana_de_trabajo() {
         },
         |_| vec![],
     );
+    // `FixedApprover` no sabe de pausas: vale el "no amplía" por defecto.
     let out = block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
-    assert!(
-        matches!(out.state, TurnState::Failed(TurnFailure::Error(ref m)) if m.contains("contexto"))
+    assert_eq!(out.state, TurnState::Finished);
+    assert!(h.runs.lock().expect("lock").is_empty(), "la tool no corrió");
+    let t = TurnId::new(1);
+    assert_eq!(
+        pauses(&rec),
+        [
+            &Event::TurnPaused {
+                turn: t,
+                used: 60_000,
+                window: 64_000,
+                extend_to: Some(128_000),
+            },
+            &Event::PauseResolved {
+                turn: t,
+                extend_to: None,
+            },
+        ]
     );
-    assert!(h.runs.lock().expect("lock").is_empty());
     assert!(matches!(
         rec.events.first(),
         Some(Event::SessionStarted {
@@ -604,6 +627,102 @@ fn el_corte_es_al_85_por_ciento_de_la_ventana_de_trabajo() {
             ..
         })
     ));
+}
+
+#[test]
+fn ampliar_sube_la_ventana_y_el_turno_sigue_donde_estaba() {
+    let mut big = uses(&[("u1", "fs.read", "{}")]);
+    big.usage.input = 60_000;
+    let mut after = text("listo");
+    after.usage.input = 100_000; // 78 % de 128k: ya no pausa
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(big), Ok(after)],
+        PermissionPolicy::default(),
+        AgentConfig {
+            work_window: 64_000,
+            ..AgentConfig::default()
+        },
+        |_| vec![],
+    );
+    let mut d = Decides {
+        extend: true,
+        offers: Vec::new(),
+    };
+    let out = block_on(agent.run_turn("x", &mut d, &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert_eq!(d.offers.len(), 1);
+    assert_eq!(
+        *h.runs.lock().expect("lock"),
+        ["fs.read:{}"],
+        "la tool corrió"
+    );
+    assert!(matches!(
+        pauses(&rec)[..],
+        [
+            _,
+            Event::PauseResolved {
+                extend_to: Some(128_000),
+                ..
+            }
+        ]
+    ));
+}
+
+#[test]
+fn con_la_ventana_del_modelo_solo_queda_terminar() {
+    // El modelo da 200k: ya no hay a dónde ampliar (red de seguridad).
+    let mut big = uses(&[("u1", "fs.read", "{}")]);
+    big.usage.input = 190_000;
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(big)],
+        PermissionPolicy::default(),
+        AgentConfig {
+            work_window: 200_000,
+            ..AgentConfig::default()
+        },
+        |_| vec![],
+    );
+    let mut d = Decides {
+        extend: true,
+        offers: Vec::new(),
+    };
+    let out = block_on(agent.run_turn("x", &mut d, &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert_eq!(d.offers[0].extend_to, None);
+    assert!(h.runs.lock().expect("lock").is_empty());
+}
+
+/// No decide nunca: el turno queda en pausa.
+struct Waits;
+
+impl Approver for Waits {
+    async fn approve(&mut self, _: &ApprovalRequest<'_>) -> bool {
+        true
+    }
+
+    async fn extend(&mut self, _: &PauseOffer) -> bool {
+        std::future::pending().await
+    }
+}
+
+#[test]
+fn cancelar_en_pausa_cancela_el_turno_y_el_siguiente_sigue() {
+    let mut big = uses(&[("u1", "fs.read", "{}")]);
+    big.usage.input = 60_000;
+    let (_h, mut agent, mut rec) = harness(
+        vec![Ok(big), Ok(text("ok"))],
+        PermissionPolicy::default(),
+        AgentConfig {
+            work_window: 64_000,
+            ..AgentConfig::default()
+        },
+        |_| vec![],
+    );
+    // La cancelación ya está pulsada: corta la espera de la decisión.
+    let out = block_on(agent.run_turn_until("uno", &mut Waits, &mut rec, async {})).expect("turno");
+    assert_eq!(out.state, TurnState::Cancelled);
+    let out = block_on(agent.run_turn("dos", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
 }
 
 #[test]

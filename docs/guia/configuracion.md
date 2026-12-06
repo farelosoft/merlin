@@ -38,9 +38,10 @@ Cada llamada al modelo le manda la conversación entera: cuanto más larga,
 más cara y, pasado cierto punto, peor responde. La **ventana de trabajo** es
 el tope que fija merlin, por debajo del que acepta el modelo.
 
-- El turno se detiene al **85 %** de la ventana de trabajo. La línea de
-  estado de la TUI muestra cuánto va: `ventana 34 % de 200,0k` (amarilla
-  desde el 70 %, roja desde el 85 %).
+- Al **85 %** de la ventana de trabajo el turno **se pausa** y te deja
+  elegir: ampliar o terminar (ver [tui.md](tui.md#pausa-por-la-ventana-de-trabajo)).
+  La línea de estado de la TUI muestra cuánto va: `ventana 34 % de 200,0k`
+  (amarilla desde el 70 %, roja desde el 85 %).
 - `200000` es un valor provisional: se ajustará cuando tengamos datos reales
   de costo (#28).
 - Un repo puede fijar la suya en su `merlin.toml`, y **manda sobre la

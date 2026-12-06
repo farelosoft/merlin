@@ -28,6 +28,9 @@ pub enum TurnState {
 pub enum TurnPhase {
     Running,
     AwaitingApproval,
+    /// Llegó al 85 % de la ventana de trabajo y espera que alguien decida
+    /// si sigue (ADR-0008).
+    Paused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +40,8 @@ pub struct Turn {
     steps: u32,
     state: TurnState,
     calls: Vec<ToolCall>,
+    #[serde(default)]
+    paused: bool,
 }
 
 impl Turn {
@@ -47,6 +52,7 @@ impl Turn {
             steps: 0,
             state: TurnState::Open,
             calls: Vec::new(),
+            paused: false,
         }
     }
 
@@ -67,6 +73,9 @@ impl Turn {
     pub fn phase(&self) -> Option<TurnPhase> {
         if !self.is_open() {
             return None;
+        }
+        if self.paused {
+            return Some(TurnPhase::Paused);
         }
         let waiting = self
             .calls
@@ -99,9 +108,26 @@ impl Turn {
             .ok_or(DomainError::UnknownToolCall(id))
     }
 
+    /// Pausa el turno por la ventana de trabajo: no da otro paso hasta
+    /// [`Turn::resume`] (o hasta cerrarse).
+    pub fn pause(&mut self) -> Result<(), DomainError> {
+        self.ensure_open()?;
+        self.paused = true;
+        Ok(())
+    }
+
+    pub fn resume(&mut self) -> Result<(), DomainError> {
+        self.ensure_open()?;
+        self.paused = false;
+        Ok(())
+    }
+
     /// Una llamada al modelo. Al pasar `max_steps` el turno falla con `StepLimit`.
     pub fn begin_step(&mut self) -> Result<u32, DomainError> {
         self.ensure_open()?;
+        if self.paused {
+            return Err(DomainError::TurnPaused(self.id));
+        }
         if self.steps >= self.max_steps {
             self.close(TurnState::Failed(TurnFailure::StepLimit));
             return Err(DomainError::StepLimit(self.max_steps));
@@ -164,6 +190,7 @@ impl Turn {
     }
 
     fn close(&mut self, to: TurnState) {
+        self.paused = false;
         for c in &mut self.calls {
             c.cancel();
         }

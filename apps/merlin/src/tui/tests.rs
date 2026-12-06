@@ -32,6 +32,9 @@ use tokio::sync::{Semaphore, oneshot};
 const USA_LA_TOOL: &str = "usa la tool";
 /// Mensaje que deja al modelo "pensando" hasta que se cancele.
 const ESPERA: &str = "espera";
+/// Mensaje que hace que el modelo pida la tool con 90k de contexto: pasa el
+/// 85 % de la ventana (la del modelo falso, 100k) y el turno se pausa.
+const LLENA: &str = "llena";
 
 /// Modelo falso: con [`USA_LA_TOOL`] pide `escribir` y, con su resultado,
 /// cuenta lo que vio; con [`ESPERA`] escribe un poco y no termina nunca;
@@ -86,6 +89,21 @@ impl ModelPort for Fake {
             Content::ToolResult { content, .. } => Some(content.clone()),
             _ => None,
         });
+        if said(LLENA) {
+            return Ok(ModelResponse {
+                content: vec![Content::ToolUse {
+                    id: "u1".into(),
+                    name: "escribir".into(),
+                    input_json: "{}".into(),
+                    signature: None,
+                }],
+                stop: StopReason::ToolUse,
+                usage: Usage {
+                    input: 90_000,
+                    ..Usage::default()
+                },
+            });
+        }
         let (content, stop) = if let Some(seen) = seen {
             (vec![text(&format!("vi: {seen}"))], StopReason::EndTurn)
         } else if said(USA_LA_TOOL) {
@@ -904,4 +922,24 @@ fn el_selector_muestra_las_sesiones_por_proyecto_y_cambia_de_una_a_otra() {
     // Desde aquí se puede aprobar la de B.
     press(&mut app, &mut tx, KeyCode::Char('y'));
     until_turns(&mut app, &inbox, 1);
+}
+
+#[test]
+fn la_pausa_llega_a_la_tui_y_t_termina_el_turno() {
+    let d = Daemon::start();
+    let (mut a, mut tx, inbox) = d.open(None);
+    type_and_send(&mut a, &mut tx, LLENA);
+    until(&mut a, &inbox, |a| a.transcript.pending_pause().is_some());
+    let s = text_of(&screen(&mut a, 120, 20));
+    // La ventana del modelo falso es 100k: no hay a dónde ampliar.
+    assert!(s.contains("⏸ pausa: el contexto llegó al 90 %"), "{s}");
+    assert!(s.contains("ya es la ventana del modelo"), "{s}");
+    press(&mut a, &mut tx, KeyCode::Char('t'));
+    until_turns(&mut a, &inbox, 1);
+    let s = text_of(&screen(&mut a, 120, 20));
+    assert!(
+        s.contains("└ terminado: para seguir, abre una sesión nueva"),
+        "{s}"
+    );
+    assert!(s.contains("— terminado"), "{s}");
 }

@@ -29,6 +29,8 @@ pub enum Block {
     Tool(Box<ToolCard>),
     /// Un aviso de merlin (no del modelo ni del usuario).
     Note(String),
+    /// El turno se pausó al 85 % de la ventana de trabajo (ADR-0008).
+    Pause(PauseCard),
     Retry {
         attempt: u32,
         error: String,
@@ -98,6 +100,15 @@ impl ToolCard {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PauseCard {
+    pub used: u64,
+    pub window: u32,
+    pub extend_to: Option<u32>,
+    /// La decisión: `Some(Some(n))` amplió a `n`, `Some(None)` terminó.
+    pub resolved: Option<Option<u32>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolResult {
     pub head: String,
@@ -129,6 +140,8 @@ pub enum Phase {
     Failed,
     /// Un mensaje espera lugar: ya trabajan `max-agents` agentes.
     Queued,
+    /// Llegó al 85 % de la ventana de trabajo y espera tu decisión.
+    Paused,
     /// El turno no se cerró y la sesión ya no tiene agente (el daemon se
     /// reinició): no va a terminar.
     Interrupted,
@@ -152,6 +165,8 @@ pub enum Who<'a> {
     Approval(&'a ToolCard),
     /// Un mensaje espera lugar entre los agentes que trabajan.
     Queued(&'a Waiting),
+    /// El turno espera que decidas si amplía o termina.
+    Paused(&'a PauseCard),
 }
 
 /// Números del turno en curso (o del último) y de la sesión.
@@ -248,6 +263,18 @@ impl Transcript {
         })?
     }
 
+    /// La pausa sin decidir del turno en curso, si hay una.
+    pub fn pending_pause(&self) -> Option<&PauseCard> {
+        if !self.running || !self.agent_live {
+            return None;
+        }
+        self.blocks.iter().rev().find_map(|b| match b {
+            Block::Pause(p) if p.resolved.is_none() => Some(Some(p)),
+            Block::User(_) => Some(None),
+            _ => None,
+        })?
+    }
+
     /// Recién conectado: lo que llegó en vivo y no se guardó ya no vale (el
     /// replay trae la versión completa).
     pub fn on_attached(&mut self, live: bool) {
@@ -274,6 +301,9 @@ impl Transcript {
                 _ => Phase::Ready,
             };
         }
+        if self.pending_pause().is_some() {
+            return Phase::Paused;
+        }
         for b in self.blocks.iter().rev() {
             match b {
                 Block::Tool(c) if c.waiting() => return Phase::Approval,
@@ -298,6 +328,12 @@ impl Transcript {
             return self.queued.as_ref().map(|w| Activity {
                 who: Who::Queued(w),
                 since: w.since.0,
+            });
+        }
+        if let Some(p) = self.pending_pause() {
+            return Some(Activity {
+                who: Who::Paused(p),
+                since: self.stats.last_ts,
             });
         }
         let mut running: Option<&ToolCard> = None;
@@ -532,6 +568,35 @@ impl Transcript {
                     for p in paths {
                         *set.entry(p).or_default() += 1;
                     }
+                }
+            }
+            Event::TurnPaused {
+                used,
+                window,
+                extend_to,
+                ..
+            } => {
+                self.drop_live();
+                self.push(Block::Pause(PauseCard {
+                    used,
+                    window,
+                    extend_to,
+                    resolved: None,
+                }));
+            }
+            Event::PauseResolved { extend_to, .. } => {
+                if let Some(n) = extend_to {
+                    self.header.work_window = Some(n);
+                }
+                let at = self
+                    .blocks
+                    .iter()
+                    .rposition(|b| matches!(b, Block::Pause(p) if p.resolved.is_none()));
+                if let Some(i) = at {
+                    if let Some(Block::Pause(p)) = self.blocks.get_mut(i) {
+                        p.resolved = Some(extend_to);
+                    }
+                    self.touch(i);
                 }
             }
             Event::TurnFinished { state, usage, .. } => {

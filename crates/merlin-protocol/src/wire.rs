@@ -88,6 +88,12 @@ pub enum ClientMsg {
     Cancel {
         session: SessionId,
     },
+    /// Responde la pausa por la ventana de trabajo (`TurnPaused`): `extend`
+    /// amplía y sigue; si no, el turno termina. La primera respuesta gana.
+    ResolvePause {
+        session: SessionId,
+        extend: bool,
+    },
     ListSessions,
     /// Como `ListSessions`, y después un `Sessions` nuevo cada vez que
     /// cambia el estado de alguna (turno que empieza o termina, pregunta,
@@ -235,6 +241,9 @@ pub struct SessionInfo {
     /// Ese turno espera que alguien apruebe una tool.
     #[serde(default)]
     pub approval: bool,
+    /// Ese turno está en pausa por la ventana de trabajo.
+    #[serde(default)]
+    pub paused: bool,
     /// El primer mensaje de la sesión, para reconocerla.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -426,6 +435,10 @@ mod tests {
                 call: ToolCallId::new(4),
             },
             ClientMsg::Cancel { session: sid() },
+            ClientMsg::ResolvePause {
+                session: sid(),
+                extend: true,
+            },
             ClientMsg::ListSessions,
             ClientMsg::WatchSessions,
             ClientMsg::AddProject {
@@ -482,6 +495,7 @@ mod tests {
                         queued: true,
                         running: true,
                         approval: true,
+                        paused: false,
                         title: Some("arregla el test".into()),
                         project: Some("pagos".into()),
                         task: Some("HU-12".into()),
@@ -493,6 +507,7 @@ mod tests {
                         queued: false,
                         running: false,
                         approval: false,
+                        paused: true,
                         title: None,
                         project: None,
                         task: None,

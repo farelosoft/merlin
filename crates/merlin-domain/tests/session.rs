@@ -197,3 +197,21 @@ fn sesion_serializa_ida_y_vuelta() {
     let back: Session = serde_json::from_str(&json).expect("deserializa");
     assert_eq!(s, back);
 }
+
+#[test]
+fn en_pausa_no_da_otro_paso_hasta_reanudar() {
+    let mut s = Session::new(sid());
+    let id = s.start_turn(10).expect("turno");
+    let t = s.open_turn_mut().expect("abierto");
+    t.begin_step().expect("paso");
+    t.pause().expect("pausa");
+    assert_eq!(t.phase(), Some(TurnPhase::Paused));
+    assert_eq!(t.begin_step(), Err(DomainError::TurnPaused(id)));
+    t.resume().expect("sigue");
+    assert_eq!(t.begin_step(), Ok(2));
+    // Terminar en pausa vale, y la pausa se va con el turno.
+    t.pause().expect("pausa");
+    t.finish().expect("termina");
+    assert_eq!(t.phase(), None);
+    assert!(t.pause().is_err());
+}

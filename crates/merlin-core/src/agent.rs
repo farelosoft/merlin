@@ -78,8 +78,28 @@ pub struct ApprovalRequest<'a> {
     pub args_json: &'a str,
 }
 
+/// Lo que se ofrece cuando el contexto llega al 85 % de la ventana de
+/// trabajo (ADR-0008).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PauseOffer {
+    pub turn: TurnId,
+    /// Tokens de entrada del último paso.
+    pub used: u64,
+    pub window: u32,
+    /// A cuánto sube con Ampliar; `None` si ya es la del modelo.
+    pub extend_to: Option<u32>,
+}
+
 pub trait Approver: Send {
     fn approve(&mut self, req: &ApprovalRequest<'_>) -> impl Future<Output = bool> + Send;
+
+    /// Turno en pausa por la ventana de trabajo: `true` amplía y sigue (si
+    /// `offer.extend_to` lo permite), `false` termina. Por defecto termina:
+    /// sin un humano que decida, nunca se amplía solo.
+    fn extend(&mut self, offer: &PauseOffer) -> impl Future<Output = bool> + Send {
+        let _ = offer;
+        async { false }
+    }
 }
 
 /// Un evento tal como quedó en el store: lo que un daemon reenvía a sus
@@ -308,6 +328,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 String::new()
             };
             let full = self.context_full(&resp);
+            let used = resp.usage.input.saturating_add(resp.usage.cache_read);
             self.req.messages.push(Message {
                 role: Role::Assistant,
                 content: resp.content,
@@ -317,11 +338,34 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 return self.close(turn, usage, text, last_stop, obs).await;
             }
             if full {
-                self.session.open_turn_mut()?.fail(
-                    "el contexto está casi lleno y la compactación aún no existe; empieza otra sesión"
-                        .into(),
-                )?;
-                return self.close(turn, usage, String::new(), last_stop, obs).await;
+                let paused = self
+                    .pause(turn, used, approver, obs, cancel.as_mut())
+                    .await?;
+                if paused != Paused::Extended {
+                    // Las tools que pidió no corren, pero cada una lleva su
+                    // resultado: el historial queda válido.
+                    let why = if paused == Paused::Ended {
+                        "no se ejecutó: el turno terminó al llenarse la ventana de trabajo"
+                    } else {
+                        "cancelada por el usuario"
+                    };
+                    self.push_user(
+                        uses.iter()
+                            .map(|(id, _, _)| Content::ToolResult {
+                                id: id.clone(),
+                                content: why.into(),
+                                is_error: true,
+                            })
+                            .collect(),
+                    );
+                    let t = self.session.open_turn_mut()?;
+                    if paused == Paused::Ended {
+                        t.finish()?;
+                    } else {
+                        t.cancel()?;
+                    }
+                    return self.close(turn, usage, String::new(), last_stop, obs).await;
+                }
             }
             let (results, cancelled) = self
                 .run_tools(turn, &uses, approver, obs, cancel.as_mut())
@@ -347,6 +391,58 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 content,
             }),
         }
+    }
+
+    /// Detiene el turno al 85 % de la ventana de trabajo y espera la
+    /// decisión (ADR-0008): Ampliar duplica la ventana sin pasar la del
+    /// modelo; si ya es la del modelo, solo queda Terminar.
+    async fn pause<A: Approver, O: Observer, K: Future<Output = ()>>(
+        &mut self,
+        turn: TurnId,
+        used: u64,
+        approver: &mut A,
+        obs: &mut O,
+        cancel: Pin<&mut K>,
+    ) -> Result<Paused, CoreError> {
+        let model = self.model.capabilities(&self.config.model).ctx_window;
+        let window = self.window.tokens;
+        let extend_to = (model == 0 || window < model).then(|| {
+            let doubled = window.saturating_mul(2);
+            if model == 0 {
+                doubled
+            } else {
+                doubled.min(model)
+            }
+        });
+        self.session.open_turn_mut()?.pause()?;
+        self.emit(
+            Event::TurnPaused {
+                turn,
+                used,
+                window,
+                extend_to,
+            },
+            obs,
+        )
+        .await?;
+        let offer = PauseOffer {
+            turn,
+            used,
+            window,
+            extend_to,
+        };
+        let Some(wants) = or_cancel(approver.extend(&offer), cancel).await else {
+            return Ok(Paused::Cancelled);
+        };
+        let extend_to = extend_to.filter(|_| wants);
+        self.emit(Event::PauseResolved { turn, extend_to }, obs)
+            .await?;
+        let Some(to) = extend_to else {
+            return Ok(Paused::Ended);
+        };
+        self.window.tokens = to;
+        self.session.open_turn_mut()?.resume()?;
+        Ok(Paused::Extended)
     }
 
     fn context_full(&self, resp: &ModelResponse) -> bool {
@@ -642,6 +738,14 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
 }
 
 /// Cómo terminó una llamada al modelo (con sus reintentos).
+/// Cómo salió una pausa por la ventana de trabajo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paused {
+    Extended,
+    Ended,
+    Cancelled,
+}
+
 enum Called {
     Done(ModelResponse),
     Failed(PortError),

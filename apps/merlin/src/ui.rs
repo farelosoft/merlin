@@ -167,6 +167,41 @@ impl Approver for TerminalApprover {
             "s" | "si" | "sí" | "y" | "yes"
         )
     }
+
+    /// Pausa por la ventana de trabajo: pregunta si amplía. `--yes` no
+    /// cuenta (ampliar cuesta: lo decide alguien) y sin terminal se termina.
+    async fn extend(&mut self, offer: &merlin_core::PauseOffer) -> bool {
+        let mut err = std::io::stderr().lock();
+        let pct = offer.used.saturating_mul(100) / u64::from(offer.window.max(1));
+        let _ = writeln!(
+            err,
+            "  ⏸ el contexto llegó al {pct} % de la ventana de trabajo ({} de {} tokens)",
+            offer.used, offer.window
+        );
+        let Some(to) = offer.extend_to else {
+            let _ = writeln!(err, "  ya es la ventana del modelo: el turno termina");
+            return false;
+        };
+        if !std::io::stdin().is_terminal() {
+            let _ = writeln!(err, "  sin terminal para decidir: el turno termina");
+            return false;
+        }
+        let _ = write!(
+            err,
+            "¿Ampliar a {to} tokens? Cada paso reenvía {} tokens o más [s/N] ",
+            offer.used
+        );
+        let _ = err.flush();
+        drop(err);
+        let mut line = String::new();
+        if std::io::stdin().lock().read_line(&mut line).is_err() {
+            return false;
+        }
+        matches!(
+            line.trim().to_lowercase().as_str(),
+            "s" | "si" | "sí" | "y" | "yes"
+        )
+    }
 }
 
 #[cfg(test)]

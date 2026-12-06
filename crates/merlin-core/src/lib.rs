@@ -15,8 +15,8 @@ mod clock;
 mod context;
 
 pub use agent::{
-    Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, CoreError, Observer, Stored,
-    TurnOutcome,
+    Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, CoreError, Observer, PauseOffer,
+    Stored, TurnOutcome,
 };
 mod repo;
 pub use clock::{SystemClock, UlidGen};

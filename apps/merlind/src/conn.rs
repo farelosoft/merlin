@@ -165,6 +165,11 @@ async fn command<B: Backend>(
             .err()
             .map(|e| error(&e)),
         ClientMsg::Cancel { session } => state.sessions.cancel(session).err().map(|e| error(&e)),
+        ClientMsg::ResolvePause { session, extend } => state
+            .sessions
+            .resolve_pause(session, extend)
+            .err()
+            .map(|e| error(&e)),
         ClientMsg::Subscribe { session, from } => {
             // Primero el canal y después el store: lo que se guarde mientras
             // tanto llega por los dos lados y se descarta por offset.
@@ -424,6 +429,7 @@ async fn list_sessions<B: Backend>(state: &State<B>) -> Result<Vec<SessionInfo>,
             queued: st.queued,
             running: st.running,
             approval: st.approval,
+            paused: st.paused,
             title,
             project,
             task,
