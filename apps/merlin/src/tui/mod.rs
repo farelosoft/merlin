@@ -17,6 +17,7 @@
 
 mod app;
 mod editor;
+mod keys;
 mod panel;
 mod picker;
 mod render;
@@ -102,6 +103,7 @@ pub fn tui(opts: TuiOpts) -> Result<ExitCode> {
     let attached = attach(client, session, Offset(0))?;
     let mut app = App::new(session);
     app.theme = theme::Theme::new(dark, depth);
+    app.tip = first_time(&config::merlin_dir()?);
     run(app, attached, connector)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -118,6 +120,20 @@ fn create(client: &mut Client, workspace: &Path, model: Option<String>) -> Resul
         ServerMsg::Error { message } => bail!("el daemon no pudo crear la sesión: {message}"),
         other => bail!("respuesta inesperada del daemon: {other:?}"),
     }
+}
+
+/// En macOS, la primera vez que se abre la TUI: que ⌃ es control y no ⌘.
+/// Queda registrado en `~/.merlin` para no repetirlo.
+fn first_time(home: &Path) -> Option<String> {
+    if !keys::MAC {
+        return None;
+    }
+    let mark = home.join("tui-intro");
+    if mark.exists() {
+        return None;
+    }
+    let _ = std::fs::write(&mark, b"");
+    Some(format!("{} · ? muestra todas las teclas", keys::CTRL_NOTE))
 }
 
 /// La configuración global; si el daemon no la da, la de por defecto.

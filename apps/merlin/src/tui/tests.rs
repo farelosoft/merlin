@@ -798,7 +798,10 @@ fn tras_el_turno_se_recorre_la_tarjeta_y_el_historial_sale_de_la_sesion() {
         None
     );
     let s = text_of(&screen(&mut a, 80, 20));
-    assert!(s.contains("◂ Enter pliega"), "{s}");
+    assert!(
+        s.contains(&format!("◂ {} pliega", crate::tui::keys::ENTER)),
+        "{s}"
+    );
     assert!(s.contains(r#"· {"path":"src/a.rs"}"#), "{s}");
 
     // Otra TUI sobre la misma sesión tiene el mismo historial.

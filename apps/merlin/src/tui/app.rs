@@ -4,6 +4,7 @@
 //! [`ClientMsg`]. Nada de esto toca la terminal: se prueba con `TestBackend`.
 
 use super::editor::Editor;
+use super::keys;
 use super::panel;
 use super::picker;
 use super::render::{Layout, Opts, View};
@@ -76,6 +77,9 @@ pub struct App {
     now_ms: u64,
     /// Los colores, resueltos al abrir (ADR-0016).
     pub theme: Theme,
+    /// Un consejo para la primera vez (en macOS, que ⌃ no es ⌘); se va
+    /// con la primera tecla.
+    pub tip: Option<String>,
 }
 
 impl App {
@@ -103,6 +107,7 @@ impl App {
             conn: Conn::Connected,
             now_ms: 0,
             theme: Theme::default(),
+            tip: None,
         }
     }
 
@@ -158,6 +163,7 @@ impl App {
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let armed = std::mem::take(&mut self.quit_armed);
+        self.tip = None;
         // Con la ayuda abierta, cualquier tecla la cierra (y nada más).
         if std::mem::take(&mut self.help) && !(ctrl && k.code == KeyCode::Char('c')) {
             return None;
@@ -175,8 +181,10 @@ impl App {
                     return Some(Action::Quit);
                 }
                 self.quit_armed = true;
-                self.notice =
-                    Some("ctrl-c otra vez para salir (el agente sigue en el daemon)".into());
+                self.notice = Some(format!(
+                    "{} otra vez para salir (el agente sigue en el daemon)",
+                    keys::CTRL_C
+                ));
             }
             KeyCode::Char('d') if ctrl && empty => return Some(Action::Quit),
             KeyCode::Char('t') if ctrl => self.fold_thinking = !self.fold_thinking,
@@ -532,6 +540,8 @@ impl App {
             .border_style(th.text(Role::You));
         if let Some(n) = &self.notice {
             boxed = boxed.title(Line::styled(format!(" {n} "), th.text(Role::Danger)));
+        } else if let Some(t) = &self.tip {
+            boxed = boxed.title(Line::styled(format!(" {t} "), th.fill(Role::You)));
         }
         f.render_widget(
             Paragraph::new(text).block(boxed.title_bottom(Line::styled(self.hint(), th.muted()))),
@@ -558,7 +568,10 @@ impl App {
                     Block::new()
                         .borders(Borders::RIGHT | Borders::BOTTOM)
                         .border_style(th.border())
-                        .title_bottom(Line::styled(" ↑↓ elige · Enter abre · Esc ", th.muted())),
+                        .title_bottom(Line::styled(
+                            format!(" ↑↓ elige · {} abre · {} ", keys::ENTER, keys::ESC),
+                            th.muted(),
+                        )),
                 ),
                 r,
             );
@@ -580,22 +593,23 @@ impl App {
     }
 
     /// Las 2–3 teclas que sirven ahora, en el borde de la caja.
-    fn hint(&self) -> &'static str {
+    fn hint(&self) -> String {
+        use keys::{ALT_ENTER, CTRL_P, CTRL_S, CTRL_U, ENTER, ESC, SHIFT_TAB, TAB};
         let empty = self.input.is_empty();
         if self.transcript.pending_pause().is_some() && empty {
-            " a amplía · t termina · Esc cancela el turno · ? ayuda "
+            format!(" a amplía · t termina · {ESC} cancela el turno · ? ayuda ")
         } else if self.transcript.pending_approval().is_some() && empty {
-            " y aprueba · n niega · Esc cancela el turno · ? ayuda "
+            format!(" y aprueba · n niega · {ESC} cancela el turno · ? ayuda ")
         } else if self.selected.is_some() {
-            " Enter despliega o pliega · Tab/shift-Tab otra tool · Esc vuelve "
+            format!(" {ENTER} despliega o pliega · {TAB}/{SHIFT_TAB} otra tool · {ESC} vuelve ")
         } else if !empty {
-            " Enter envía · alt-Enter nueva línea · ctrl-u borra la línea "
+            format!(" {ENTER} envía · {ALT_ENTER} nueva línea · {CTRL_U} borra la línea ")
         } else if self.transcript.queued.is_some() && empty {
-            " Esc lo saca de la cola · ? ayuda "
+            format!(" {ESC} lo saca de la cola · ? ayuda ")
         } else if self.transcript.running {
-            " Enter encola · Esc cancela el turno · ? ayuda "
+            format!(" {ENTER} encola · {ESC} cancela el turno · ? ayuda ")
         } else {
-            " Enter envía · Tab tools · ctrl-s sesiones · ctrl-p panel · ? ayuda "
+            format!(" {ENTER} envía · {TAB} tools · {CTRL_S} sesiones · {CTRL_P} panel · ? ayuda ")
         }
     }
 
@@ -691,42 +705,64 @@ impl App {
 }
 
 /// Todas las teclas, en una caja sobre la conversación.
-const HELP: &[(&str, &str)] = &[
-    ("Enter", "envía (con el agente trabajando, queda en cola)"),
-    ("alt-Enter · ctrl-j", "nueva línea sin enviar"),
-    (
-        "← → · Home End",
-        "mueve el cursor (ctrl-a / ctrl-e también)",
-    ),
-    (
-        "ctrl-u · ctrl-w",
-        "borra hasta el principio de la línea · la palabra",
-    ),
-    ("↑ ↓", "historial de mensajes (con la caja vacía)"),
-    ("Tab · shift-Tab", "recorre las tarjetas de tools"),
-    ("Enter (en una tarjeta)", "la despliega o la pliega"),
-    ("y · n", "aprueba o niega (con la caja vacía)"),
-    ("Esc", "suelta la tarjeta · cancela el turno"),
-    ("PgUp PgDn · shift-↑ ↓", "sube o baja por la conversación"),
-    ("End", "vuelve al final (con la caja vacía)"),
-    ("ctrl-t", "despliega o pliega el pensamiento"),
-    (
-        "ctrl-p",
-        "abre o cierra el panel de tiempos, tokens y archivos",
-    ),
-    (
-        "a · t",
-        "en pausa por la ventana: amplía o termina (caja vacía)",
-    ),
-    (
-        "ctrl-s",
-        "proyectos y sesiones: ↑↓ elige, Enter abre, Esc cierra",
-    ),
-    (
-        "ctrl-c ctrl-c · ctrl-d",
-        "sale (el agente sigue en el daemon)",
-    ),
-];
+fn help_rows() -> Vec<(String, String)> {
+    use keys::*;
+    vec![
+        (
+            ENTER.into(),
+            "envía (con el agente trabajando, queda en cola)".into(),
+        ),
+        (
+            format!("{ALT_ENTER} · {CTRL_J}"),
+            "nueva línea sin enviar".into(),
+        ),
+        ("← → · Home End".into(), "mueve el cursor".into()),
+        (
+            format!("{CTRL_A} · {CTRL_E}"),
+            "al principio · al final de la línea".into(),
+        ),
+        (
+            format!("{CTRL_U} · {CTRL_W} · {ALT_BACKSPACE}"),
+            "borra hasta el principio de la línea · la palabra".into(),
+        ),
+        (
+            "↑ ↓".into(),
+            "historial de mensajes (con la caja vacía)".into(),
+        ),
+        (
+            format!("{TAB} · {SHIFT_TAB}"),
+            "recorre las tarjetas de tools".into(),
+        ),
+        (
+            format!("{ENTER} (en una tarjeta)"),
+            "la despliega o la pliega".into(),
+        ),
+        ("y · n".into(), "aprueba o niega (con la caja vacía)".into()),
+        (ESC.into(), "suelta la tarjeta · cancela el turno".into()),
+        (
+            format!("PgUp PgDn · {SHIFT_UP_DOWN}"),
+            "sube o baja por la conversación".into(),
+        ),
+        ("End".into(), "vuelve al final (con la caja vacía)".into()),
+        (CTRL_T.into(), "despliega o pliega el pensamiento".into()),
+        (
+            CTRL_P.into(),
+            "abre o cierra el panel de tiempos, tokens y archivos".into(),
+        ),
+        (
+            "a · t".into(),
+            "en pausa por la ventana: amplía o termina (caja vacía)".into(),
+        ),
+        (
+            CTRL_S.into(),
+            format!("proyectos y sesiones: ↑↓ elige, {ENTER} abre, {ESC} cierra"),
+        ),
+        (
+            format!("{CTRL_C} {CTRL_C} · {CTRL_D}"),
+            "sale (el agente sigue en el daemon)".into(),
+        ),
+    ]
+}
 
 /// Borra un área para dibujar encima, con el fondo del tema.
 fn clear(f: &mut Frame<'_>, r: Rect, th: &Theme) {
@@ -735,12 +771,13 @@ fn clear(f: &mut Frame<'_>, r: Rect, th: &Theme) {
 }
 
 fn help(f: &mut Frame<'_>, area: Rect, th: &Theme) {
-    let key_w = HELP
+    let rows = help_rows();
+    let key_w = rows
         .iter()
         .map(|(k, _)| k.chars().count())
         .max()
         .unwrap_or(0);
-    let lines: Vec<Line<'static>> = HELP
+    let mut lines: Vec<Line<'static>> = rows
         .iter()
         .map(|(k, what)| {
             Line::from(vec![
@@ -748,10 +785,14 @@ fn help(f: &mut Frame<'_>, area: Rect, th: &Theme) {
                     format!(" {k:<key_w$}  "),
                     th.text(Role::You).add_modifier(Modifier::BOLD),
                 ),
-                Span::raw(*what),
+                Span::raw(what.clone()),
             ])
         })
         .collect();
+    if keys::MAC {
+        lines.push(Line::default());
+        lines.push(Line::styled(format!(" {}", keys::CTRL_NOTE), th.muted()));
+    }
     let w = u16::try_from(key_w + 60)
         .unwrap_or(u16::MAX)
         .min(area.width);
@@ -1003,7 +1044,10 @@ pub(crate) mod tests {
         let mut app = pidiendo_aprobacion();
         assert_eq!(app.on_key(ctrl('c')), None);
         let s = text_of(&screen(&mut app, 100, 10));
-        assert!(s.contains("ctrl-c otra vez para salir"), "{s}");
+        assert!(
+            s.contains(&format!("{} otra vez para salir", keys::CTRL_C)),
+            "{s}"
+        );
         assert_eq!(app.on_key(ctrl('c')), Some(Action::Quit));
         // Otra tecla en medio desarma.
         let mut app = pidiendo_aprobacion();
@@ -1590,15 +1634,19 @@ pub(crate) mod tests {
         let mut app = con_tres_tools();
         let s = text_of(&screen(&mut app, 80, 40));
         assert!(!s.contains("test 10 ok"), "plegada: {s}");
-        assert!(!s.contains("Enter despliega"), "{s}");
+        assert!(!s.contains(&format!("{} despliega", keys::ENTER)), "{s}");
 
         // Sin cursor, Tab va a la última.
         app.on_key(key(KeyCode::Tab));
         let s = text_of(&screen(&mut app, 80, 40));
         assert!(s.contains("✓ shell $ cargo test"), "{s}");
-        assert!(s.contains("◂ Enter despliega"), "{s}");
+        assert!(s.contains(&format!("◂ {} despliega", keys::ENTER)), "{s}");
         assert!(
-            s.contains("Enter despliega o pliega · Tab/shift-Tab"),
+            s.contains(&format!(
+                "{} despliega o pliega · Tab/{}",
+                keys::ENTER,
+                keys::SHIFT_TAB
+            )),
             "{s}"
         );
         app.on_key(key(KeyCode::Enter));
@@ -1632,7 +1680,7 @@ pub(crate) mod tests {
         // Esc suelta la tarjeta y no cancela nada.
         assert_eq!(app.on_key(key(KeyCode::Esc)), None);
         let s = text_of(&screen(&mut app, 80, 40));
-        assert!(!s.contains("◂ Enter"), "{s}");
+        assert!(!s.contains(&format!("◂ {}", keys::ENTER)), "{s}");
         assert!(s.contains("test 10 ok"), "lo desplegado sigue: {s}");
     }
 
@@ -1745,12 +1793,18 @@ pub(crate) mod tests {
         app.on_key(key(KeyCode::Char('?')));
         let s = text_of(&screen(&mut app, 100, 30));
         assert!(s.contains("teclas"), "{s}");
-        assert!(s.contains("ctrl-u · ctrl-w"), "{s}");
-        assert!(s.contains("Tab · shift-Tab"), "{s}");
+        assert!(
+            s.contains(&format!("{} · {}", keys::CTRL_U, keys::CTRL_W)),
+            "{s}"
+        );
+        assert!(s.contains(&format!("Tab · {}", keys::SHIFT_TAB)), "{s}");
         // La tecla que cierra no escribe.
         app.on_key(key(KeyCode::Char('x')));
         let s = text_of(&screen(&mut app, 100, 30));
-        assert!(!s.contains("ctrl-u · ctrl-w"), "{s}");
+        assert!(
+            !s.contains(&format!("{} · {}", keys::CTRL_U, keys::CTRL_W)),
+            "{s}"
+        );
         assert!(app.input.is_empty());
         // Con texto, `?` es una letra más.
         typed(&mut app, "¿qué?");
@@ -1775,9 +1829,13 @@ pub(crate) mod tests {
         let mut app = pidiendo_aprobacion();
         assert!(hint(&mut app).contains("y aprueba · n niega · Esc cancela"));
         typed(&mut app, "h");
-        assert!(hint(&mut app).contains("alt-Enter nueva línea"));
+        assert!(hint(&mut app).contains(&format!("{} nueva línea", keys::ALT_ENTER)));
         let mut app = con_tres_tools();
-        assert!(hint(&mut app).contains("Tab tools · ctrl-s sesiones · ctrl-p panel"));
+        assert!(hint(&mut app).contains(&format!(
+            "Tab tools · {} sesiones · {} panel",
+            keys::CTRL_S,
+            keys::CTRL_P
+        )));
     }
 
     #[test]

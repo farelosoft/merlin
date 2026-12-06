@@ -254,12 +254,26 @@ derecha, sin reacomodar el texto de debajo: ciérralo con `ctrl-p` para leer.
 
 ## Teclas
 
+La TUI nombra las teclas como tu sistema. En esta guía van como en Linux;
+en macOS se ven con los símbolos del Mac:
+
+| Tecla | macOS | Linux |
+| --- | --- | --- |
+| control | `⌃S` | `ctrl-s` |
+| opción / alt | `⌥⏎` | `alt-Enter` |
+| Enter | `⏎` | `Enter` |
+| mayúscula | `⇧Tab` | `shift-Tab` |
+
+En el Mac, **⌃ es la tecla control, no ⌘**: la app de terminal se queda con ⌘
+(copiar, pegar, pestañas) y no se la pasa a merlin. La primera vez que abres
+la TUI te lo recuerda, y la ayuda (`?`) también.
+
 | Tecla | Hace |
 | --- | --- |
 | `Enter` | Envía el mensaje. Si el agente está trabajando, queda en cola y corre al terminar el turno. Con la caja vacía y una tarjeta elegida, la despliega o pliega. |
 | `alt-Enter` · `ctrl-j` | Nueva línea sin enviar. |
 | `←` `→` · `Home` `End` | Mueven el cursor en la caja (`ctrl-a` / `ctrl-e` también). |
-| `ctrl-u` · `ctrl-w` | Borran hasta el principio de la línea · la palabra anterior. |
+| `ctrl-u` · `ctrl-w` · `alt-Backspace` | Borran hasta el principio de la línea · la palabra anterior. |
 | `↑` / `↓` | Con la caja vacía, recorren los mensajes que enviaste en la sesión. Con varias líneas, mueven el cursor entre ellas. |
 | `Tab` / `shift-Tab` | Recorren las tarjetas de tools. |
 | `y` / `n` | Aprueba o niega la tool que espera permiso (con la caja de texto vacía). |

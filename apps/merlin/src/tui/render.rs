@@ -4,6 +4,7 @@
 //! al dibujar se recorre desde el final hasta llenar la pantalla, así el
 //! costo de un cuadro depende de lo visible y no del largo de la sesión.
 
+use super::keys;
 use super::theme::{Role, Theme};
 use super::transcript::{Activity, Block, PauseCard, Step, ToolCard, Transcript, Who};
 use merlin_domain::{Decision, PermissionClass, TurnFailure, TurnState, Usage};
@@ -180,11 +181,14 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
             let n = text.lines().filter(|l| !l.trim().is_empty()).count();
             if o.fold_thinking {
                 return vec![Line::styled(
-                    format!("▸ pensamiento · {n} líneas (ctrl-t para ver)"),
+                    format!("▸ pensamiento · {n} líneas ({} para ver)", keys::CTRL_T),
                     dim,
                 )];
             }
-            let mut out = vec![Line::styled("▾ pensamiento (ctrl-t para plegar)", dim)];
+            let mut out = vec![Line::styled(
+                format!("▾ pensamiento ({} para plegar)", keys::CTRL_T),
+                dim,
+            )];
             out.extend(prefixed(
                 "│ ",
                 "│ ",
@@ -326,11 +330,11 @@ fn tool_lines(c: &ToolCard, w: usize, card: Card, th: &Theme) -> Vec<Line<'stati
     ]);
     if card.selected {
         head.push(Span::styled(
-            if card.expanded {
-                "  ◂ Enter pliega"
-            } else {
-                "  ◂ Enter despliega"
-            },
+            format!(
+                "  ◂ {} {}",
+                keys::ENTER,
+                if card.expanded { "pliega" } else { "despliega" }
+            ),
             th.text(Role::Read),
         ));
     }
@@ -527,9 +531,10 @@ pub fn activity_line(a: &Activity<'_>, now_ms: u64, th: &Theme) -> Line<'static>
         ),
         Who::Queued(w) => (
             format!(
-                "en espera de lugar: {n} de {n} agentes trabajando · «{}» · Esc la saca",
+                "en espera de lugar: {n} de {n} agentes trabajando · «{}» · {esc} la saca",
                 clip_line(&w.prompt, 40),
-                n = w.max_agents
+                n = w.max_agents,
+                esc = keys::ESC
             ),
             th.text(Role::Paused),
         ),
