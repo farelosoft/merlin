@@ -135,7 +135,7 @@ fn describe(t: &Transcript, m: &Moment, detail: Detail) -> String {
         _ => None,
     };
     match &m.what {
-        What::Asked(p) => format!("pidió: {p}"),
+        What::Asked(p) => format!("pediste: {p}"),
         What::Thought(n) => format!("pensó (paso {n})"),
         What::Tool(i) => match card(*i) {
             Some(c) if detail == Detail::Detailed => format!("{} {}", c.tool, c.target),
@@ -147,14 +147,14 @@ fn describe(t: &Transcript, m: &Moment, detail: Detail) -> String {
                 .and_then(|c| phrases::phrase(c, Form::Want))
                 .unwrap_or_else(|| "usar una herramienta".into());
             if *yes {
-                format!("le diste permiso para {want}")
+                format!("diste permiso para {want}")
             } else {
-                format!("no le diste permiso para {want}")
+                format!("negaste el permiso para {want}")
             }
         }
         What::Paused => "se detuvo: la memoria llegó al 85 %".into(),
-        What::Decided { extend: true } => "amplió la memoria".into(),
-        What::Decided { extend: false } => "terminó el turno en la pausa".into(),
+        What::Decided { extend: true } => "ampliaste la memoria".into(),
+        What::Decided { extend: false } => "terminaste el turno en la pausa".into(),
         What::Ended(TurnState::Finished) => "terminó el turno".into(),
         What::Ended(TurnState::Cancelled) => "el turno se canceló".into(),
         What::Ended(TurnState::Failed(_)) => "el turno falló".into(),

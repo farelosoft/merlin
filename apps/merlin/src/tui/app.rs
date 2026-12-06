@@ -1335,7 +1335,12 @@ fn help(f: &mut Frame<'_>, area: Rect, th: &Theme) {
         lines.push(Line::default());
         lines.push(Line::styled(format!(" {}", keys::CTRL_NOTE), th.muted()));
     }
-    let w = u16::try_from(key_w + 60)
+    let what_w = rows
+        .iter()
+        .map(|(_, w)| w.chars().count())
+        .max()
+        .unwrap_or(0);
+    let w = u16::try_from(key_w + what_w + 5)
         .unwrap_or(u16::MAX)
         .min(area.width);
     let h = u16::try_from(lines.len() + 2)
@@ -2543,7 +2548,8 @@ pub(crate) mod tests {
             "▓ herramientas 3,0 s",
             "Sesión",
             "1 turno · 2 pasos",
-            "Merlin 29,0 s · herramientas 3,0 s",
+            "Merlin 29,0 s",
+            "herramientas 3,0 s",
             "Escritos (1)",
             "✎ src/pagos/cobro.rs",
             "Leídos (1)",
@@ -3378,7 +3384,7 @@ pub(crate) mod tests {
         assert!(head.contains("2 Actividad"), "{head}");
         assert!(s.contains("a los") && s.contains("quién"), "{s}");
         for want in [
-            "Tú           pidió: arregla",
+            "Tú           pediste: arregla",
             "Herramienta  Leyó a.rs",
             "Herramienta  Creó src/auth.rs (+2 líneas)",
             "Herramienta  Corrió: cargo test",
@@ -3434,5 +3440,18 @@ pub(crate) mod tests {
         typed(&mut app, "x2");
         assert_eq!(app.input.text(), "x2");
         assert_eq!(app.tab, Tab::Conversation);
+    }
+
+    #[test]
+    fn en_simple_la_franja_dice_que_merlin_piensa() {
+        let mut app = App::new(SessionId::from_u128(1));
+        for f in frames(vec![Event::TurnStarted {
+            turn: TurnId::new(1),
+            prompt: "p".into(),
+        }]) {
+            app.on_server(ServerMsg::Event(f));
+        }
+        let l = now_line(&mut app, 3_000);
+        assert!(l.contains("Merlin está pensando"), "{l}");
     }
 }

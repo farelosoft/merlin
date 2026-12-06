@@ -930,6 +930,7 @@ pub fn activity_line(a: &Activity<'_>, now_ms: u64, th: &Theme, detail: Detail) 
         .unwrap_or("·");
     let took = duration(now_ms.saturating_sub(a.since));
     let (what, st) = match a.who {
+        Who::Model if simple => ("Merlin está pensando".to_owned(), th.text(Role::Merlin)),
         Who::Model => ("el modelo está pensando".to_owned(), th.text(Role::Merlin)),
         Who::Tool { card, running } if simple => (
             {
