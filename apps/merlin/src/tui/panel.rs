@@ -6,112 +6,154 @@
 use super::render::{bar, duration, tokens, usage};
 use super::theme::{Role, Theme};
 use super::transcript::Transcript;
-use merlin_domain::Usage;
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use std::collections::BTreeMap;
 use unicode_width::UnicodeWidthStr;
 
 /// Ancho del panel, con su borde.
-pub const WIDTH: u16 = 44;
+pub const WIDTH: u16 = 40;
 /// Celdas de las barras del panel.
-const BAR: usize = 12;
+const BAR: usize = 24;
+/// Niveles de la línea de pasos.
+const SPARK: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 pub fn lines(t: &Transcript, width: u16, th: &Theme) -> Vec<Line<'static>> {
     let w = usize::from(width.saturating_sub(2));
-    let head = th.strong();
+    let bar_w = BAR.min(w.saturating_sub(8)).max(4);
     let dim = th.muted();
     let model = th.text(Role::Merlin);
     let tools = th.text(Role::Tool);
-    let mut out = vec![Line::styled(
+    let mut out = Vec::new();
+
+    // Memoria de trabajo: cuánto de la ventana ocupa el contexto.
+    out.push(title(" Memoria de trabajo ", Role::Done, th));
+    match t.header.work_window.filter(|w| *w > 0) {
+        Some(window) => {
+            let used = t.stats.context;
+            let pct = used.saturating_mul(100) / u64::from(window);
+            let role = memory_role(pct);
+            let full = usize::try_from(pct.min(100)).unwrap_or(100) * bar_w / 100;
+            out.push(Line::from(vec![
+                Span::raw(" "),
+                Span::styled("█".repeat(full), th.text(role)),
+                Span::styled("░".repeat(bar_w - full), dim),
+                Span::styled(
+                    format!(" {pct} %"),
+                    th.text(role).add_modifier(Modifier::BOLD),
+                ),
+            ]));
+            out.push(Line::raw(format!(
+                " {} de {} tokens",
+                tokens(used),
+                tokens(u64::from(window))
+            )));
+            out.push(Line::styled(" al 85 % Merlin para y te pregunta", dim));
+        }
+        None => out.push(Line::styled(" sin ventana de trabajo", dim)),
+    }
+
+    // Tiempo: Merlin contra herramientas, del turno y de la sesión.
+    out.push(Line::default());
+    out.push(title(
         if t.running {
-            "Turno en curso"
+            " Turno en curso "
         } else {
-            "Último turno"
+            " Último turno "
         },
-        head,
-    )];
+        Role::Merlin,
+        th,
+    ));
+    let st = &t.stats;
+    let (m, k) = bar(st.model_ms, st.tools_ms, st.model_ms + st.tools_ms, bar_w);
+    out.push(Line::from(vec![
+        Span::raw(" "),
+        Span::styled("█".repeat(m), model),
+        Span::styled("▓".repeat(k), tools),
+    ]));
+    out.push(Line::from(vec![
+        Span::styled(format!(" █ Merlin {}", duration(st.model_ms)), model),
+        Span::styled(format!("  ▓ herramientas {}", duration(st.tools_ms)), tools),
+    ]));
     if t.steps.is_empty() {
-        out.push(Line::styled("  sin pasos todavía", dim));
+        out.push(Line::styled(" sin pasos todavía", dim));
     } else {
-        out.push(Line::styled("paso entrada caché   tiempo", dim));
         let longest = t
             .steps
             .iter()
             .map(|s| s.model_ms + s.tools_ms)
             .max()
             .unwrap_or(0);
-        for (i, s) in t.steps.iter().enumerate() {
-            let (m, k) = bar(s.model_ms, s.tools_ms, longest, BAR);
-            out.push(Line::from(vec![
-                Span::raw(format!(
-                    "{:>4} {:>7} {:>5}  ",
-                    i + 1,
-                    tokens(input(&s.usage)),
-                    cache(&s.usage)
-                )),
-                Span::styled("█".repeat(m), model),
-                Span::styled("▓".repeat(k), tools),
-                Span::raw(format!(
-                    "{} {}",
-                    " ".repeat(BAR - m - k),
-                    duration(s.model_ms + s.tools_ms)
-                )),
-            ]));
+        let mut spark = vec![Span::styled(" pasos ", dim)];
+        for s in &t.steps {
+            let ms = s.model_ms + s.tools_ms;
+            let level = (ms * 7)
+                .checked_div(longest)
+                .map_or(0, |l| usize::try_from(l).unwrap_or(7));
+            let st = if s.tools_ms > s.model_ms {
+                tools
+            } else {
+                model
+            };
+            spark.push(Span::styled(
+                SPARK.get(level).copied().unwrap_or('█').to_string(),
+                st,
+            ));
         }
+        out.push(Line::from(spark));
+        out.push(Line::styled(format!(" {}", usage(&st.turn)), dim));
     }
-    out.push(Line::from(vec![
-        Span::styled("█ modelo", model),
-        Span::raw("  "),
-        Span::styled("▓ tools", tools),
-    ]));
 
     let to = &t.totals;
     out.push(Line::default());
-    out.push(Line::styled("Sesión", head));
+    out.push(title(" Sesión ", Role::Tool, th));
     out.push(Line::raw(format!(
-        "  {} {} · {} {}",
+        " {} {} · {} {}",
         to.turns,
         if to.turns == 1 { "turno" } else { "turnos" },
         to.steps,
         if to.steps == 1 { "paso" } else { "pasos" },
     )));
-    let (m, k) = bar(
-        to.model_ms,
-        to.tools_ms,
-        to.model_ms + to.tools_ms,
-        w.saturating_sub(2),
-    );
     out.push(Line::from(vec![
-        Span::raw("  "),
-        Span::styled("█".repeat(m), model),
-        Span::styled("▓".repeat(k), tools),
+        Span::styled(format!(" Merlin {}", duration(to.model_ms)), model),
+        Span::styled(format!(" · herramientas {}", duration(to.tools_ms)), tools),
     ]));
-    out.push(Line::from(vec![
-        Span::styled(format!("  modelo {}", duration(to.model_ms)), model),
-        Span::styled(format!(" · tools {}", duration(to.tools_ms)), tools),
-    ]));
-    out.push(Line::raw(format!("  {}", usage(&t.stats.session))));
+    out.push(Line::styled(format!(" {}", usage(&t.stats.session)), dim));
 
-    files(&mut out, "Escritos", &to.written, w, th);
-    files(&mut out, "Leídos", &to.read, w, th);
+    files(&mut out, "Escritos", "✎", Role::Files, &to.written, w, th);
+    files(&mut out, "Leídos", "◦", Role::Read, &to.read, w, th);
     out
+}
+
+/// El color de la memoria: cómoda, cerca del corte o pasada.
+pub fn memory_role(pct: u64) -> Role {
+    match pct {
+        0..70 => Role::Done,
+        70..85 => Role::Paused,
+        _ => Role::Danger,
+    }
+}
+
+fn title(text: &'static str, role: Role, th: &Theme) -> Line<'static> {
+    Line::from(Span::styled(text, th.fill(role)))
 }
 
 fn files(
     out: &mut Vec<Line<'static>>,
     title: &str,
+    icon: &str,
+    role: Role,
     set: &BTreeMap<String, u32>,
     w: usize,
     th: &Theme,
 ) {
     out.push(Line::default());
-    out.push(Line::styled(
-        format!("{title} ({})", set.len()),
-        th.text(Role::Files)
-            .add_modifier(ratatui::style::Modifier::BOLD),
-    ));
+    out.push(Line::from(Span::styled(
+        format!(" {title} ({}) ", set.len()),
+        th.fill(role),
+    )));
     if set.is_empty() {
-        out.push(Line::styled("  ninguno", th.muted()));
+        out.push(Line::styled(" ninguno", th.muted()));
     }
     for (path, n) in set {
         let times = if *n > 1 {
@@ -119,9 +161,10 @@ fn files(
         } else {
             String::new()
         };
-        let room = w.saturating_sub(2 + times.width());
+        let room = w.saturating_sub(3 + times.width());
         out.push(Line::from(vec![
-            Span::raw(format!("  {}", tail(path, room))),
+            Span::styled(format!(" {icon} "), th.text(role)),
+            Span::raw(tail(path, room)),
             Span::styled(times, th.muted()),
         ]));
     }
@@ -139,15 +182,4 @@ fn tail(path: &str, room: usize) -> String {
         cut = cs.as_str();
     }
     format!("…{cut}")
-}
-
-fn input(u: &Usage) -> u64 {
-    u.input + u.cache_read + u.cache_write
-}
-
-fn cache(u: &Usage) -> String {
-    if input(u) == 0 {
-        return "-".into();
-    }
-    format!("{:.0} %", u.cache_hit_ratio() * 100.0)
 }

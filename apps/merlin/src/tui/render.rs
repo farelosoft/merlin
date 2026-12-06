@@ -172,10 +172,27 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
     let th = &o.theme;
     match b {
         Block::User(text) => {
-            let st = th.text(Role::You).add_modifier(Modifier::BOLD);
-            prefixed("› ", "  ", text, w, st, st)
+            // « Tú » y el mensaje en la misma línea; lo demás, alineado.
+            let st = th.strong();
+            prefixed("     ", "     ", text, w, st, st)
+                .into_iter()
+                .enumerate()
+                .map(|(i, mut l)| {
+                    if i == 0
+                        && let Some(first) = l.spans.first_mut()
+                    {
+                        *first = Span::styled(" Tú ", th.fill(Role::You));
+                        l.spans.insert(1, Span::raw(" "));
+                    }
+                    l
+                })
+                .collect()
         }
-        Block::Text { text, .. } => wrap(text, w, Style::new()),
+        Block::Text { text, .. } => {
+            let mut out = vec![label(" Merlin ", Role::Merlin, th)];
+            out.extend(prefixed("  ", "  ", text, w, Style::new(), Style::new()));
+            out
+        }
         Block::Thinking { text, .. } => {
             let dim = th.muted();
             let n = text.lines().filter(|l| !l.trim().is_empty()).count();
@@ -199,7 +216,21 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
             ));
             out
         }
-        Block::Tool(c) => tool_lines(c, w, card, th),
+        Block::Tool(c) => {
+            // La tarjeta, con una franja del color de lo que pasa y su tinte.
+            let role = card_role(c);
+            let inner = w.saturating_sub(2);
+            tool_lines(c, inner, card, th)
+                .into_iter()
+                .map(|mut l| {
+                    let used = l.width();
+                    l.spans.insert(0, Span::styled("▌ ", th.text(role)));
+                    l.spans
+                        .push(Span::raw(" ".repeat(inner.saturating_sub(used))));
+                    l.patch_style(th.tint(role))
+                })
+                .collect()
+        }
         Block::Pause(p) => pause_lines(p, w, th),
         Block::Note(text) => {
             let st = th.text(Role::Paused);
@@ -270,6 +301,28 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
             ));
             out
         }
+    }
+}
+
+/// Una etiqueta rellena sola en su línea: « Tú », « Merlin ».
+fn label(text: &'static str, role: Role, th: &Theme) -> Line<'static> {
+    Line::from(Span::styled(text, th.fill(role)))
+}
+
+/// El rol de una tarjeta de tool: lo que pasa ahora o, si terminó, su clase.
+pub fn card_role(c: &ToolCard) -> Role {
+    match &c.result {
+        _ if c.waiting() => Role::You,
+        None if c.decision == Decision::Deny => Role::Danger,
+        None => Role::Tool,
+        Some(r) if r.is_error || c.decision == Decision::Deny || c.approved == Some(false) => {
+            Role::Danger
+        }
+        Some(_) => match c.class {
+            PermissionClass::Read => Role::Read,
+            PermissionClass::Write => Role::Files,
+            PermissionClass::Destructive => Role::Danger,
+        },
     }
 }
 

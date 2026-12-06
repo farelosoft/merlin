@@ -485,10 +485,10 @@ fn enter_envia_y_el_turno_aparece_y_otra_tui_ve_lo_mismo() {
     until_turns(&mut app, &inbox, 2);
     assert!(!app.transcript.running);
 
-    let mine = screen(&mut app, 70, 24);
+    let mine = screen(&mut app, 70, 40);
     let s = text_of(&mine);
-    assert!(s.contains("› arregla el test"), "{s}");
-    assert!(s.contains("› y ahora el otro"), "{s}");
+    assert!(s.contains("Tú  arregla el test"), "{s}");
+    assert!(s.contains("Tú  y ahora el otro"), "{s}");
     assert!(s.contains("listo"), "{s}");
     assert!(s.contains("▸ pensamiento"), "{s}");
     assert!(s.contains("— terminado"), "{s}");
@@ -496,7 +496,7 @@ fn enter_envia_y_el_turno_aparece_y_otra_tui_ve_lo_mismo() {
     // Otra TUI sobre la misma sesión, solo con el replay.
     let (mut other, _tx, inbox2) = d.open(Some(app.session));
     until_turns(&mut other, &inbox2, 2);
-    assert_eq!(screen(&mut other, 70, 24), mine);
+    assert_eq!(screen(&mut other, 70, 40), mine);
 }
 
 #[test]
@@ -624,7 +624,7 @@ fn cerrar_la_tui_no_cancela_y_la_pregunta_espera_a_la_siguiente() {
     assert!(b.transcript.running, "el turno sigue en el daemon");
     press(&mut b, &mut tx_b, KeyCode::Char('y'));
     until_turns(&mut b, &inbox_b, 1);
-    let s = text_of(&screen(&mut b, 80, 20));
+    let s = text_of(&screen(&mut b, 80, 40));
     assert!(s.contains("vi: escrito"), "{s}");
 }
 
@@ -669,8 +669,8 @@ fn cerrar_a_mitad_de_turno_y_volver_sin_perder_nada() {
     d.open_gate(1);
     until_turns(&mut b, &inbox_b, 2);
     assert_complete(&b, &d);
-    let s = text_of(&screen(&mut b, 80, 20));
-    assert_eq!(s.matches("› compuerta").count(), 2, "{s}");
+    let s = text_of(&screen(&mut b, 80, 40));
+    assert_eq!(s.matches("Tú  compuerta").count(), 2, "{s}");
     assert_eq!(s.matches("— terminado").count(), 2, "{s}");
     assert!(!s.contains("a medias"), "lo provisional no queda: {s}");
 
@@ -764,6 +764,7 @@ fn si_el_daemon_se_cae_reconecta_y_el_turno_abierto_queda_interrumpido() {
     assert!(!attached.live, "el agente murió con el daemon");
     a.on_attached(false);
     let status = text_of(&screen(&mut a, 220, 8));
+    let status = status.lines().last().unwrap_or_default().to_owned();
     assert!(status.starts_with("⚠ interrumpido"), "{status}");
     assert!(status.contains("conectado"), "{status}");
 
@@ -808,7 +809,7 @@ fn tras_el_turno_se_recorre_la_tarjeta_y_el_historial_sale_de_la_sesion() {
     let (mut b, _tx, inbox_b) = d.open(Some(a.session));
     until_turns(&mut b, &inbox_b, 1);
     b.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    let s = text_of(&screen(&mut b, 80, 20));
+    let s = text_of(&screen(&mut b, 80, 40));
     assert!(s.contains(&format!("│{USA_LA_TOOL}")), "{s}");
 }
 
@@ -920,7 +921,7 @@ fn el_selector_muestra_las_sesiones_por_proyecto_y_cambia_de_una_a_otra() {
         a.transcript.pending_approval().is_some()
     });
     let s = text_of(&screen(&mut app, 120, 20));
-    assert!(s.contains("› usa la tool"), "{s}");
+    assert!(s.contains("Tú  usa la tool"), "{s}");
     assert!(s.contains("¿Permitir?"), "{s}");
     // Desde aquí se puede aprobar la de B.
     press(&mut app, &mut tx, KeyCode::Char('y'));

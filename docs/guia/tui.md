@@ -46,23 +46,41 @@ merlin config set theme claro
 ## Qué se ve
 
 ```text
-● corriendo tools · paso 3 · 41,2 s (modelo 6,8 s) │ turno 27,4k entrada (58 % caché) · 410 salida · sesión … │ conectado │ gemini-4-hydrogen · 676P2149
-› arregla el test de pagos
-▸ pensamiento · 3 líneas (ctrl-t para ver)
-Voy a leer el test primero.
-✓ fs.read tests/pagos.rs · 3 ms  [◦ read · permitido]
-  └ use crate::pagos; … (2048 B)
-✗ shell $ cargo test pagos · 8,1 s  [✎ write · aprobado]
-  └ error[E0425]: cannot find value `monto`
-    … 12 líneas más (4096 B)
-⠹ el modelo está pensando · 12,4 s
-┌────────────────────────────────────────────────────────┐
-│ escribe aquí                                           │
-└ Enter envía · Tab tools · ctrl-s sesiones · ctrl-p panel · ? ayuda
+ ◆ merlin   1 Conversación  2 Actividad  3 Archivos  4 Sesiones  1 te espera     pagos   ⎇ feat/12   gemini-2.5-pro
+ ¿Quién tiene el turno?  Merlin  →  Herramienta  →  Tú   ⠹ esperando tu aprobación · shell (y/n) · 5,0 s
+ Tú  arregla el test de pagos                                    │ Memoria de trabajo
+                                                                 │ ████████░░░░░░░░░░░░░░░░ 34 %
+ Merlin                                                          │ 68,0k de 200,0k tokens
+  Voy a leer el test primero.                                    │ al 85 % Merlin para y te pregunta
+                                                                 │
+▌ ✓ fs.read tests/pagos.rs · 3 ms  [◦ read · permitido]          │ Turno en curso
+▌   └ use crate::pagos; … (2048 B)                               │ ██████████████████▓▓▓▓
+                                                                 │ █ Merlin 29,0 s  ▓ herramientas 3,0 s
+▌ ▸ shell $ cargo test pagos  [✎ write · espera aprobación]      │ pasos █▃▅
+▌   ¿Permitir? y aprueba · n niega                               │ …
+╭ Tu mensaje ───────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                               │
+╰ y aprueba · n niega · Esc cancela el turno · ? ayuda ─────────────────────────────────────────╯
+◆ esperando aprobación · paso 3 · 41,2 s │ turno 27,4k entrada (58 % caché) · 410 salida │ conectado
 ```
 
-- **Tu mensaje** empieza con `›`.
+- **Arriba**, el logo, las pestañas y unas etiquetas con el proyecto, la
+  rama de git y el modelo. Si otra sesión te espera (un permiso o una pausa),
+  la pestaña Sesiones lo dice en ámbar.
+- **¿Quién tiene el turno?** La segunda línea muestra el camino
+  Merlin → Herramienta → Tú con la etapa activa rellena de su color, y qué
+  pasa ahora con su reloj. Si no hay un turno en curso, te toca a ti.
+- **Con 100 columnas o más**, a la derecha va un panel con la memoria de
+  trabajo (al 85 % Merlin se detiene y te pregunta), el tiempo de Merlin
+  contra el de las herramientas, los pasos y los archivos que tocó la sesión.
+  Con menos ancho, el panel se abre con `ctrl-p`; con ancho, `ctrl-p` lo
+  cierra.
+- **Abajo**, la caja donde escribes. Su borde dice qué teclas sirven ahora, con
+  el color de lo que hacen. La última línea resume el turno: la fase, los
+  tokens, la ventana y la conexión.
+- **Tu mensaje** lleva la etiqueta `Tú` y **el de Merlin**, la etiqueta `Merlin`.
 - **El texto del modelo** aparece a medida que llega.
+- **Cada tarjeta de tool** lleva una franja `▌` y un fondo suave del color de lo que pasa: turquesa mientras corre, ámbar si te pide permiso, rojo si falló o se negó, y al terminar el de su clase (azul si leyó, rosa si escribió).
 - **El pensamiento** del modelo va atenuado y plegado en una línea. `ctrl-t`
   lo despliega o lo vuelve a plegar.
 - **Cada tool** muestra su nombre, a qué archivos o comando apunta y qué dijo
@@ -100,7 +118,7 @@ Voy a leer el test primero.
 
 ## La línea de estado
 
-La primera línea siempre dice qué pasa y cuánto cuesta. Se arma solo con los
+La última línea siempre dice qué pasa y cuánto cuesta. Se arma solo con los
 eventos de la sesión, así que al reabrir una sesión se ve igual.
 
 | Parte | Qué dice |
@@ -110,7 +128,7 @@ eventos de la sesión, así que al reabrir una sesión se ve igual.
 | Tokens | Del turno y de toda la sesión: entrada (con el % que salió de la caché, más barato) y salida. |
 | Ventana | Cuánto de la ventana de trabajo ocupa el contexto (`ventana 34 % de 200,0k`); al 85 % el turno se detiene. Ver [configuracion.md](configuracion.md). |
 | Conexión | `conectado`, `atrasado, poniéndose al día` (la TUI se quedó atrás y está recuperando eventos) o `desconectado`. |
-| Sesión | Modelo, los últimos 8 caracteres del id y, si los tiene, el proyecto y la tarea. |
+| Sesión | Los últimos 8 caracteres del id. El modelo, el proyecto, la rama y la tarea van en la cabecera. |
 
 ## Aprobar, negar y cancelar
 
@@ -202,37 +220,41 @@ sin proyecto
 
 ## El panel (`ctrl-p`)
 
-`ctrl-p` abre y cierra un panel con dónde se van el tiempo y los tokens:
+Con 100 columnas o más el panel está abierto a la derecha; `ctrl-p` lo cierra
+y lo vuelve a abrir. Con menos ancho, `ctrl-p` lo abre encima, a la derecha,
+sin reacomodar el texto de debajo.
 
 ```text
-Último turno
-paso entrada caché   tiempo
-   1    1,0k   0 %  ██████████▓▓ 23,0 s
-   2    2,0k  90 %  █████        9,0 s
-█ modelo  ▓ tools
+ Memoria de trabajo
+ ████████░░░░░░░░░░░░░░░░ 34 %
+ 68,0k de 200,0k tokens
+ al 85 % Merlin para y te pregunta
 
-Sesión
-  1 turno · 2 pasos
-  ████████████████████████████████████▓▓▓▓
-  modelo 29,0 s · tools 3,0 s
-  3,0k entrada (60 % caché) · 30 salida
+ Último turno
+ ██████████████████████▓▓
+ █ Merlin 29,0 s  ▓ herramientas 3,0 s
+ pasos █▃
+ 3,0k entrada (60 % caché) · 30 salida
 
-Escritos (1)
-  src/pagos/cobro.rs
+ Sesión
+ 1 turno · 2 pasos
+ Merlin 29,0 s · herramientas 3,0 s
 
-Leídos (1)
-  src/main.rs
+ Escritos (1)
+ ✎ src/pagos/cobro.rs
+
+ Leídos (1)
+ ◦ src/main.rs
 ```
 
-- **Por paso** del turno en curso (o del último): tokens de entrada, qué
-  parte salió de la caché (más barato) y la barra modelo/tools.
-- **La sesión:** turnos, pasos, el reparto total de tiempo y los tokens.
+- **Memoria de trabajo:** cuánto de la ventana de trabajo ocupa la
+  conversación. Verde si va cómoda, naranja desde el 70 % y rojo desde el
+  85 %, donde Merlin se detiene y te pregunta.
+- **El turno** en curso (o el último): cómo se repartió el tiempo entre Merlin
+  y las herramientas, una barrita por paso (más alta, más larga) y los tokens.
+- **La sesión:** turnos, pasos y el tiempo total.
 - **Archivos** que escribieron y leyeron las tools `fs.*` que salieron bien;
   `×3` dice que se tocó tres veces.
-
-Con la terminal de 100 columnas o más, el panel va a la derecha y la
-conversación se ajusta al ancho que queda. Con menos, se dibuja encima, a la
-derecha, sin reacomodar el texto de debajo: ciérralo con `ctrl-p` para leer.
 
 ## Recorrer la conversación
 
