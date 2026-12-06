@@ -9,11 +9,15 @@ use super::app::{Action, App};
 use super::transcript::Block;
 use super::{attach, create, existing};
 use merlin_client::{Client, ClientRx, ClientTx, connect};
-use merlin_domain::{PermissionClass, PermissionPolicy, SessionId, Usage};
+use merlin_domain::{
+    Decision, PermissionClass, PermissionPolicy, SessionId, ToolCallId, TurnId, TurnState, Usage,
+};
+use merlin_ports::EventStore;
 use merlin_ports::{
     Capabilities, Content, ModelEvent, ModelPort, ModelRequest, ModelResponse, ModelSink, Offset,
-    PortError, StopReason, ToolContext, ToolOutput, ToolPort, ToolSpec,
+    PortError, StopReason, ToolContext, ToolOutput, ToolPort, ToolSpec, UnixMillis,
 };
+use merlin_protocol::Event;
 use merlin_protocol::wire::{ClientMsg, SOCKET_FILE, ServerMsg};
 use merlin_store::SqliteStore;
 use merlind::{Backend, Limits, Parts};
@@ -21,7 +25,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, oneshot};
 
 /// Mensaje que hace que el modelo pida la tool de escritura.
@@ -220,14 +224,59 @@ impl Daemon {
     }
 
     fn start_with(limits: Limits) -> Self {
+        Self::start_on(tempfile::tempdir().expect("tempdir"), limits)
+    }
+
+    fn start_on(home: tempfile::TempDir, limits: Limits) -> Self {
         let mut d = Self {
-            home: tempfile::tempdir().expect("tempdir"),
+            home,
             gate: Arc::new(Semaphore::new(0)),
             stop: None,
             thread: None,
         };
         d.serve(limits);
         d
+    }
+
+    /// Un daemon cuyo store ya tiene una sesión de `n` eventos (de un
+    /// daemon anterior): turnos con texto, una tool y su resultado.
+    fn seeded(n: usize) -> (Self, SessionId) {
+        let home = tempfile::tempdir().expect("tempdir");
+        let session = SessionId::from_u128(7);
+        let store = SqliteStore::open(&home.path().join("merlin.db")).expect("store");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let mut evs = vec![Event::SessionStarted {
+            protocol: 1,
+            workspace: "/ws".into(),
+            provider: "falso".into(),
+            model: "falso".into(),
+            project: None,
+            task: None,
+        }];
+        let mut turn = 0;
+        while evs.len() < n {
+            turn += 1;
+            evs.extend(seeded_turn(turn));
+        }
+        evs.truncate(n);
+        let encoded: Vec<(&str, Vec<u8>)> = evs
+            .iter()
+            .map(|e| (e.kind(), e.encode().expect("encode")))
+            .collect();
+        rt.block_on(async {
+            for chunk in encoded.chunks(500) {
+                let batch: Vec<(&str, &[u8])> =
+                    chunk.iter().map(|(k, b)| (*k, b.as_slice())).collect();
+                store
+                    .append(session, UnixMillis(1), &batch)
+                    .await
+                    .expect("append");
+            }
+        });
+        drop(store);
+        (Self::start_on(home, Limits::default()), session)
     }
 
     fn serve(&mut self, limits: Limits) {
@@ -301,6 +350,56 @@ impl Drop for Daemon {
         self.gate.close();
         self.shutdown();
     }
+}
+
+/// Un turno como los de una sesión real: prompt, texto, una lectura con su
+/// resultado, la respuesta final y el cierre.
+fn seeded_turn(n: u32) -> Vec<Event> {
+    let turn = TurnId::new(n);
+    let call = ToolCallId::new(n);
+    let respuesta = |text: String| Event::ModelResponded {
+        turn,
+        step: 1,
+        content: vec![self::text(&text)],
+        stop: StopReason::EndTurn,
+        usage: Usage {
+            input: 12_000,
+            output: 300,
+            cache_read: 8_000,
+            cache_write: 0,
+        },
+    };
+    vec![
+        Event::TurnStarted {
+            turn,
+            prompt: format!("arregla el test de pagos número {n}"),
+        },
+        respuesta("Voy a leer el test primero. ".repeat(20)),
+        Event::ToolCallProposed {
+            turn,
+            call,
+            tool_use_id: format!("u{n}"),
+            tool: "fs.read".into(),
+            class: PermissionClass::Read,
+            args_json: r#"{"path":"tests/pagos.rs"}"#.into(),
+            paths: vec!["tests/pagos.rs".into()],
+            decision: Decision::Allow,
+        },
+        Event::ToolCallFinished {
+            call,
+            tool_use_id: format!("u{n}"),
+            head: "fn cobra() { assert_eq!(monto, 100); }\n".repeat(20),
+            artifact: None,
+            total_bytes: 800,
+            is_error: false,
+        },
+        respuesta("Listo: el monto venía en centavos. ".repeat(10)),
+        Event::TurnFinished {
+            turn,
+            state: TurnState::Finished,
+            usage: Usage::default(),
+        },
+    ]
 }
 
 fn pump(mut rx: ClientRx) -> mpsc::Receiver<ServerMsg> {
@@ -661,4 +760,45 @@ fn tras_el_turno_se_recorre_la_tarjeta_y_el_historial_sale_de_la_sesion() {
     b.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     let s = text_of(&screen(&mut b, 80, 20));
     assert!(s.contains(&format!("│{USA_LA_TOOL}")), "{s}");
+}
+
+/// Presupuesto de M2 (#21): abrir una sesión de 10k eventos, como
+/// `merlin --session <id>` (conectar, pedir el replay, aplicarlo todo y
+/// dibujar el primer cuadro), cuesta menos de 200 ms. En release:
+/// `cargo test --release -p merlin presupuesto_ -- --ignored --nocapture`
+#[test]
+#[ignore = "presupuesto: medir en release"]
+#[allow(clippy::print_stderr)]
+fn presupuesto_abrir_una_sesion_de_10k_eventos() {
+    const N: usize = 10_000;
+    const MAX_MS: f64 = 200.0;
+    let (d, session) = Daemon::seeded(N);
+    let mut worst = 0f64;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let mut c = d.client();
+        assert!(
+            !existing(&mut c, session).expect("existe"),
+            "sin agente vivo"
+        );
+        let a = attach(c, session, Offset(0)).expect("attach");
+        let mut rx = a.rx;
+        let mut app = App::new(session);
+        app.on_attached(a.live);
+        while app.transcript.last_offset() < N as u64 {
+            let m = rx.recv().expect("recv");
+            assert!(app.on_server(m).is_none());
+        }
+        let s = text_of(&screen(&mut app, 200, 60));
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        assert!(s.contains("— terminado"), "{s}");
+        // 6 eventos por turno, 5 bloques: se aplicó todo, no solo el final.
+        assert!(app.transcript.blocks().len() >= N * 5 / 6 - 5);
+        assert_eq!(app.transcript.totals.turns as usize, N / 6);
+        worst = worst.max(ms);
+    }
+    eprintln!(
+        "abrir una sesión de {N} eventos: peor de 5, {worst:.1} ms (presupuesto {MAX_MS} ms)"
+    );
+    assert!(worst < MAX_MS, "{worst:.1} ms");
 }
