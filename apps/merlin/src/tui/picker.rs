@@ -2,9 +2,10 @@
 //! sesiones con su estado. Todo sale de lo que manda el daemon
 //! (`WatchSessions` y `ListProjects`); aquí solo se ordena y se dibuja.
 
+use super::theme::{Role, Theme};
 use merlin_domain::{Project, SessionId};
 use merlin_protocol::wire::SessionInfo;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
@@ -59,31 +60,31 @@ pub fn session_ids(rows: &[Row<'_>]) -> Vec<SessionId> {
 }
 
 /// Ícono, texto y estilo del estado de una sesión.
-pub fn state(s: &SessionInfo) -> (&'static str, &'static str, Style) {
+pub fn state(s: &SessionInfo, th: &Theme) -> (&'static str, &'static str, Style) {
     if !s.live {
-        return ("·", "sin agente", Style::new().add_modifier(Modifier::DIM));
+        return ("·", "sin agente", th.muted());
     }
     if s.paused {
         return (
             "◇",
             "pausada: decide si sigue",
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            th.text(Role::You).add_modifier(Modifier::BOLD),
         );
     }
     if s.approval {
         return (
             "◆",
             "esperando aprobación",
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            th.text(Role::You).add_modifier(Modifier::BOLD),
         );
     }
     if s.queued {
-        return ("⏸", "en espera", Style::new().fg(Color::Cyan));
+        return ("⏸", "en espera", th.text(Role::Paused));
     }
     if s.running {
-        return ("●", "en curso", Style::new().fg(Color::Magenta));
+        return ("●", "en curso", th.text(Role::Tool));
     }
-    ("○", "lista", Style::new().fg(Color::Green))
+    ("○", "lista", th.text(Role::Done))
 }
 
 /// Las líneas del selector para `height` filas, con el cursor a la vista.
@@ -93,9 +94,10 @@ pub fn lines(
     current: SessionId,
     width: u16,
     height: usize,
+    th: &Theme,
 ) -> Vec<Line<'static>> {
     let w = usize::from(width.saturating_sub(1));
-    let dim = Style::new().add_modifier(Modifier::DIM);
+    let dim = th.muted();
     let mut out: Vec<Line<'static>> = Vec::with_capacity(rows.len());
     let mut at = 0;
     for r in rows {
@@ -104,13 +106,10 @@ pub fn lines(
                 if !out.is_empty() {
                     out.push(Line::default());
                 }
-                out.push(Line::styled(
-                    clip(name, w),
-                    Style::new().add_modifier(Modifier::BOLD),
-                ));
+                out.push(Line::styled(clip(name, w), th.strong()));
             }
             Row::Session(s) => {
-                let (icon, what, st) = state(s);
+                let (icon, what, st) = state(s, th);
                 let here = s.session == current;
                 let mark = if here { "›" } else { " " };
                 let id = s.session.to_string();
@@ -123,10 +122,10 @@ pub fn lines(
                     Style::new()
                 };
                 if !s.live {
-                    name_st = name_st.add_modifier(Modifier::DIM);
+                    name_st = name_st.patch(dim);
                 }
                 let mut line = Line::from(vec![
-                    Span::styled(mark, Style::new().fg(Color::Cyan)),
+                    Span::styled(mark, th.text(Role::You)),
                     Span::raw(" "),
                     Span::styled(icon, st),
                     Span::raw(" "),
@@ -232,18 +231,19 @@ mod tests {
 
     #[test]
     fn el_estado_se_distingue_a_simple_vista() {
+        let th = Theme::default();
         let mut s = info(1, None, None);
-        assert_eq!(state(&s).0, "○");
+        assert_eq!(state(&s, &th).0, "○");
         s.running = true;
-        assert_eq!(state(&s).0, "●");
+        assert_eq!(state(&s, &th).0, "●");
         s.queued = true;
-        assert_eq!(state(&s).0, "⏸");
+        assert_eq!(state(&s, &th).0, "⏸");
         s.approval = true;
-        assert_eq!(state(&s).1, "esperando aprobación");
+        assert_eq!(state(&s, &th).1, "esperando aprobación");
         s.paused = true;
-        assert_eq!(state(&s).0, "◇");
+        assert_eq!(state(&s, &th).0, "◇");
         s.live = false;
-        assert_eq!(state(&s).1, "sin agente");
+        assert_eq!(state(&s, &th).1, "sin agente");
     }
 
     #[test]
@@ -253,7 +253,14 @@ mod tests {
             .collect();
         let r = rows(&sessions, &[]);
         let cur = SessionId::from_u128(30);
-        let l = lines(&r, Some(cur), SessionId::from_u128(1), 36, 10);
+        let l = lines(
+            &r,
+            Some(cur),
+            SessionId::from_u128(1),
+            36,
+            10,
+            &Theme::default(),
+        );
         assert_eq!(l.len(), 10);
         assert!(l.last().is_some_and(|l| l.to_string().contains("s30")));
     }

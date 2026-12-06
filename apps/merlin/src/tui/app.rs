@@ -8,6 +8,7 @@ use super::panel;
 use super::picker;
 use super::render::{Layout, Opts, View};
 use super::render::{activity_line, duration, tokens, usage};
+use super::theme::{Role, Theme};
 use super::transcript::{Block as Item, Phase, Transcript};
 use merlin_domain::Project;
 use merlin_domain::SessionId;
@@ -16,7 +17,7 @@ use merlin_protocol::wire::{ClientMsg, ServerMsg, SessionInfo};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout as Split, Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use std::collections::HashSet;
@@ -73,6 +74,8 @@ pub struct App {
     pub conn: Conn,
     /// Reloj de pared para el tiempo del turno en curso; lo pone el bucle.
     now_ms: u64,
+    /// Los colores, resueltos al abrir (ADR-0016).
+    pub theme: Theme,
 }
 
 impl App {
@@ -99,6 +102,7 @@ impl App {
             quit_armed: false,
             conn: Conn::Connected,
             now_ms: 0,
+            theme: Theme::default(),
         }
     }
 
@@ -427,6 +431,8 @@ impl App {
     }
 
     pub fn draw(&mut self, f: &mut Frame<'_>) {
+        let th = self.theme;
+        f.render_widget(Block::new().style(th.base()), f.area());
         let width = usize::from(f.area().width.saturating_sub(2));
         let (rows, (crow, ccol)) = self.input.rows(width);
         let shown_rows = rows.len().clamp(1, INPUT_ROWS);
@@ -469,7 +475,7 @@ impl App {
         let activity = self
             .transcript
             .activity()
-            .map(|a| activity_line(&a, self.now_ms));
+            .map(|a| activity_line(&a, self.now_ms, &th));
         let body = match activity {
             Some(line) if body.height > 2 => {
                 let [conv, now] =
@@ -492,6 +498,7 @@ impl App {
             opts: Opts {
                 width: body.width,
                 fold_thinking: self.fold_thinking,
+                theme: th,
             },
             selected: self.selected,
             expanded: &self.expanded,
@@ -520,15 +527,14 @@ impl App {
             .take(shown_rows)
             .map(Line::from)
             .collect();
-        let mut boxed = Block::new().borders(Borders::ALL);
+        let mut boxed = Block::new()
+            .borders(Borders::ALL)
+            .border_style(th.text(Role::You));
         if let Some(n) = &self.notice {
-            boxed = boxed.title(Line::styled(format!(" {n} "), Style::new().fg(Color::Red)));
+            boxed = boxed.title(Line::styled(format!(" {n} "), th.text(Role::Danger)));
         }
         f.render_widget(
-            Paragraph::new(text).block(boxed.title_bottom(Line::styled(
-                self.hint(),
-                Style::new().add_modifier(Modifier::DIM),
-            ))),
+            Paragraph::new(text).block(boxed.title_bottom(Line::styled(self.hint(), th.muted()))),
             input,
         );
         let x = input.x + 1 + u16::try_from(ccol).unwrap_or(0);
@@ -538,7 +544,7 @@ impl App {
         if let Some(r) = picker_area {
             let rows = picker::rows(&self.sessions, &self.projects);
             let inner = usize::from(r.height.saturating_sub(1));
-            f.render_widget(Clear, r);
+            clear(f, r, &th);
             f.render_widget(
                 Paragraph::new(picker::lines(
                     &rows,
@@ -546,32 +552,30 @@ impl App {
                     self.session,
                     r.width,
                     inner,
+                    &th,
                 ))
                 .block(
                     Block::new()
                         .borders(Borders::RIGHT | Borders::BOTTOM)
-                        .border_style(Style::new().add_modifier(Modifier::DIM))
-                        .title_bottom(Line::styled(
-                            " ↑↓ elige · Enter abre · Esc ",
-                            Style::new().add_modifier(Modifier::DIM),
-                        )),
+                        .border_style(th.border())
+                        .title_bottom(Line::styled(" ↑↓ elige · Enter abre · Esc ", th.muted())),
                 ),
                 r,
             );
         }
         if let Some(r) = panel_area {
-            f.render_widget(Clear, r);
+            clear(f, r, &th);
             f.render_widget(
-                Paragraph::new(panel::lines(&self.transcript, r.width)).block(
+                Paragraph::new(panel::lines(&self.transcript, r.width, &th)).block(
                     Block::new()
                         .borders(Borders::LEFT)
-                        .border_style(Style::new().add_modifier(Modifier::DIM)),
+                        .border_style(th.border()),
                 ),
                 r,
             );
         }
         if self.help {
-            help(f, body);
+            help(f, body, &th);
         }
     }
 
@@ -598,32 +602,21 @@ impl App {
     /// La línea de estado: qué hace el turno, cuánto lleva y gasta, la
     /// conexión y de qué sesión se trata. Todo sale de los eventos.
     fn status(&self) -> Line<'static> {
-        let dim = Style::new().add_modifier(Modifier::DIM);
+        let th = &self.theme;
+        let dim = th.muted();
         let sep = || Span::styled(" │ ", dim);
         let t = &self.transcript;
         let st = &t.stats;
         let (label, style) = match t.phase() {
-            Phase::Ready => ("○ listo", Style::new().fg(Color::Green)),
-            Phase::Thinking => ("● pensando", Style::new().fg(Color::Yellow)),
-            Phase::Approval => (
-                "◆ esperando aprobación",
-                Style::new()
-                    .fg(Color::Black)
-                    .bg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Phase::Tools => ("● corriendo tools", Style::new().fg(Color::Magenta)),
-            Phase::Cancelled => ("○ cancelado", Style::new().fg(Color::Yellow)),
-            Phase::Failed => ("✗ falló", Style::new().fg(Color::Red)),
-            Phase::Interrupted => ("⚠ interrumpido", Style::new().fg(Color::Red)),
-            Phase::Queued => ("⏸ en espera", Style::new().fg(Color::Cyan)),
-            Phase::Paused => (
-                "◇ pausado: decide",
-                Style::new()
-                    .fg(Color::Black)
-                    .bg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Phase::Ready => ("○ listo", th.text(Role::Done)),
+            Phase::Thinking => ("● pensando", th.text(Role::Merlin)),
+            Phase::Approval => ("◆ esperando aprobación", th.fill(Role::You)),
+            Phase::Tools => ("● corriendo tools", th.text(Role::Tool)),
+            Phase::Cancelled => ("○ cancelado", th.text(Role::Paused)),
+            Phase::Failed => ("✗ falló", th.text(Role::Danger)),
+            Phase::Interrupted => ("⚠ interrumpido", th.text(Role::Danger)),
+            Phase::Queued => ("⏸ en espera", th.text(Role::Paused)),
+            Phase::Paused => ("◇ pausado: decide", th.fill(Role::You)),
         };
         let mut spans = vec![Span::styled(label, style)];
         if let Some(start) = st.turn_started.filter(|_| t.phase() != Phase::Interrupted) {
@@ -649,26 +642,23 @@ impl App {
         // turno se detiene (ADR-0008).
         if let Some(w) = t.header.work_window.filter(|w| *w > 0) {
             let pct = st.context.saturating_mul(100) / u64::from(w);
-            let color = match pct {
-                0..70 => Color::Reset,
-                70..85 => Color::Yellow,
-                _ => Color::Red,
+            let style = match pct {
+                0..70 => th.text(Role::Done),
+                70..85 => th.text(Role::Paused),
+                _ => th.text(Role::Danger),
             };
             spans.push(sep());
             spans.push(Span::styled(
                 format!("ventana {pct} % de {}", tokens(u64::from(w))),
-                Style::new().fg(color),
+                style,
             ));
         }
         spans.push(sep());
         spans.push(match self.conn {
-            Conn::Connected => Span::styled("conectado", Style::new().fg(Color::Green)),
-            Conn::Lagged => Span::styled(
-                "atrasado, poniéndose al día",
-                Style::new().fg(Color::Yellow),
-            ),
+            Conn::Connected => Span::styled("conectado", th.text(Role::Done)),
+            Conn::Lagged => Span::styled("atrasado, poniéndose al día", th.text(Role::Paused)),
             Conn::Disconnected => {
-                Span::styled("desconectado, reconectando…", Style::new().fg(Color::Red))
+                Span::styled("desconectado, reconectando…", th.text(Role::Danger))
             }
         });
         spans.push(sep());
@@ -738,7 +728,13 @@ const HELP: &[(&str, &str)] = &[
     ),
 ];
 
-fn help(f: &mut Frame<'_>, area: Rect) {
+/// Borra un área para dibujar encima, con el fondo del tema.
+fn clear(f: &mut Frame<'_>, r: Rect, th: &Theme) {
+    f.render_widget(Clear, r);
+    f.render_widget(Block::new().style(th.base()), r);
+}
+
+fn help(f: &mut Frame<'_>, area: Rect, th: &Theme) {
     let key_w = HELP
         .iter()
         .map(|(k, _)| k.chars().count())
@@ -750,7 +746,7 @@ fn help(f: &mut Frame<'_>, area: Rect) {
             Line::from(vec![
                 Span::styled(
                     format!(" {k:<key_w$}  "),
-                    Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    th.text(Role::You).add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(*what),
             ])
@@ -768,16 +764,14 @@ fn help(f: &mut Frame<'_>, area: Rect) {
         w,
         h,
     );
-    f.render_widget(Clear, r);
+    clear(f, r, th);
     f.render_widget(
         Paragraph::new(lines).block(
             Block::new()
                 .borders(Borders::ALL)
+                .border_style(th.border())
                 .title(" teclas ")
-                .title_bottom(Line::styled(
-                    " cualquier tecla cierra ",
-                    Style::new().add_modifier(Modifier::DIM),
-                )),
+                .title_bottom(Line::styled(" cualquier tecla cierra ", th.muted())),
         ),
         r,
     );
@@ -805,6 +799,12 @@ pub(crate) mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
+    use ratatui::style::Color;
+
+    /// El color de un rol en el tema por defecto (el de los tests).
+    fn role(r: Role) -> Color {
+        Theme::default().color(r)
+    }
 
     pub fn screen(app: &mut App, w: u16, h: u16) -> Buffer {
         let mut term = Terminal::new(TestBackend::new(w, h)).expect("terminal");
@@ -854,7 +854,8 @@ pub(crate) mod tests {
         let buf = screen(&mut app, 60, 12);
         let s = text_of(&buf);
         assert!(s.contains("primero miro el test"), "{s}");
-        // Atenuado: la celda del pensamiento lleva DIM y la del texto no.
+        // Atenuado: la celda del pensamiento lleva el color apagado y la
+        // del texto no.
         let row = s
             .lines()
             .position(|l| l.contains("primero miro"))
@@ -866,9 +867,10 @@ pub(crate) mod tests {
             .nth(row)
             .map(|l| l[..col].chars().count())
             .expect("x");
-        assert!(cell(x, row).modifier.contains(Modifier::DIM));
+        let muted = Theme::default().muted().fg;
+        assert_eq!(Some(cell(x, row).fg), muted);
         let row = s.lines().position(|l| l.trim() == "listo").expect("fila");
-        assert!(!cell(0, row).modifier.contains(Modifier::DIM));
+        assert_ne!(Some(cell(0, row).fg), muted);
     }
 
     #[test]
@@ -917,7 +919,7 @@ pub(crate) mod tests {
             .expect("x");
         assert_eq!(
             buf.cell((x as u16, row as u16)).map(|c| c.fg),
-            Some(Color::Red)
+            Some(role(Role::Danger))
         );
     }
 
@@ -1618,7 +1620,10 @@ pub(crate) mod tests {
         assert!(s.contains("- let x = 1;"), "{s}");
         assert!(s.contains("+ let x = 2;"), "{s}");
         let row = s.lines().position(|l| l.contains("- let x")).expect("fila");
-        assert_eq!(buf.cell((2, row as u16)).map(|c| c.fg), Some(Color::Red));
+        assert_eq!(
+            buf.cell((2, row as u16)).map(|c| c.fg),
+            Some(role(Role::Danger))
+        );
         // Ya en la primera, shift-Tab se queda; Enter otra vez pliega.
         app.on_key(key(KeyCode::BackTab));
         app.on_key(key(KeyCode::Enter));
@@ -1878,11 +1883,11 @@ pub(crate) mod tests {
             "{s}"
         );
         // El paso más largo ocupa las 20 celdas: 17 de modelo, 3 de tools.
-        assert_eq!(cells(&buf, uno, "█", Color::Yellow), 17);
-        assert_eq!(cells(&buf, uno, "▓", Color::Magenta), 3);
+        assert_eq!(cells(&buf, uno, "█", role(Role::Merlin)), 17);
+        assert_eq!(cells(&buf, uno, "▓", role(Role::Tool)), 3);
         // El otro, proporcional y sin tools.
-        assert_eq!(cells(&buf, dos, "█", Color::Yellow), 8);
-        assert_eq!(cells(&buf, dos, "▓", Color::Magenta), 0);
+        assert_eq!(cells(&buf, dos, "█", role(Role::Merlin)), 8);
+        assert_eq!(cells(&buf, dos, "▓", role(Role::Tool)), 0);
     }
 
     #[test]
@@ -2020,12 +2025,13 @@ pub(crate) mod tests {
                 .expect("x");
             buf.cell((x as u16, row as u16)).map(|c| c.fg)
         };
-        assert_eq!(color_of("◦ read"), Some(Color::Blue));
-        assert_eq!(color_of("✎ write"), Some(Color::Yellow));
-        assert_eq!(color_of("⚠ destructive"), Some(Color::Red));
+        assert_eq!(color_of("◦ read"), Some(role(Role::Read)));
+        assert_eq!(color_of("✎ write"), Some(role(Role::Files)));
+        assert_eq!(color_of("⚠ destructive"), Some(role(Role::Danger)));
         // El error, en rojo también en el nombre.
-        assert_eq!(color_of("shell.rm"), Some(Color::Red));
-        assert_eq!(color_of("grep"), Some(Color::Reset));
+        assert_eq!(color_of("shell.rm"), Some(role(Role::Danger)));
+        // Lo normal, con el texto del tema.
+        assert_ne!(color_of("grep"), Some(role(Role::Danger)));
     }
 
     #[test]
@@ -2112,7 +2118,10 @@ pub(crate) mod tests {
             .find("ventana 85")
             .map(|b| line[..b].chars().count())
             .expect("x");
-        assert_eq!(buf.cell((x as u16, 0)).map(|c| c.fg), Some(Color::Red));
+        assert_eq!(
+            buf.cell((x as u16, 0)).map(|c| c.fg),
+            Some(role(Role::Danger))
+        );
         // Una sesión vieja, sin ventana: no se muestra.
         let mut app = App::new(SessionId::from_u128(1));
         timed(&mut app, vec![(1, started(None, None))]);
@@ -2265,5 +2274,30 @@ pub(crate) mod tests {
             "10k eventos: primer cuadro {first:.2} ms, peor de los siguientes {worst:.2} ms (presupuesto 16 ms)"
         );
         assert!(first < 16.0 && worst < 16.0);
+    }
+
+    #[test]
+    fn los_dos_temas_y_sin_color_se_dibujan_y_cambiar_redibuja_una_vez() {
+        use crate::tui::theme::Depth;
+        let mut app = app_with(turn("hola", vec![text("listo")]));
+        let bg = |app: &mut App| screen(app, 60, 10).cell((30, 3)).map(|c| c.bg);
+        let dark = bg(&mut app);
+        app.theme = Theme::new(false, Depth::True);
+        let light = bg(&mut app);
+        assert_ne!(dark, light, "cada tema pinta su fondo");
+        // Cambiar de tema redibuja cada bloque una vez y nada más.
+        assert!(app.laid_out() > 0);
+        screen(&mut app, 60, 10);
+        assert_eq!(app.laid_out(), 0);
+        // Sin color: ninguna celda lleva color y los símbolos siguen.
+        app.theme = Theme::new(true, Depth::None);
+        let buf = screen(&mut app, 60, 20);
+        assert!(
+            buf.content
+                .iter()
+                .all(|c| c.fg == Color::Reset && c.bg == Color::Reset)
+        );
+        let s = text_of(&buf);
+        assert!(s.contains("○ listo") && s.contains("› hola"), "{s}");
     }
 }

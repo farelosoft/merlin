@@ -17,6 +17,8 @@ Un valor que no es válido se rechaza con un mensaje que dice qué se espera.
 | --- | --- | --- |
 | `max-agents` | `3` | Cuántos agentes trabajan a la vez, sumando todas las sesiones y proyectos (de 1 a 32). |
 | `work-window` | `200000` | Tokens de contexto que usa merlin como máximo, aunque el modelo acepte más (de 8000 a 10000000). |
+| `theme` | `auto` | Colores de la TUI: `auto` (según el fondo de tu terminal), `oscuro` o `claro`. Ver [tui.md](tui.md#colores-y-tema). |
+| `tui-detail` | `simple` | Cómo cuenta la TUI lo que hace merlin: `simple` (frases en español) o `detallado` (nombre de la tool, argumentos y comando). |
 
 ## `max-agents`: cuántos agentes a la vez
 

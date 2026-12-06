@@ -25,6 +25,8 @@ pollster.workspace = true
 serde_json.workspace = true
 ratatui.workspace = true
 unicode-width.workspace = true
+# Preguntar el fondo a la terminal (OSC 11) esperando como mucho 100 ms.
+rustix = { workspace = true, features = ["event"] }
 
 [dev-dependencies]
 tempfile.workspace = true

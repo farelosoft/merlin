@@ -12,6 +12,37 @@ merlin --session <id>       # abre una sesión que ya existe (ver `merlin sessio
 
 Si el daemon no está corriendo, `merlin` lo levanta (ver [daemon.md](daemon.md)).
 
+## Colores y tema
+
+Cada color quiere decir una sola cosa en toda la TUI:
+
+| Color | Quiere decir |
+| --- | --- |
+| Violeta | Merlin (el modelo): sus mensajes y su tiempo |
+| Turquesa | Herramientas corriendo y su tiempo |
+| Ámbar | **Te toca a ti**: un permiso, un mensaje o una decisión |
+| Rojo | Peligro: algo destructivo, un error, líneas quitadas |
+| Verde | Listo: éxito, líneas nuevas, memoria cómoda |
+| Azul | Lecturas y datos |
+| Rosa | Archivos y consumo |
+| Naranja | Pausa y advertencias |
+
+El color nunca va solo: cada estado lleva su símbolo (`◦ ✎ ⚠ ● ◆ ◇ ⏸ ✓ ✗`),
+así que se entiende igual sin colores.
+
+```sh
+merlin config set theme auto     # por defecto: según el fondo de tu terminal
+merlin config set theme oscuro
+merlin config set theme claro
+```
+
+- Con `auto`, al abrir, merlin le pregunta a la terminal de qué color es su
+  fondo y espera como mucho 100 ms. Si no responde, mira la variable
+  `COLORFGBG`; si tampoco está, usa el tema oscuro.
+- Si tu terminal dice que tiene color de 24 bits (`COLORTERM=truecolor`), se
+  usan los colores exactos; si no, los más parecidos de la paleta de 256.
+- Con `NO_COLOR=1` no hay colores: solo negrita, video inverso y símbolos.
+
 ## Qué se ve
 
 ```text
