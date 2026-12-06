@@ -10,7 +10,7 @@ use super::picker;
 use super::render::{Group, Layout, Opts, View, group_at};
 use super::render::{activity_line, duration, tokens, usage};
 use super::theme::{Role, Theme};
-use super::transcript::{Block as Item, Phase, ToolCard, Transcript, Who};
+use super::transcript::{Block as Item, PauseCard, Phase, ToolCard, Transcript, Who};
 use merlin_domain::Project;
 use merlin_domain::SessionId;
 use merlin_domain::settings::{self, Detail};
@@ -622,6 +622,12 @@ impl App {
         {
             let why = self.transcript.reason_before(i);
             permission(f, body, card, why, &th);
+        } else if !self.help
+            && self.picker.is_none()
+            && self.input.is_empty()
+            && let Some(p) = self.transcript.pending_pause()
+        {
+            pause(f, body, p, &th);
         }
         if self.help {
             help(f, body, &th);
@@ -1044,6 +1050,82 @@ fn permission(f: &mut Frame<'_>, area: Rect, c: &ToolCard, why: Option<&str>, th
     );
 }
 
+/// La pausa al 85 %: en qué se fue la memoria y qué cuesta cada opción.
+fn pause(f: &mut Frame<'_>, area: Rect, p: &PauseCard, th: &Theme) {
+    use super::render::wrap;
+    let w = area.width.saturating_sub(4).clamp(20, 76);
+    let inner = usize::from(w.saturating_sub(4));
+    let pct = p.used.saturating_mul(100) / u64::from(p.window.max(1));
+    let mut lines: Vec<Line<'static>> = wrap(
+        &format!("La memoria de trabajo llegó al {pct} %: Merlin se detuvo para preguntarte."),
+        inner,
+        th.strong(),
+    );
+    lines.push(Line::default());
+    lines.push(panel::memory_bar(p.parts, p.used, p.window, inner, th));
+    lines.push(Line::styled(
+        format!(
+            "{} de {} tokens",
+            tokens(p.used),
+            tokens(u64::from(p.window))
+        ),
+        th.muted(),
+    ));
+    if let Some(parts) = &p.parts {
+        lines.extend(panel::legend(parts, th));
+    }
+    lines.push(Line::default());
+    let option = |key: &'static str, role: Role, what: String| {
+        let mut out = vec![Line::from(Span::styled(key, th.fill(role)))];
+        out.extend(wrap(&what, inner, th.muted()));
+        out
+    };
+    match p.extend_to {
+        Some(n) => lines.extend(option(
+            " a  Ampliar ",
+            Role::You,
+            format!(
+                "Sigue con una ventana de {}. Cada paso más reenvía {} tokens o más: cuesta más.",
+                tokens(u64::from(n)),
+                tokens(p.used)
+            ),
+        )),
+        None => lines.extend(wrap(
+            "Ampliar no se puede: ya es la ventana del modelo.",
+            inner,
+            th.muted(),
+        )),
+    }
+    lines.push(Line::default());
+    lines.extend(option(
+        " t  Terminar ",
+        Role::Paused,
+        "Los cambios quedan. Para seguir, abre una sesión nueva.".into(),
+    ));
+    let h = u16::try_from(lines.len() + 2)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let r = Rect::new(
+        area.x + (area.width.saturating_sub(w)) / 2,
+        area.y + area.height.saturating_sub(h),
+        w.min(area.width),
+        h,
+    );
+    clear(f, r, th);
+    f.render_widget(
+        Paragraph::new(lines).block(
+            rounded(th)
+                .border_style(th.text(Role::Paused))
+                .padding(ratatui::widgets::Padding::horizontal(1))
+                .title(Span::styled(
+                    " ⏸ Pausa: decide cómo seguir ",
+                    th.fill(Role::Paused),
+                )),
+        ),
+        r,
+    );
+}
+
 /// Un bloque con borde redondeado.
 fn rounded(th: &Theme) -> Block<'static> {
     Block::new()
@@ -1398,6 +1480,7 @@ pub(crate) mod tests {
                 cache_read,
                 cache_write: 0,
             },
+            parts: None,
         }
     }
 
@@ -2543,6 +2626,7 @@ pub(crate) mod tests {
                         used: 180_000,
                         window: 200_000,
                         extend_to,
+                        parts: None,
                     },
                 ),
             ],
@@ -2555,6 +2639,20 @@ pub(crate) mod tests {
         let s = SessionId::from_u128(1);
         let mut app = paused_app(Some(400_000));
         assert!(status_of(&mut app).starts_with("◇ pausado: decide"));
+        // La ventana de la pausa, encima.
+        let all = text_of(&screen(&mut app, 99, 30));
+        assert!(all.contains("⏸ Pausa: decide cómo seguir"), "{all}");
+        assert!(all.contains("llegó al 90 %"), "{all}");
+        assert!(all.contains("180,0k de 200,0k tokens"), "{all}");
+        assert!(
+            all.contains("a  Ampliar") && all.contains("t  Terminar"),
+            "{all}"
+        );
+        assert!(all.contains("Sigue con una ventana de 400,0k"), "{all}");
+        // Un evento viejo, sin desglose: la barra va entera y sin leyenda.
+        assert!(all.contains("████") && !all.contains("■ archivos"), "{all}");
+        // Escribiendo, se aparta y queda la tarjeta de siempre.
+        typed(&mut app, "x");
         let all = text_of(&screen(&mut app, 99, 16));
         assert!(
             all.contains("⏸ pausa: el contexto llegó al 90 % de la ventana de trabajo (180,0k de 200,0k tokens)"),
@@ -2564,6 +2662,8 @@ pub(crate) mod tests {
             all.contains("a amplía a 400,0k: cada paso más reenvía 180,0k tokens o más"),
             "{all}"
         );
+        app.on_key(key(KeyCode::Backspace));
+        let all = text_of(&screen(&mut app, 99, 30));
         assert!(all.contains("a amplía · t termina · Esc cancela"), "{all}");
         assert!(
             now_line(&mut app, 5)
@@ -2889,6 +2989,7 @@ pub(crate) mod tests {
                 content: vec![text("Hay archivos viejos en target que ocupan 3 GB.")],
                 stop: StopReason::ToolUse,
                 usage: Usage::default(),
+                parts: None,
             },
             Event::ToolCallProposed {
                 turn: TurnId::new(1),

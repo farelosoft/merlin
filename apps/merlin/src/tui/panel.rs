@@ -6,6 +6,7 @@
 use super::render::{bar, duration, tokens, usage};
 use super::theme::{Role, Theme};
 use super::transcript::Transcript;
+use merlin_protocol::ContextParts;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use std::collections::BTreeMap;
@@ -33,21 +34,24 @@ pub fn lines(t: &Transcript, width: u16, th: &Theme) -> Vec<Line<'static>> {
             let used = t.stats.context;
             let pct = used.saturating_mul(100) / u64::from(window);
             let role = memory_role(pct);
-            let full = usize::try_from(pct.min(100)).unwrap_or(100) * bar_w / 100;
-            out.push(Line::from(vec![
-                Span::raw(" "),
-                Span::styled("█".repeat(full), th.text(role)),
-                Span::styled("░".repeat(bar_w - full), dim),
-                Span::styled(
-                    format!(" {pct} %"),
-                    th.text(role).add_modifier(Modifier::BOLD),
-                ),
-            ]));
+            let mut bar = memory_bar(t.stats.parts, used, window, bar_w, th);
+            bar.spans.insert(0, Span::raw(" "));
+            bar.spans.push(Span::styled(
+                format!(" {pct} %"),
+                th.text(role).add_modifier(Modifier::BOLD),
+            ));
+            out.push(bar);
             out.push(Line::raw(format!(
                 " {} de {} tokens",
                 tokens(used),
                 tokens(u64::from(window))
             )));
+            if let Some(p) = t.stats.parts {
+                out.extend(legend(&p, th).into_iter().map(|mut l| {
+                    l.spans.insert(0, Span::raw(" "));
+                    l
+                }));
+            }
             out.push(Line::styled(" al 85 % Merlin para y te pregunta", dim));
         }
         None => out.push(Line::styled(" sin ventana de trabajo", dim)),
@@ -123,6 +127,67 @@ pub fn lines(t: &Transcript, width: u16, th: &Theme) -> Vec<Line<'static>> {
     files(&mut out, "Escritos", "✎", Role::Files, &to.written, w, th);
     files(&mut out, "Leídos", "◦", Role::Read, &to.read, w, th);
     out
+}
+
+/// Las partes de la memoria, con su color y nombre.
+pub fn part_list(p: &ContextParts) -> [(u64, Role, &'static str); 4] {
+    [
+        (p.files, Role::Files, "archivos"),
+        (p.conversation, Role::Merlin, "conversación"),
+        (p.commands, Role::Tool, "comandos"),
+        (p.instructions, Role::Read, "instrucciones"),
+    ]
+}
+
+/// La barra de la memoria de trabajo en `width` celdas para toda la
+/// ventana: partida por partes si se conocen; si no, entera.
+pub fn memory_bar(
+    parts: Option<ContextParts>,
+    used: u64,
+    window: u32,
+    width: usize,
+    th: &Theme,
+) -> Line<'static> {
+    let window = u64::from(window.max(1));
+    let cells = |n: u64| usize::try_from(n.min(window) * width as u64 / window).unwrap_or(width);
+    let full = cells(used);
+    let mut spans = Vec::new();
+    match parts {
+        Some(p) => {
+            let mut drawn = 0;
+            for (n, role, _) in part_list(&p) {
+                let c = cells(n).min(full - drawn);
+                drawn += c;
+                spans.push(Span::styled("█".repeat(c), th.text(role)));
+            }
+            // Lo que se perdió en el redondeo, del color de la conversación.
+            spans.push(Span::styled(
+                "█".repeat(full - drawn),
+                th.text(Role::Merlin),
+            ));
+        }
+        None => spans.push(Span::styled(
+            "█".repeat(full),
+            th.text(memory_role(used * 100 / window)),
+        )),
+    }
+    spans.push(Span::styled("░".repeat(width - full), th.muted()));
+    Line::from(spans)
+}
+
+/// La leyenda de las partes, de a dos por línea.
+pub fn legend(p: &ContextParts, th: &Theme) -> Vec<Line<'static>> {
+    part_list(p)
+        .chunks(2)
+        .map(|pair| {
+            let mut spans = Vec::new();
+            for (n, role, name) in pair {
+                spans.push(Span::styled("■ ", th.text(*role)));
+                spans.push(Span::styled(format!("{name} {}  ", tokens(*n)), th.muted()));
+            }
+            Line::from(spans)
+        })
+        .collect()
 }
 
 /// El color de la memoria: cómoda, cerca del corte o pasada.

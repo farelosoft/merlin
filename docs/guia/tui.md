@@ -191,12 +191,32 @@ sigue a la vista.
 
 Cuando el contexto llega al 85 % de la ventana de trabajo
 ([configuracion.md](configuracion.md)), el turno **se pausa** antes de
-seguir y te pregunta:
+seguir y te pregunta en una ventana encima de la conversación:
 
 ```text
-⏸ pausa: el contexto llegó al 90 % de la ventana de trabajo (180,0k de 200,0k tokens)
-  a amplía a 400,0k: cada paso más reenvía 180,0k tokens o más · t termina el turno (sigue en una sesión nueva)
+╭ ⏸ Pausa: decide cómo seguir ─────────────────────────────────╮
+│ La memoria de trabajo llegó al 90 %: Merlin se detuvo para   │
+│ preguntarte.                                                 │
+│                                                              │
+│ ████████████████████████████████████████████████████░░░░░░░  │
+│ 180,0k de 200,0k tokens                                      │
+│ ■ archivos 80,0k  ■ conversación 52,0k                       │
+│ ■ comandos 38,0k  ■ instrucciones 10,0k                      │
+│                                                              │
+│  a  Ampliar                                                  │
+│ Sigue con una ventana de 400,0k. Cada paso más reenvía       │
+│ 180,0k tokens o más: cuesta más.                             │
+│                                                              │
+│  t  Terminar                                                 │
+│ Los cambios quedan. Para seguir, abre una sesión nueva.      │
+╰──────────────────────────────────────────────────────────────╯
 ```
+
+La barra está partida por lo que ocupa la memoria: **archivos** que leyó,
+**conversación** (tus mensajes y los de Merlin), salidas de **comandos** e
+**instrucciones** (las de merlin, la guía del repo y las tools). El panel
+lateral muestra lo mismo mientras trabaja. En sesiones viejas, sin ese dato,
+la barra va entera.
 
 - `a` **amplía**: la ventana se duplica (sin pasar la del modelo) y el turno
   sigue desde donde estaba. Cada paso de ahí en adelante reenvía al menos
@@ -204,7 +224,8 @@ seguir y te pregunta:
 - `t` **termina** el turno sin error. Lo que el agente había pedido hacer no
   corre. Para seguir con la tarea, abre una sesión nueva (`merlin`).
 - `Esc` cancela el turno, como siempre.
-- `a` y `t` solo deciden con la caja de texto vacía; escribiendo, son letras.
+- `a` y `t` solo deciden con la caja de texto vacía; escribiendo, son letras
+  y la ventana se aparta (la pregunta sigue en la conversación).
 - Si la ventana ya es la del modelo, no hay a dónde ampliar: solo queda `t`.
 - Nadie amplía solo: si cierras la TUI, la pausa espera. Al volver (o desde
   otra terminal) la ves igual y la puedes resolver. En el selector de

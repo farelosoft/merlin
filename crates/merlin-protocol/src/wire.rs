@@ -685,6 +685,7 @@ mod bench {
             }],
             stop: merlin_ports::StopReason::EndTurn,
             usage: merlin_domain::Usage::default(),
+            parts: None,
         };
         let payload = ev.encode().expect("encode");
         let frames: Vec<EventFrame> = (1..=10_000)

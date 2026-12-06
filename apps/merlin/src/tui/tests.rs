@@ -388,6 +388,7 @@ fn seeded_turn(n: u32) -> Vec<Event> {
             cache_read: 8_000,
             cache_write: 0,
         },
+        parts: None,
     };
     vec![
         Event::TurnStarted {
@@ -939,10 +940,12 @@ fn la_pausa_llega_a_la_tui_y_t_termina_el_turno() {
     let (mut a, mut tx, inbox) = d.open(None);
     type_and_send(&mut a, &mut tx, LLENA);
     until(&mut a, &inbox, |a| a.transcript.pending_pause().is_some());
-    let s = text_of(&screen(&mut a, 120, 20));
+    let s = text_of(&screen(&mut a, 120, 30));
     // La ventana del modelo falso es 100k: no hay a dónde ampliar.
-    assert!(s.contains("⏸ pausa: el contexto llegó al 90 %"), "{s}");
+    assert!(s.contains("⏸ Pausa: decide cómo seguir"), "{s}");
     assert!(s.contains("ya es la ventana del modelo"), "{s}");
+    // El desglose llega del núcleo y se ve con su leyenda.
+    assert!(s.contains("■ instrucciones"), "{s}");
     press(&mut a, &mut tx, KeyCode::Char('t'));
     until_turns(&mut a, &inbox, 1);
     let s = text_of(&screen(&mut a, 120, 20));
