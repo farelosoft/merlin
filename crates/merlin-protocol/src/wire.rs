@@ -251,6 +251,9 @@ pub struct SessionInfo {
     pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// La rama de git del workspace, si es un repo (v1, opcional).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 impl ClientMsg {
@@ -499,6 +502,7 @@ mod tests {
                         title: Some("arregla el test".into()),
                         project: Some("pagos".into()),
                         task: Some("HU-12".into()),
+                        branch: Some("victorfrl/feat/12".into()),
                     },
                     SessionInfo {
                         session: sid(),
@@ -511,6 +515,7 @@ mod tests {
                         title: None,
                         project: None,
                         task: None,
+                        branch: None,
                     },
                 ],
             },

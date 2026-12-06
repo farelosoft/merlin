@@ -10,7 +10,7 @@ use super::picker;
 use super::render::{Layout, Opts, View};
 use super::render::{activity_line, duration, tokens, usage};
 use super::theme::{Role, Theme};
-use super::transcript::{Block as Item, Phase, Transcript};
+use super::transcript::{Block as Item, Phase, Transcript, Who};
 use merlin_domain::Project;
 use merlin_domain::SessionId;
 use merlin_ports::Offset;
@@ -20,11 +20,14 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout as Split, Position, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use std::collections::HashSet;
 
 /// Desde este ancho el panel va al lado de la conversación; con menos, encima.
 const WIDE: u16 = 100;
+
+/// Desde este ancho la franja del turno dice «¿Quién tiene el turno?».
+const STRIP_LABEL: u16 = 140;
 
 /// Filas de texto que la caja muestra como mucho; más, y se desplaza.
 const INPUT_ROWS: usize = 6;
@@ -440,16 +443,23 @@ impl App {
 
     pub fn draw(&mut self, f: &mut Frame<'_>) {
         let th = self.theme;
-        f.render_widget(Block::new().style(th.base()), f.area());
-        let width = usize::from(f.area().width.saturating_sub(2));
+        let area = f.area();
+        f.render_widget(Block::new().style(th.base()), area);
+        let width = usize::from(area.width.saturating_sub(2));
         let (rows, (crow, ccol)) = self.input.rows(width);
         let shown_rows = rows.len().clamp(1, INPUT_ROWS);
-        let [head, body, input] = Split::vertical([
+        let [head, strip, body, input, foot] = Split::vertical([
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(1),
             Constraint::Length(u16::try_from(shown_rows + 2).unwrap_or(3)),
+            Constraint::Length(1),
         ])
-        .areas(f.area());
+        .areas(area);
+        f.render_widget(Paragraph::new(self.header(head.width)), head);
+        f.render_widget(Paragraph::new(self.strip(strip.width)), strip);
+        f.render_widget(Paragraph::new(self.status()), foot);
+
         // El selector: a la izquierda si hay ancho; si no, encima.
         let (body, picker_area) = match self.picker {
             None => (body, None),
@@ -464,34 +474,22 @@ impl App {
                 (body, Some(Rect::new(body.x, body.y, w, body.height)))
             }
         };
-        // El panel: al lado si hay ancho; si no, encima, a la derecha.
-        let (body, panel_area) = match self.panel {
-            false => (body, None),
-            true if body.width >= WIDE => {
+        // El panel: con ancho, al lado y abierto salvo que lo cierres; sin
+        // ancho, encima y solo si lo abres.
+        let wide = area.width >= WIDE;
+        let (body, panel_area) = match (wide, self.panel) {
+            (true, false) => {
                 let [conv, side] =
                     Split::horizontal([Constraint::Min(1), Constraint::Length(panel::WIDTH)])
                         .areas(body);
                 (conv, Some(side))
             }
-            true => {
+            (false, true) => {
                 let w = panel::WIDTH.min(body.width);
                 let over = Rect::new(body.x + body.width - w, body.y, w, body.height);
                 (body, Some(over))
             }
-        };
-        // Con un turno en curso, la última línea dice quién lo tiene.
-        let activity = self
-            .transcript
-            .activity()
-            .map(|a| activity_line(&a, self.now_ms, &th));
-        let body = match activity {
-            Some(line) if body.height > 2 => {
-                let [conv, now] =
-                    Split::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(body);
-                f.render_widget(Paragraph::new(line), now);
-                conv
-            }
-            _ => body,
+            _ => (body, None),
         };
 
         self.page = usize::from(body.height);
@@ -525,7 +523,6 @@ impl App {
             self.scroll = self.scroll.min(m);
         }
         f.render_widget(Paragraph::new(lines), body);
-        f.render_widget(Paragraph::new(self.status()), head);
 
         // Se ven las filas alrededor del cursor.
         let first = (crow + 1).saturating_sub(shown_rows);
@@ -535,16 +532,16 @@ impl App {
             .take(shown_rows)
             .map(Line::from)
             .collect();
-        let mut boxed = Block::new()
-            .borders(Borders::ALL)
-            .border_style(th.text(Role::You));
+        let mut boxed = rounded(&th)
+            .border_style(th.text(Role::You))
+            .title(Span::styled(" Tu mensaje ", th.fill(Role::You)));
         if let Some(n) = &self.notice {
-            boxed = boxed.title(Line::styled(format!(" {n} "), th.text(Role::Danger)));
+            boxed = boxed.title(Span::styled(format!(" {n} "), th.fill(Role::Danger)));
         } else if let Some(t) = &self.tip {
-            boxed = boxed.title(Line::styled(format!(" {t} "), th.fill(Role::You)));
+            boxed = boxed.title(Span::styled(format!(" {t} "), th.text(Role::You)));
         }
         f.render_widget(
-            Paragraph::new(text).block(boxed.title_bottom(Line::styled(self.hint(), th.muted()))),
+            Paragraph::new(text).block(boxed.title_bottom(self.hint_line())),
             input,
         );
         let x = input.x + 1 + u16::try_from(ccol).unwrap_or(0);
@@ -553,21 +550,20 @@ impl App {
 
         if let Some(r) = picker_area {
             let rows = picker::rows(&self.sessions, &self.projects);
-            let inner = usize::from(r.height.saturating_sub(1));
+            let inner = usize::from(r.height.saturating_sub(2));
             clear(f, r, &th);
             f.render_widget(
                 Paragraph::new(picker::lines(
                     &rows,
                     self.picker.flatten(),
                     self.session,
-                    r.width,
+                    r.width.saturating_sub(1),
                     inner,
                     &th,
                 ))
                 .block(
-                    Block::new()
-                        .borders(Borders::RIGHT | Borders::BOTTOM)
-                        .border_style(th.border())
+                    rounded(&th)
+                        .title(Span::styled(" Sesiones ", th.fill(Role::Files)))
                         .title_bottom(Line::styled(
                             format!(" ↑↓ elige · {} abre · {} ", keys::ENTER, keys::ESC),
                             th.muted(),
@@ -582,6 +578,7 @@ impl App {
                 Paragraph::new(panel::lines(&self.transcript, r.width, &th)).block(
                     Block::new()
                         .borders(Borders::LEFT)
+                        .border_type(BorderType::Rounded)
                         .border_style(th.border()),
                 ),
                 r,
@@ -592,24 +589,183 @@ impl App {
         }
     }
 
-    /// Las 2–3 teclas que sirven ahora, en el borde de la caja.
-    fn hint(&self) -> String {
-        use keys::{ALT_ENTER, CTRL_P, CTRL_S, CTRL_U, ENTER, ESC, SHIFT_TAB, TAB};
-        let empty = self.input.is_empty();
-        if self.transcript.pending_pause().is_some() && empty {
-            format!(" a amplía · t termina · {ESC} cancela el turno · ? ayuda ")
-        } else if self.transcript.pending_approval().is_some() && empty {
-            format!(" y aprueba · n niega · {ESC} cancela el turno · ? ayuda ")
-        } else if self.selected.is_some() {
-            format!(" {ENTER} despliega o pliega · {TAB}/{SHIFT_TAB} otra tool · {ESC} vuelve ")
-        } else if !empty {
-            format!(" {ENTER} envía · {ALT_ENTER} nueva línea · {CTRL_U} borra la línea ")
-        } else if self.transcript.queued.is_some() && empty {
-            format!(" {ESC} lo saca de la cola · ? ayuda ")
-        } else if self.transcript.running {
-            format!(" {ENTER} encola · {ESC} cancela el turno · ? ayuda ")
+    /// Logo, pestañas y etiquetas de proyecto, rama y modelo.
+    fn header(&self, width: u16) -> Line<'static> {
+        let th = &self.theme;
+        let waiting = self
+            .sessions
+            .iter()
+            .filter(|s| s.session != self.session && s.live && (s.approval || s.paused))
+            .count();
+        let mut left = vec![
+            Span::styled(" ◆ merlin ", th.fill(Role::Merlin)),
+            Span::raw(" "),
+        ];
+        for (i, name) in ["Conversación", "Actividad", "Archivos", "Sesiones"]
+            .iter()
+            .enumerate()
+        {
+            let st = if i == 0 {
+                th.strong().add_modifier(Modifier::UNDERLINED)
+            } else {
+                th.muted()
+            };
+            left.push(Span::styled(format!(" {} {name} ", i + 1), st));
+            if i == 3 && waiting > 0 {
+                left.push(Span::styled(
+                    format!(
+                        " {waiting} te {} ",
+                        if waiting == 1 { "espera" } else { "esperan" }
+                    ),
+                    th.fill(Role::You),
+                ));
+            }
+        }
+        let h = &self.transcript.header;
+        let info = self.sessions.iter().find(|s| s.session == self.session);
+        let mut right: Vec<Span<'static>> = Vec::new();
+        let mut tag = |text: String, role: Role| {
+            right.push(Span::raw(" "));
+            right.push(Span::styled(
+                format!(" {text} "),
+                th.tint(role).patch(th.text(role)),
+            ));
+        };
+        if let Some(p) = h
+            .project
+            .clone()
+            .or_else(|| info.and_then(|i| i.project.clone()))
+        {
+            tag(p, Role::Files);
+        }
+        if let Some(b) = info.and_then(|i| i.branch.clone()) {
+            tag(format!("⎇ {b}"), Role::Read);
+        }
+        if let Some(task) = &h.task {
+            tag(task.clone(), Role::Paused);
+        }
+        if !h.model.is_empty() {
+            tag(h.model.clone(), Role::Merlin);
+        }
+        spread(left, right, usize::from(width))
+    }
+
+    /// «¿Quién tiene el turno?» Merlin → Herramienta → Tú, con la etapa
+    /// activa rellena con su color, y qué pasa ahora con su reloj.
+    fn strip(&self, width: u16) -> Line<'static> {
+        let th = &self.theme;
+        let t = &self.transcript;
+        let activity = t.activity();
+        let active = match activity.map(|a| a.who) {
+            Some(Who::Model) => Some(Role::Merlin),
+            Some(Who::Tool { .. }) => Some(Role::Tool),
+            Some(Who::Approval(_) | Who::Paused(_)) => Some(Role::You),
+            Some(Who::Queued(_)) => None,
+            None if t.phase() == Phase::Interrupted => None,
+            None => Some(Role::You),
+        };
+        let mut spans = Vec::new();
+        if width >= STRIP_LABEL {
+            spans.push(Span::styled(" ¿Quién tiene el turno? ", th.muted()));
         } else {
-            format!(" {ENTER} envía · {TAB} tools · {CTRL_S} sesiones · {CTRL_P} panel · ? ayuda ")
+            spans.push(Span::raw(" "));
+        }
+        for (i, (name, role)) in [
+            ("Merlin", Role::Merlin),
+            ("Herramienta", Role::Tool),
+            ("Tú", Role::You),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i > 0 {
+                spans.push(Span::styled(" → ", th.muted()));
+            }
+            let st = if active == Some(role) {
+                th.fill(role)
+            } else {
+                th.muted()
+            };
+            spans.push(Span::styled(format!(" {name} "), st));
+        }
+        spans.push(Span::raw("  "));
+        match activity {
+            Some(a) => spans.extend(activity_line(&a, self.now_ms, th).spans),
+            None if t.phase() == Phase::Interrupted => spans.push(Span::styled(
+                "el turno quedó interrumpido: escribe para seguir",
+                th.text(Role::Danger),
+            )),
+            None => spans.push(Span::styled(
+                "te toca: escribe un mensaje",
+                th.text(Role::You),
+            )),
+        }
+        Line::from(spans)
+    }
+
+    /// Las teclas que sirven ahora, con su color según lo que hacen.
+    fn hint_line(&self) -> Line<'static> {
+        let th = &self.theme;
+        let mut spans = vec![Span::raw(" ")];
+        for (i, (k, what, role)) in self.hint().into_iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(" · ", th.muted()));
+            }
+            spans.push(Span::styled(k, th.text(role).add_modifier(Modifier::BOLD)));
+            spans.push(Span::styled(format!(" {what}"), th.muted()));
+        }
+        spans.push(Span::raw(" "));
+        Line::from(spans)
+    }
+
+    /// Las 2–4 teclas que sirven ahora: tecla, qué hace y su color.
+    fn hint(&self) -> Vec<(String, &'static str, Role)> {
+        use keys::{ALT_ENTER, CTRL_P, CTRL_S, CTRL_U, ENTER, ESC, SHIFT_TAB, TAB};
+        let k = |s: &str| s.to_owned();
+        let empty = self.input.is_empty();
+        let help = (k("?"), "ayuda", Role::Read);
+        if self.transcript.pending_pause().is_some() && empty {
+            vec![
+                (k("a"), "amplía", Role::You),
+                (k("t"), "termina", Role::Paused),
+                (k(ESC), "cancela el turno", Role::Danger),
+                help,
+            ]
+        } else if self.transcript.pending_approval().is_some() && empty {
+            vec![
+                (k("y"), "aprueba", Role::Done),
+                (k("n"), "niega", Role::Danger),
+                (k(ESC), "cancela el turno", Role::Danger),
+                help,
+            ]
+        } else if self.selected.is_some() {
+            vec![
+                (k(ENTER), "despliega o pliega", Role::You),
+                (format!("{TAB}/{SHIFT_TAB}"), "otra tool", Role::Tool),
+                (k(ESC), "vuelve", Role::Read),
+            ]
+        } else if !empty {
+            vec![
+                (k(ENTER), "envía", Role::You),
+                (k(ALT_ENTER), "nueva línea", Role::Read),
+                (k(CTRL_U), "borra la línea", Role::Danger),
+            ]
+        } else if self.transcript.queued.is_some() {
+            vec![(k(ESC), "lo saca de la cola", Role::Danger), help]
+        } else if self.transcript.running {
+            vec![
+                (k(ENTER), "encola", Role::You),
+                (k(ESC), "cancela el turno", Role::Danger),
+                help,
+            ]
+        } else {
+            vec![
+                (k(ENTER), "envía", Role::You),
+                (k(TAB), "tools", Role::Tool),
+                (k(CTRL_S), "sesiones", Role::Files),
+                (k(CTRL_P), "panel", Role::Merlin),
+                help,
+            ]
         }
     }
 
@@ -675,25 +831,12 @@ impl App {
                 Span::styled("desconectado, reconectando…", th.text(Role::Danger))
             }
         });
-        spans.push(sep());
-        let h = &t.header;
         let id = self.session.to_string();
         let short = id
             .get(id.len().saturating_sub(8)..)
             .unwrap_or(&id)
             .to_owned();
-        let mut who = if h.model.is_empty() {
-            short
-        } else {
-            format!("{} · {short}", h.model)
-        };
-        if let Some(p) = &h.project {
-            who.push_str(&format!(" · {p}"));
-        }
-        if let Some(task) = &h.task {
-            who.push_str(&format!(" · {task}"));
-        }
-        spans.push(Span::styled(who, dim));
+        spans.push(Span::styled(format!(" · sesión {short}"), dim));
         if self.scroll > 0 {
             spans.push(Span::styled(
                 format!(" · ↑{} (End vuelve)", self.scroll),
@@ -764,6 +907,25 @@ fn help_rows() -> Vec<(String, String)> {
     ]
 }
 
+/// Un bloque con borde redondeado.
+fn rounded(th: &Theme) -> Block<'static> {
+    Block::new()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(th.border())
+}
+
+/// `left` y, si cabe, `right` pegado al borde derecho.
+fn spread(mut left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
+    let lw: usize = left.iter().map(Span::width).sum();
+    let rw: usize = right.iter().map(Span::width).sum();
+    if lw + rw < width {
+        left.push(Span::raw(" ".repeat(width - lw - rw)));
+        left.extend(right);
+    }
+    Line::from(left)
+}
+
 /// Borra un área para dibujar encima, con el fondo del tema.
 fn clear(f: &mut Frame<'_>, r: Rect, th: &Theme) {
     f.render_widget(Clear, r);
@@ -808,10 +970,8 @@ fn help(f: &mut Frame<'_>, area: Rect, th: &Theme) {
     clear(f, r, th);
     f.render_widget(
         Paragraph::new(lines).block(
-            Block::new()
-                .borders(Borders::ALL)
-                .border_style(th.border())
-                .title(" teclas ")
+            rounded(th)
+                .title(Span::styled(" Teclas ", th.fill(Role::Read)))
                 .title_bottom(Line::styled(" cualquier tecla cierra ", th.muted())),
         ),
         r,
@@ -886,13 +1046,13 @@ pub(crate) mod tests {
                 text("listo"),
             ],
         ));
-        let s = text_of(&screen(&mut app, 60, 12));
+        let s = text_of(&screen(&mut app, 60, 16));
         assert!(s.contains("▸ pensamiento · 1 líneas"), "{s}");
         assert!(!s.contains("primero miro"), "{s}");
         assert!(s.contains("listo"));
 
         app.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
-        let buf = screen(&mut app, 60, 12);
+        let buf = screen(&mut app, 60, 16);
         let s = text_of(&buf);
         assert!(s.contains("primero miro el test"), "{s}");
         // Atenuado: la celda del pensamiento lleva el color apagado y la
@@ -1077,7 +1237,7 @@ pub(crate) mod tests {
 
     fn status_of(app: &mut App) -> String {
         let s = text_of(&screen(app, 220, 8));
-        s.lines().next().unwrap_or_default().trim_end().to_owned()
+        s.lines().last().unwrap_or_default().trim_end().to_owned()
     }
 
     fn responded(step: u32, input: u64, cache_read: u64, output: u64) -> Event {
@@ -1118,13 +1278,18 @@ pub(crate) mod tests {
         let s = status_of(&mut app);
         assert!(s.starts_with("○ listo"), "{s}");
         assert!(
-            s.contains(&format!(
-                "gemini-4-hydrogen · {} · pagos · HU-12",
-                &id[id.len() - 8..]
-            )),
+            s.contains(&format!("sesión {}", &id[id.len() - 8..])),
             "{s}"
         );
         assert!(s.contains("conectado"), "{s}");
+        // Proyecto, tarea y modelo, como etiquetas en la cabecera.
+        let screen_text = text_of(&screen(&mut app, 120, 10));
+        let head = screen_text.lines().next().unwrap_or_default();
+        assert!(head.contains("1 Conversación"), "{head}");
+        assert!(
+            head.contains(" pagos   HU-12   gemini-4-hydrogen "),
+            "{head}"
+        );
     }
 
     #[test]
@@ -1328,8 +1493,8 @@ pub(crate) mod tests {
     /// La línea justo encima de la caja de texto en el instante `now`.
     fn now_line(app: &mut App, now: u64) -> String {
         app.tick(now);
-        let s = text_of(&screen(app, 100, 12));
-        s.lines().nth(12 - 4).unwrap_or_default().trim().to_owned()
+        let s = text_of(&screen(app, 139, 12));
+        s.lines().nth(1).unwrap_or_default().trim().to_owned()
     }
 
     fn proposed(call: ToolCallId, decision: Decision) -> Event {
@@ -1432,7 +1597,7 @@ pub(crate) mod tests {
             ],
         );
         assert!(!app.animating(), "sin turno no se anima ni redibuja");
-        let s = text_of(&screen(&mut app, 100, 12));
+        let s = text_of(&screen(&mut app, 99, 20));
         assert!(!s.contains("pensando ·"), "{s}");
         // modelo: 20 s + 8,997 s + 9 s; tools: 3 ms + 200 ms.
         assert!(
@@ -1792,7 +1957,7 @@ pub(crate) mod tests {
         let mut app = App::new(SessionId::from_u128(1));
         app.on_key(key(KeyCode::Char('?')));
         let s = text_of(&screen(&mut app, 100, 30));
-        assert!(s.contains("teclas"), "{s}");
+        assert!(s.contains("Teclas"), "{s}");
         assert!(
             s.contains(&format!("{} · {}", keys::CTRL_U, keys::CTRL_W)),
             "{s}"
@@ -1824,7 +1989,7 @@ pub(crate) mod tests {
     fn el_borde_cambia_segun_el_momento() {
         let hint = |app: &mut App| {
             let s = text_of(&screen(app, 120, 10));
-            s.lines().last().unwrap_or_default().to_owned()
+            s.lines().rev().nth(1).unwrap_or_default().to_owned()
         };
         let mut app = pidiendo_aprobacion();
         assert!(hint(&mut app).contains("y aprueba · n niega · Esc cancela"));
@@ -1920,7 +2085,7 @@ pub(crate) mod tests {
     #[test]
     fn cada_paso_tiene_su_barra_modelo_contra_tools() {
         let mut app = turno_medido();
-        let buf = screen(&mut app, 100, 20);
+        let buf = screen(&mut app, 99, 30);
         let s = text_of(&buf);
         assert!(
             s.contains("— terminado en 32,0 s · modelo 29,0 s · tools 3,0 s"),
@@ -1964,50 +2129,57 @@ pub(crate) mod tests {
     fn panel_of(s: &str) -> Vec<String> {
         s.lines()
             .skip(1)
-            .filter_map(|l| l.split_once('│').map(|(_, r)| r.trim_end().to_owned()))
+            .filter_map(|l| l.split_once('│').map(|(_, r)| r.trim().to_owned()))
             .collect()
     }
 
     #[test]
-    fn ctrl_p_abre_el_panel_al_lado_con_pasos_sesion_y_archivos() {
+    fn con_ancho_el_panel_va_al_lado_y_ctrl_p_lo_cierra() {
         let mut app = turno_medido();
-        let s = text_of(&screen(&mut app, 120, 30));
-        assert!(!s.contains("Último turno"), "cerrado: {s}");
-        assert_eq!(app.on_key(ctrl('p')), None);
-        let buf = screen(&mut app, 120, 30);
+        let buf = screen(&mut app, 120, 40);
         let s = text_of(&buf);
         let panel = panel_of(&s);
         assert_eq!(
-            panel.get(..9).unwrap_or_default(),
-            [
-                "Último turno",
-                "paso entrada caché   tiempo",
-                "   1    1,0k   0 %  ██████████▓▓ 23,0 s",
-                "   2    2,0k  90 %  █████        9,0 s",
-                "█ modelo  ▓ tools",
-                "",
-                "Sesión",
-                "  1 turno · 2 pasos",
-                "  ████████████████████████████████████▓▓▓▓",
-            ],
+            panel.get(..3).unwrap_or_default(),
+            ["Memoria de trabajo", "sin ventana de trabajo", ""],
             "{s}"
         );
-        assert!(s.contains("  modelo 29,0 s · tools 3,0 s"), "{s}");
-        assert!(s.contains("Escritos (1)"), "{s}");
-        assert!(s.contains("  src/pagos/cobro.rs"), "{s}");
-        assert!(s.contains("Leídos (1)"), "{s}");
-        assert!(s.contains("  src/main.rs"), "{s}");
+        for want in [
+            "Último turno",
+            "▓ herramientas 3,0 s",
+            "Sesión",
+            "1 turno · 2 pasos",
+            "Merlin 29,0 s · herramientas 3,0 s",
+            "Escritos (1)",
+            "✎ src/pagos/cobro.rs",
+            "Leídos (1)",
+            "◦ src/main.rs",
+        ] {
+            assert!(panel.iter().any(|l| l.contains(want)), "{want}: {panel:?}");
+        }
+        // Los pasos, como una línea que sube y baja.
+        assert!(panel.iter().any(|l| l.starts_with("pasos █")), "{panel:?}");
         // Al lado: la conversación se ajusta al ancho que le queda.
         let x = s
             .lines()
-            .nth(1)
+            .nth(3)
             .and_then(|l| l.find('│').map(|b| l[..b].chars().count()))
             .expect("borde");
         assert_eq!(x, 120 - usize::from(panel::WIDTH));
         assert!(s.contains("✓ fs.read src/main.rs · 2,0 s"), "{s}");
+        assert_eq!(app.on_key(ctrl('p')), None);
+        let s = text_of(&screen(&mut app, 120, 40));
+        assert!(!s.contains("Último turno"), "cerrado: {s}");
         app.on_key(ctrl('p'));
-        let s = text_of(&screen(&mut app, 120, 30));
-        assert!(!s.contains("Último turno"), "{s}");
+        let s = text_of(&screen(&mut app, 120, 40));
+        assert!(s.contains("Último turno"), "{s}");
+    }
+
+    #[test]
+    fn la_memoria_de_trabajo_cambia_de_color_cerca_del_corte() {
+        assert_eq!(panel::memory_role(30), Role::Done);
+        assert_eq!(panel::memory_role(75), Role::Paused);
+        assert_eq!(panel::memory_role(85), Role::Danger);
     }
 
     #[test]
@@ -2170,14 +2342,14 @@ pub(crate) mod tests {
         // Cerca del corte, en rojo.
         timed(&mut app, vec![(4, responded(2, 10_000, 160_000, 10))]);
         let buf = screen(&mut app, 220, 8);
-        let line = text_of(&buf).lines().next().unwrap_or_default().to_owned();
+        let line = text_of(&buf).lines().last().unwrap_or_default().to_owned();
         assert!(line.contains("ventana 85 %"), "{line}");
         let x = line
             .find("ventana 85")
             .map(|b| line[..b].chars().count())
             .expect("x");
         assert_eq!(
-            buf.cell((x as u16, 0)).map(|c| c.fg),
+            buf.cell((x as u16, 7)).map(|c| c.fg),
             Some(role(Role::Danger))
         );
         // Una sesión vieja, sin ventana: no se muestra.
@@ -2233,7 +2405,7 @@ pub(crate) mod tests {
         let s = SessionId::from_u128(1);
         let mut app = paused_app(Some(400_000));
         assert!(status_of(&mut app).starts_with("◇ pausado: decide"));
-        let all = text_of(&screen(&mut app, 120, 16));
+        let all = text_of(&screen(&mut app, 99, 16));
         assert!(
             all.contains("⏸ pausa: el contexto llegó al 90 % de la ventana de trabajo (180,0k de 200,0k tokens)"),
             "{all}"
@@ -2356,6 +2528,77 @@ pub(crate) mod tests {
                 .all(|c| c.fg == Color::Reset && c.bg == Color::Reset)
         );
         let s = text_of(&buf);
-        assert!(s.contains("○ listo") && s.contains("› hola"), "{s}");
+        assert!(s.contains("○ listo") && s.contains("Tú  hola"), "{s}");
+    }
+
+    fn info(n: u128, approval: bool) -> SessionInfo {
+        SessionInfo {
+            session: SessionId::from_u128(n),
+            last_offset: Offset(1),
+            live: true,
+            queued: false,
+            running: approval,
+            approval,
+            paused: false,
+            title: None,
+            project: Some("pagos".into()),
+            task: None,
+            branch: Some("feat/12".into()),
+        }
+    }
+
+    #[test]
+    fn la_pantalla_de_trabajo_cuenta_quien_tiene_el_turno_y_que_te_espera() {
+        for dark in [true, false] {
+            let mut app = pidiendo_aprobacion();
+            app.theme = Theme::new(dark, crate::tui::theme::Depth::True);
+            app.on_server(ServerMsg::Sessions {
+                sessions: vec![info(1, true), info(2, true), info(3, false)],
+            });
+            let buf = screen(&mut app, 140, 30);
+            let s = text_of(&buf);
+            let mut rows = s.lines();
+            let head = rows.next().unwrap_or_default();
+            // Pestañas y la otra sesión que te espera (la actual no cuenta).
+            assert!(head.contains("1 Conversación"), "{head}");
+            assert!(head.contains("4 Sesiones  1 te espera"), "{head}");
+            assert!(head.contains("⎇ feat/12"), "{head}");
+            // La franja: te toca a ti, con la etapa rellena.
+            let strip = rows.next().unwrap_or_default();
+            assert!(strip.contains("¿Quién tiene el turno?"), "{strip}");
+            let x = strip
+                .find(" Tú ")
+                .map(|b| strip[..b].chars().count())
+                .expect("Tú");
+            let cell = buf.cell(((x + 1) as u16, 1)).expect("celda");
+            assert_eq!(Some(cell.bg), app.theme.fill(Role::You).bg, "Tú relleno");
+            // Bordes redondeados y la caja con su etiqueta.
+            assert!(s.contains("╭ Tu mensaje"), "{s}");
+            // La tarjeta que espera lleva el tinte de «te toca».
+            let row = s
+                .lines()
+                .position(|l| l.contains("¿Permitir?"))
+                .expect("fila");
+            let cell = buf.cell((0, row as u16)).expect("celda");
+            assert_eq!(cell.symbol(), "▌");
+            assert_eq!(Some(cell.bg), app.theme.tint(Role::You).bg);
+        }
+    }
+
+    #[test]
+    fn el_panel_avisa_donde_para_merlin() {
+        let mut app = app_with(vec![Event::SessionStarted {
+            protocol: 1,
+            workspace: "/w".into(),
+            provider: "gemini".into(),
+            model: "m".into(),
+            project: None,
+            task: None,
+            work_window: Some(200_000),
+            window_clamped_from: None,
+        }]);
+        let s = text_of(&screen(&mut app, 120, 30));
+        assert!(s.contains("0 de 200,0k tokens"), "{s}");
+        assert!(s.contains("al 85 % Merlin para y te pregunta"), "{s}");
     }
 }

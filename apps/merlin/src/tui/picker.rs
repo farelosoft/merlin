@@ -188,6 +188,7 @@ mod tests {
             title: title.map(Into::into),
             project: project.map(Into::into),
             task: None,
+            branch: None,
         }
     }
 

@@ -391,6 +391,24 @@ async fn watch_sessions<B: Backend>(state: Arc<State<B>>, out: Out) {
     }
 }
 
+/// La rama de git de `dir` (de `.git/HEAD`, sin lanzar `git`). Con un
+/// worktree, `.git` es un archivo que dice dónde está su `HEAD`. `None` si
+/// no es un repo o HEAD no apunta a una rama.
+fn git_branch(dir: &std::path::Path) -> Option<String> {
+    let dot = dir.join(".git");
+    let git_dir = if dot.is_file() {
+        let text = std::fs::read_to_string(&dot).ok()?;
+        let to = text.strip_prefix("gitdir:")?.trim();
+        dir.join(to)
+    } else {
+        dot
+    };
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    head.trim()
+        .strip_prefix("ref: refs/heads/")
+        .map(str::to_owned)
+}
+
 /// Largo máximo del título de una sesión en la lista.
 const TITLE: usize = 80;
 
@@ -406,13 +424,18 @@ async fn list_sessions<B: Backend>(state: &State<B>) -> Result<Vec<SessionInfo>,
         let mut project = None;
         let mut task = None;
         let mut title = None;
+        let mut branch = None;
         for e in store.read(session, Offset(0), 2).await? {
             match Event::decode(&e.payload) {
                 Ok(Event::SessionStarted {
                     project: p,
                     task: t,
+                    workspace,
                     ..
-                }) => (project, task) = (p, t),
+                }) => {
+                    (project, task) = (p, t);
+                    branch = git_branch(std::path::Path::new(&workspace));
+                }
                 Ok(Event::TurnStarted { prompt, .. }) => {
                     let line = prompt.lines().next().unwrap_or_default();
                     title = Some(line.chars().take(TITLE).collect());
@@ -433,6 +456,7 @@ async fn list_sessions<B: Backend>(state: &State<B>) -> Result<Vec<SessionInfo>,
             title,
             project,
             task,
+            branch,
         });
     }
     Ok(out)
@@ -516,5 +540,32 @@ async fn write_now(
 fn error(message: &str) -> ServerMsg {
     ServerMsg::Error {
         message: message.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::git_branch;
+
+    #[test]
+    fn la_rama_sale_de_git_head_tambien_en_un_worktree() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).expect("git");
+        assert_eq!(git_branch(&repo), None, "sin HEAD");
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feat/12-x\n").expect("w");
+        assert_eq!(git_branch(&repo).as_deref(), Some("feat/12-x"));
+        // HEAD suelto: no hay rama.
+        std::fs::write(repo.join(".git/HEAD"), "0123abcd\n").expect("w");
+        assert_eq!(git_branch(&repo), None);
+        // Worktree: `.git` es un archivo que apunta a su HEAD.
+        let wt = dir.path().join("wt");
+        let meta = repo.join(".git/worktrees/wt");
+        std::fs::create_dir_all(&meta).expect("meta");
+        std::fs::write(meta.join("HEAD"), "ref: refs/heads/tarea\n").expect("w");
+        std::fs::create_dir_all(&wt).expect("wt");
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", meta.display())).expect("w");
+        assert_eq!(git_branch(&wt).as_deref(), Some("tarea"));
+        assert_eq!(git_branch(dir.path()), None, "no es un repo");
     }
 }
