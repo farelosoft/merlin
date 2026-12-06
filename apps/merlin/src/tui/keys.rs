@@ -25,6 +25,7 @@ pub const CTRL_C: &str = pick("⌃C", "ctrl-c");
 pub const CTRL_D: &str = pick("⌃D", "ctrl-d");
 pub const CTRL_E: &str = pick("⌃E", "ctrl-e");
 pub const CTRL_J: &str = pick("⌃J", "ctrl-j");
+pub const CTRL_O: &str = pick("⌃O", "ctrl-o");
 pub const CTRL_P: &str = pick("⌃P", "ctrl-p");
 pub const CTRL_S: &str = pick("⌃S", "ctrl-s");
 pub const CTRL_T: &str = pick("⌃T", "ctrl-t");
@@ -49,6 +50,7 @@ pub const ALL: &[&str] = &[
     CTRL_D,
     CTRL_E,
     CTRL_J,
+    CTRL_O,
     CTRL_P,
     CTRL_S,
     CTRL_T,

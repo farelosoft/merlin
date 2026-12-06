@@ -18,6 +18,7 @@
 mod app;
 mod editor;
 mod keys;
+mod options;
 mod panel;
 mod phrases;
 mod picker;
@@ -98,6 +99,12 @@ pub fn tui(opts: TuiOpts) -> Result<ExitCode> {
     let settings = settings(&mut client);
     // Solo la TUI pregunta el fondo a la terminal, y solo con `auto`.
     let dark = theme::resolve(settings.theme, theme::ask_terminal);
+    // Para pasar a `auto` desde el panel sin volver a preguntarle a la
+    // terminal (su respuesta se mezclaría con el teclado).
+    let auto_dark = match settings.theme {
+        merlin_domain::settings::ThemeChoice::Auto => dark,
+        _ => theme::colorfgbg(std::env::var("COLORFGBG").ok().as_deref()).unwrap_or(true),
+    };
     let depth = theme::Depth::from_env(
         std::env::var("NO_COLOR").ok().as_deref(),
         std::env::var("COLORTERM").ok().as_deref(),
@@ -106,6 +113,7 @@ pub fn tui(opts: TuiOpts) -> Result<ExitCode> {
     let mut app = App::new(session);
     app.theme = theme::Theme::new(dark, depth);
     app.detail = settings.detail;
+    app.auto_dark = auto_dark;
     app.tip = first_time(&config::merlin_dir()?);
     run(app, attached, connector)?;
     Ok(ExitCode::SUCCESS)

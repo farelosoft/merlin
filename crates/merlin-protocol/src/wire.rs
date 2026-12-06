@@ -218,6 +218,24 @@ pub struct ConfigEntry {
     pub default: String,
     /// Qué hace, para mostrarlo.
     pub about: String,
+    /// El nombre para una persona («Agentes a la vez»); falta en daemons de
+    /// antes del panel de configuración.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Qué valores acepta; sin él, la interfaz solo deja escribirlo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ConfigKind>,
+}
+
+/// Qué valores acepta una opción de la configuración.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConfigKind {
+    /// Uno de estos valores.
+    Choice { values: Vec<String> },
+    /// Un número entre `min` y `max`; `steps` son los valores redondos por
+    /// los que se avanza (vacío: de uno en uno).
+    Number { min: u64, max: u64, steps: Vec<u64> },
 }
 
 /// Un turno esperando lugar.
@@ -558,12 +576,38 @@ mod tests {
             },
             ServerMsg::Projects { projects: vec![] },
             ServerMsg::Config {
-                entries: vec![ConfigEntry {
-                    key: "max-agents".into(),
-                    value: "5".into(),
-                    default: "3".into(),
-                    about: "agentes a la vez".into(),
-                }],
+                entries: vec![
+                    ConfigEntry {
+                        key: "max-agents".into(),
+                        value: "5".into(),
+                        default: "3".into(),
+                        about: "agentes a la vez".into(),
+                        label: None,
+                        kind: None,
+                    },
+                    ConfigEntry {
+                        key: "theme".into(),
+                        value: "auto".into(),
+                        default: "auto".into(),
+                        about: "tema".into(),
+                        label: Some("Tema".into()),
+                        kind: Some(ConfigKind::Choice {
+                            values: vec!["auto".into(), "oscuro".into()],
+                        }),
+                    },
+                    ConfigEntry {
+                        key: "work-window".into(),
+                        value: "200000".into(),
+                        default: "200000".into(),
+                        about: "ventana".into(),
+                        label: Some("Ventana de contexto".into()),
+                        kind: Some(ConfigKind::Number {
+                            min: 8_000,
+                            max: 10_000_000,
+                            steps: vec![8_000, 200_000],
+                        }),
+                    },
+                ],
             },
             ServerMsg::Queued {
                 session: sid(),
@@ -619,6 +663,13 @@ mod tests {
             .encode(&server_msgs()[3], &mut out)
             .expect("encode");
         assert!(out.len() < frame.payload.len() + 128, "{}", out.len());
+    }
+
+    #[test]
+    fn una_opcion_de_un_daemon_viejo_llega_sin_nombre_ni_valores() {
+        let old = r#"{"key":"theme","value":"auto","default":"auto","about":"tema"}"#;
+        let e: ConfigEntry = serde_json::from_str(old).expect("decode");
+        assert_eq!((e.label, e.kind), (None, None));
     }
 
     #[test]
