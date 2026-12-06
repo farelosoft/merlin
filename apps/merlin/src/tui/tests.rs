@@ -492,7 +492,7 @@ fn enter_envia_y_el_turno_aparece_y_otra_tui_ve_lo_mismo() {
     assert!(s.contains("Tú  y ahora el otro"), "{s}");
     assert!(s.contains("listo"), "{s}");
     assert!(s.contains("▸ pensamiento"), "{s}");
-    assert!(s.contains("— terminado"), "{s}");
+    assert!(s.contains("✓ Listo en"), "{s}");
 
     // Otra TUI sobre la misma sesión, solo con el replay.
     let (mut other, _tx, inbox2) = d.open(Some(app.session));
@@ -531,11 +531,11 @@ fn la_pregunta_se_responde_desde_la_tui_y_las_demas_la_ven_cerrarse() {
     // Responde B; A ve la pregunta cerrarse sin hacer nada.
     press(&mut b, &mut tx_b, KeyCode::Char('y'));
     until_turns(&mut a, &inbox_a, 1);
-    let s = text_of(&screen(&mut a, 80, 20));
+    let s = text_of(&screen(&mut a, 80, 50));
     assert!(s.contains("✓ escribir"), "en simple: {s}");
     // En detallado, la clase y la decisión.
     a.detail = merlin_domain::settings::Detail::Detailed;
-    let s = text_of(&screen(&mut a, 80, 20));
+    let s = text_of(&screen(&mut a, 80, 50));
     assert!(s.contains("[✎ write · aprobado]"), "{s}");
     assert!(!s.contains("¿Permitir?"), "{s}");
     assert!(s.contains("vi: escrito"), "{s}");
@@ -582,7 +582,7 @@ fn negar_desde_la_tui() {
     });
     press(&mut a, &mut tx, KeyCode::Char('n'));
     until_turns(&mut a, &inbox, 1);
-    let s = text_of(&screen(&mut a, 80, 20));
+    let s = text_of(&screen(&mut a, 80, 50));
     assert!(
         s.contains("⊘ No le diste permiso para usar escribir"),
         "{s}"
@@ -609,7 +609,7 @@ fn esc_cancela_el_turno_en_curso() {
     until_turns(&mut a, &inbox, 1);
     assert!(!a.transcript.running);
     let s = text_of(&screen(&mut a, 80, 20));
-    assert!(s.contains("— cancelado"), "{s}");
+    assert!(s.contains("⊘ Cancelado a los"), "{s}");
 }
 
 #[test]
@@ -677,7 +677,7 @@ fn cerrar_a_mitad_de_turno_y_volver_sin_perder_nada() {
     assert_complete(&b, &d);
     let s = text_of(&screen(&mut b, 80, 40));
     assert_eq!(s.matches("Tú  compuerta").count(), 2, "{s}");
-    assert_eq!(s.matches("— terminado").count(), 2, "{s}");
+    assert_eq!(s.matches("✓ Listo en").count(), 2, "{s}");
     assert!(!s.contains("a medias"), "lo provisional no queda: {s}");
 
     let (mut c, _tx_c, inbox_c) = d.open(Some(a.session));
@@ -848,7 +848,7 @@ fn presupuesto_abrir_una_sesion_de_10k_eventos() {
         }
         let s = text_of(&screen(&mut app, 200, 60));
         let ms = t.elapsed().as_secs_f64() * 1000.0;
-        assert!(s.contains("— terminado"), "{s}");
+        assert!(s.contains("✓ Listo en"), "{s}");
         // 6 eventos por turno, 5 bloques: se aplicó todo, no solo el final.
         assert!(app.transcript.blocks().len() >= N * 5 / 6 - 5);
         assert_eq!(app.transcript.totals.turns as usize, N / 6);
@@ -955,5 +955,5 @@ fn la_pausa_llega_a_la_tui_y_t_termina_el_turno() {
         s.contains("└ terminado: para seguir, abre una sesión nueva"),
         "{s}"
     );
-    assert!(s.contains("— terminado"), "{s}");
+    assert!(s.contains("✓ Listo en"), "{s}");
 }

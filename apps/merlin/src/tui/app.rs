@@ -3180,4 +3180,74 @@ pub(crate) mod tests {
         assert_eq!(app.take_switch(), Some(SessionId::from_u128(9)));
         assert_eq!(app.take_switch(), None);
     }
+
+    fn finish(app: &mut App, state: TurnState) {
+        let at = app.transcript.last_offset();
+        let events = vec![
+            Event::ModelResponded {
+                turn: TurnId::new(1),
+                step: 2,
+                content: vec![text("Arreglé la autenticación y corrí los tests.")],
+                stop: StopReason::EndTurn,
+                usage: Usage::default(),
+                parts: None,
+            },
+            Event::TurnFinished {
+                turn: TurnId::new(1),
+                state,
+                usage: Usage::default(),
+            },
+        ];
+        timed(
+            app,
+            events
+                .into_iter()
+                .enumerate()
+                .map(|(i, e)| (at + 1_000 * (i as u64 + 1), e))
+                .collect(),
+        );
+    }
+
+    #[test]
+    fn al_terminar_el_turno_un_resumen_cuenta_que_hizo_y_que_cambio() {
+        let mut app = simple_app();
+        // Una edición más sobre otro archivo.
+        let events = simple_tool(
+            6,
+            "fs.edit",
+            PermissionClass::Write,
+            r#"{"old_string":"a","new_string":"b\nc"}"#,
+            "src/main.rs",
+        );
+        let at = app.transcript.last_offset();
+        timed(&mut app, events.into_iter().map(|e| (at, e)).collect());
+        finish(&mut app, TurnState::Finished);
+        let s = text_of(&screen(&mut app, 99, 60));
+        assert!(s.contains(" ✓ Listo en"), "{s}");
+        assert!(s.contains("2 archivos cambiados   1 paso"), "{s}");
+        assert!(s.contains("Qué hizo Merlin"), "{s}");
+        assert!(
+            s.contains("│ Arreglé la autenticación y corrí los tests."),
+            "{s}"
+        );
+        assert!(s.contains("Qué cambió"), "{s}");
+        assert!(s.contains("✎ src/auth.rs  +2 −0"), "{s}");
+        assert!(s.contains("✎ src/main.rs  +2 −1"), "{s}");
+    }
+
+    #[test]
+    fn un_turno_cancelado_o_con_error_no_dice_listo() {
+        let mut app = simple_app();
+        finish(&mut app, TurnState::Cancelled);
+        let s = text_of(&screen(&mut app, 99, 60));
+        assert!(s.contains("⊘ Cancelado a los"), "{s}");
+        assert!(!s.contains("Listo"), "{s}");
+        let mut app = simple_app();
+        finish(
+            &mut app,
+            TurnState::Failed(TurnFailure::Error("503".into())),
+        );
+        let s = text_of(&screen(&mut app, 99, 60));
+        assert!(s.contains("✗ Falló a los") && s.contains("│ 503"), "{s}");
+    }
 }

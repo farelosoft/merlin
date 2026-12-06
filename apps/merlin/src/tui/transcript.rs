@@ -47,7 +47,30 @@ pub enum Block {
         steps: u32,
         /// Cómo se repartió cada paso (para las barras).
         per_step: Vec<Step>,
+        /// Para el resumen: lo último que dijo el modelo, los archivos que
+        /// cambió y cuánta memoria quedó usada.
+        summary: Box<TurnSummary>,
     },
+}
+
+/// Lo que cuenta el resumen al terminar un turno; sale de los eventos del
+/// turno.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TurnSummary {
+    /// El último texto del modelo en el turno.
+    pub text: String,
+    /// Archivos que escribieron o editaron las tools que salieron bien, con
+    /// sus líneas `+` y `−`, en el orden en que se tocaron.
+    pub changes: Vec<Change>,
+    /// Tokens de contexto del último paso y la ventana de trabajo.
+    pub memory: Option<(u64, u32)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub path: String,
+    pub added: u32,
+    pub removed: u32,
 }
 
 /// Un paso del turno: una respuesta del modelo y las tools que pidió.
@@ -642,6 +665,7 @@ impl Transcript {
                 self.running = false;
                 let ms = ts.saturating_sub(self.stats.turn_started.take().unwrap_or(ts));
                 self.last_end = Some(state.clone());
+                let summary = Box::new(self.summary());
                 self.push(Block::TurnEnd {
                     state,
                     usage,
@@ -650,11 +674,57 @@ impl Transcript {
                     tools_ms: self.stats.tools_ms,
                     steps: self.stats.steps,
                     per_step: self.steps.clone(),
+                    summary,
                 });
                 self.totals.turns += 1;
             }
             _ => {}
         }
+    }
+
+    /// El resumen del turno que se cierra: recorre solo sus bloques (desde
+    /// el último mensaje del usuario).
+    fn summary(&self) -> TurnSummary {
+        let from = self
+            .blocks
+            .iter()
+            .rposition(|b| matches!(b, Block::User(_)))
+            .unwrap_or(0);
+        let mut out = TurnSummary {
+            memory: self
+                .header
+                .work_window
+                .filter(|_| self.stats.context > 0)
+                .map(|w| (self.stats.context, w)),
+            ..TurnSummary::default()
+        };
+        for b in self.blocks.get(from..).unwrap_or_default() {
+            match b {
+                Block::Text { text, .. } if !text.trim().is_empty() => {
+                    out.text = text.trim().to_owned();
+                }
+                Block::Tool(c) if c.result.as_ref().is_some_and(|r| !r.is_error) => {
+                    let (added, removed) = match lines_changed(c) {
+                        Some(n) => n,
+                        None => continue,
+                    };
+                    let path = c.paths.first().cloned().unwrap_or_else(|| c.target.clone());
+                    match out.changes.iter_mut().find(|x| x.path == path) {
+                        Some(x) => {
+                            x.added += added;
+                            x.removed += removed;
+                        }
+                        None => out.changes.push(Change {
+                            path,
+                            added,
+                            removed,
+                        }),
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     /// Las tool calls de un turno son pocas y van al final: se buscan desde
@@ -693,6 +763,24 @@ impl Transcript {
         if let Some(v) = self.versions.get_mut(i) {
             *v = self.next_version;
         }
+    }
+}
+
+/// Líneas `+` y `−` de una escritura o edición; `None` si la tool no cambia
+/// archivos.
+fn lines_changed(c: &ToolCard) -> Option<(u32, u32)> {
+    let args: serde_json::Value = serde_json::from_str(&c.args_json).unwrap_or_default();
+    let count = |k: &str| {
+        let n = args
+            .get(k)
+            .and_then(|v| v.as_str())
+            .map_or(0, |s| s.lines().count());
+        u32::try_from(n).unwrap_or(u32::MAX)
+    };
+    match c.tool.as_str() {
+        "fs.write" => Some((count("content"), 0)),
+        "fs.edit" => Some((count("new_string"), count("old_string"))),
+        _ => None,
     }
 }
 

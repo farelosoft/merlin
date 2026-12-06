@@ -7,7 +7,7 @@
 use super::keys;
 use super::phrases::{self, Form, groupable};
 use super::theme::{Role, Theme};
-use super::transcript::{Activity, Block, PauseCard, Step, ToolCard, Transcript, Who};
+use super::transcript::{Activity, Block, PauseCard, Step, ToolCard, Transcript, TurnSummary, Who};
 use merlin_domain::settings::Detail;
 use merlin_domain::{Decision, PermissionClass, TurnFailure, TurnState, Usage};
 use ratatui::style::{Modifier, Style};
@@ -314,12 +314,23 @@ fn block_lines(b: &Block, o: Opts, card: Card, members: &[&ToolCard]) -> Vec<Lin
         }
         Block::TurnEnd {
             state,
+            ms,
+            steps,
+            per_step,
+            summary,
+            ..
+        } if o.detail == Detail::Simple => {
+            turn_summary(state, *ms, *steps, per_step, summary, w, th)
+        }
+        Block::TurnEnd {
+            state,
             usage,
             ms,
             model_ms,
             tools_ms,
             steps,
             per_step,
+            ..
         } => {
             let (label, st) = match state {
                 TurnState::Finished => ("terminado".to_owned(), th.text(Role::Done)),
@@ -366,6 +377,118 @@ fn block_lines(b: &Block, o: Opts, card: Card, members: &[&ToolCard]) -> Vec<Lin
             out
         }
     }
+}
+
+/// El resumen del turno en el modo simple: cómo terminó y en cuánto, cifras
+/// grandes, qué hizo Merlin, qué cambió y el tiempo por paso.
+fn turn_summary(
+    state: &TurnState,
+    ms: u64,
+    steps: u32,
+    per_step: &[Step],
+    summary: &TurnSummary,
+    w: usize,
+    th: &Theme,
+) -> Vec<Line<'static>> {
+    let (head, role) = match state {
+        TurnState::Finished => (format!(" ✓ Listo en {} ", duration(ms)), Role::Done),
+        TurnState::Cancelled => (
+            format!(" ⊘ Cancelado a los {} ", duration(ms)),
+            Role::Paused,
+        ),
+        TurnState::Failed(TurnFailure::StepLimit) => (
+            format!(" ✗ No terminó: se agotaron los pasos ({}) ", duration(ms)),
+            Role::Danger,
+        ),
+        TurnState::Failed(TurnFailure::Error(_)) => {
+            (format!(" ✗ Falló a los {} ", duration(ms)), Role::Danger)
+        }
+        TurnState::Open => (" … ".to_owned(), Role::Merlin),
+    };
+    let inner = w.saturating_sub(2);
+    let mut body: Vec<Line<'static>> = Vec::new();
+    // Las cifras grandes.
+    let big = |n: String, what: &str, r: Role| {
+        vec![
+            Span::styled(n, th.text(r).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" {what}   "), th.muted()),
+        ]
+    };
+    let files = summary.changes.len();
+    let mut figures = big(
+        files.to_string(),
+        if files == 1 {
+            "archivo cambiado"
+        } else {
+            "archivos cambiados"
+        },
+        Role::Files,
+    );
+    figures.extend(big(
+        steps.to_string(),
+        if steps == 1 { "paso" } else { "pasos" },
+        Role::Tool,
+    ));
+    if let Some((used, window)) = summary.memory {
+        let pct = used.saturating_mul(100) / u64::from(window.max(1));
+        figures.extend(big(
+            format!("{pct} %"),
+            "de memoria",
+            super::panel::memory_role(pct),
+        ));
+    }
+    body.push(Line::from(figures));
+    if let TurnState::Failed(TurnFailure::Error(e)) = state {
+        body.push(Line::default());
+        let st = th.text(Role::Danger);
+        body.extend(wrap(e, inner, st));
+    }
+    if !summary.text.is_empty() {
+        body.push(Line::default());
+        body.push(Line::styled("Qué hizo Merlin", th.strong()));
+        let mut said = wrap(&summary.text, inner, Style::new());
+        if said.len() > 6 {
+            said.truncate(6);
+            said.push(Line::styled("… (arriba está entero)", th.muted()));
+        }
+        body.extend(said);
+    }
+    if !summary.changes.is_empty() {
+        body.push(Line::default());
+        body.push(Line::styled("Qué cambió", th.strong()));
+        for c in &summary.changes {
+            let nums = format!("+{} −{}", c.added, c.removed);
+            let room = inner.saturating_sub(nums.len() + 4);
+            body.push(Line::from(vec![
+                Span::styled("✎ ", th.text(Role::Files)),
+                Span::raw(clip_line(&c.path, room)),
+                Span::raw("  "),
+                Span::styled(format!("+{}", c.added), th.text(Role::Done)),
+                Span::raw(" "),
+                Span::styled(format!("−{}", c.removed), th.text(Role::Danger)),
+            ]));
+        }
+    }
+    if per_step.len() > 1 || per_step.iter().any(|s| s.tools_ms > 0) {
+        body.push(Line::default());
+        body.push(Line::from(vec![
+            Span::styled("Tiempo por paso  ", th.strong()),
+            Span::styled("█ Merlin", th.text(Role::Merlin)),
+            Span::raw("  "),
+            Span::styled("▓ herramientas", th.text(Role::Tool)),
+        ]));
+        let longest = per_step.iter().map(step_ms).max().unwrap_or(0);
+        let bar_w = BAR.min(inner.saturating_sub(24));
+        for (i, s) in per_step.iter().enumerate() {
+            body.push(step_line(i + 1, s, longest, bar_w, th));
+        }
+    }
+    let mut out = vec![Line::from(Span::styled(head, th.fill(role)))];
+    out.extend(body.into_iter().map(|mut l| {
+        l.spans.insert(0, Span::styled("│ ", th.text(role)));
+        l
+    }));
+    out
 }
 
 /// El color de un grupo de lecturas: el peor de sus tarjetas.
