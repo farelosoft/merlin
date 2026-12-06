@@ -64,6 +64,9 @@ const MIGRATIONS: &[&str] = &[
         key   TEXT PRIMARY KEY,
         value TEXT NOT NULL
     ) WITHOUT ROWID;",
+    // v6: los cierres de turno por hora, para el consumo reciente (inicio de
+    // la TUI) sin recorrer todos los eventos. Parcial: solo esos eventos.
+    "CREATE INDEX turns_by_ts ON events (ts) WHERE kind = 'TurnFinished';",
 ];
 
 /// Tamaño de un trozo de artifact. Fijo: la migración v3 lo usa literal (65536).

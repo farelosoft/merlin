@@ -10,7 +10,7 @@ pub fn sessions() -> Result<()> {
     let home = config::merlin_dir()?;
     let mut client = merlin_client::connect_or_spawn(&home, &merlin_client::daemon_bin(), "cli")?;
     let sessions = match client.request(&ClientMsg::ListSessions)? {
-        ServerMsg::Sessions { sessions } => sessions,
+        ServerMsg::Sessions { sessions, .. } => sessions,
         ServerMsg::Error { message } => bail!("el daemon respondió: {message}"),
         other => bail!("respuesta inesperada del daemon: {other:?}"),
     };

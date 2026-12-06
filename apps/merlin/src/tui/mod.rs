@@ -152,10 +152,12 @@ fn settings(client: &mut Client) -> Settings {
 /// error, solo una pantalla vacía) y dice si tiene agente vivo.
 fn existing(client: &mut Client, session: SessionId) -> Result<bool> {
     match client.request(&ClientMsg::ListSessions)? {
-        ServerMsg::Sessions { sessions } => match sessions.iter().find(|s| s.session == session) {
-            Some(info) => Ok(info.live),
-            None => bail!("no existe la sesión {session} (ver `merlin sessions`)"),
-        },
+        ServerMsg::Sessions { sessions, .. } => {
+            match sessions.iter().find(|s| s.session == session) {
+                Some(info) => Ok(info.live),
+                None => bail!("no existe la sesión {session} (ver `merlin sessions`)"),
+            }
+        }
         ServerMsg::Error { message } => bail!("el daemon respondió: {message}"),
         other => bail!("respuesta inesperada del daemon: {other:?}"),
     }
@@ -218,6 +220,17 @@ fn spawn_reconnect(
     });
 }
 
+/// Pasa a otra sesión: deja la de ahora y se suscribe a la nueva desde 0.
+fn switch(app: &mut App, tx: &mut ClientTx, to: SessionId) -> ClientMsg {
+    let old = app.session;
+    app.switch_to(to);
+    let _ = tx.send(&ClientMsg::Unsubscribe { session: old });
+    ClientMsg::Subscribe {
+        session: to,
+        from: Offset(0),
+    }
+}
+
 fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
     let (input, inbox) = mpsc::channel();
     let Attached { mut tx, rx, live } = attached;
@@ -276,15 +289,7 @@ fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
                     Input::Term(Event::Key(k)) => match app.on_key(k) {
                         Some(Action::Quit) => return Ok(()),
                         Some(Action::Send(msg)) => Some(msg),
-                        Some(Action::Switch(to)) => {
-                            let old = app.session;
-                            app.switch_to(to);
-                            let _ = tx.send(&ClientMsg::Unsubscribe { session: old });
-                            Some(ClientMsg::Subscribe {
-                                session: to,
-                                from: Offset(0),
-                            })
-                        }
+                        Some(Action::Switch(to)) => Some(switch(&mut app, &mut tx, to)),
                         None => None,
                     },
                     Input::Term(Event::Paste(s)) => {
@@ -292,7 +297,11 @@ fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
                         None
                     }
                     Input::Term(_) => None,
-                    Input::Server(msg) => app.on_server(msg),
+                    Input::Server(msg) => match app.on_server(msg) {
+                        // Llegó la sesión nueva que pediste: se abre.
+                        None => app.take_switch().map(|to| switch(&mut app, &mut tx, to)),
+                        reply => reply,
+                    },
                 };
                 if let Some(msg) = out
                     && let Err(e) = tx.send(&msg)

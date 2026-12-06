@@ -14,9 +14,10 @@ use crate::backend::Backend;
 use crate::hub::Live;
 use crate::{State, log, project, session};
 use merlin_domain::{SessionId, Settings, settings};
-use merlin_ports::{ConfigStore, EventStore, Offset, PortError, ProjectStore};
+use merlin_ports::{ConfigStore, EventStore, Offset, PortError, ProjectStore, UnixMillis};
 use merlin_protocol::wire::{
-    ClientMsg, Codec, ConfigEntry, EventFrame, MAX_FRAME, ServerMsg, SessionInfo, frame_len,
+    ClientMsg, Codec, ConfigEntry, EventFrame, MAX_FRAME, Overview, ServerMsg, SessionInfo,
+    frame_len,
 };
 use merlin_protocol::{Event, PROTOCOL_VERSION};
 use merlin_store::SqliteStore;
@@ -137,7 +138,10 @@ async fn command<B: Backend>(
 ) -> Option<ServerMsg> {
     match msg {
         ClientMsg::ListSessions => Some(match list_sessions(state).await {
-            Ok(sessions) => ServerMsg::Sessions { sessions },
+            Ok(sessions) => ServerMsg::Sessions {
+                sessions,
+                overview: Some(overview(state).await),
+            },
             Err(e) => error(&format!("leyendo sesiones: {e}")),
         }),
         ClientMsg::NewSession {
@@ -385,7 +389,10 @@ async fn watch_sessions<B: Backend>(state: Arc<State<B>>, out: Out) {
     loop {
         changes.mark_unchanged();
         let msg = match list_sessions(&state).await {
-            Ok(sessions) => ServerMsg::Sessions { sessions },
+            Ok(sessions) => ServerMsg::Sessions {
+                sessions,
+                overview: Some(overview(&state).await),
+            },
             Err(e) => error(&format!("leyendo sesiones: {e}")),
         };
         if out.send(Arc::new(msg)).await.is_err() || changes.changed().await.is_err() {
@@ -411,6 +418,34 @@ fn git_branch(dir: &std::path::Path) -> Option<String> {
     head.trim()
         .strip_prefix("ref: refs/heads/")
         .map(str::to_owned)
+}
+
+/// El rato del consumo reciente que muestra el inicio de la TUI.
+const RECENT_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Agentes y consumo de las últimas 24 h. Si el store falla, el consumo va
+/// en cero: es un dato de vista, no vale la pena cortar la lista por él.
+async fn overview<B>(state: &State<B>) -> Overview {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let mut o = Overview {
+        max_agents: u32::try_from(state.slots.max()).unwrap_or(u32::MAX),
+        ..Overview::default()
+    };
+    let turns = state
+        .store
+        .turns_since(UnixMillis(now.saturating_sub(RECENT_MS)))
+        .await
+        .unwrap_or_default();
+    for payload in turns {
+        if let Ok(Event::TurnFinished { usage, .. }) = Event::decode(&payload) {
+            o.turns += 1;
+            o.input += usage.input + usage.cache_read + usage.cache_write;
+            o.output += usage.output;
+        }
+    }
+    o
 }
 
 /// Largo máximo del título de una sesión en la lista.

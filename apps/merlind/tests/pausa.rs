@@ -25,7 +25,8 @@ fn event(c: &mut Client, want: impl Fn(&Event) -> bool) -> Event {
 }
 
 fn paused(c: &mut Client, s: SessionId) -> bool {
-    let ServerMsg::Sessions { sessions } = c.request(&ClientMsg::ListSessions).expect("ls") else {
+    let ServerMsg::Sessions { sessions, .. } = c.request(&ClientMsg::ListSessions).expect("ls")
+    else {
         panic!("esperaba Sessions");
     };
     sessions.iter().any(|i| i.session == s && i.paused)

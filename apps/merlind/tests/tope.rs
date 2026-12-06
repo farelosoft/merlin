@@ -53,7 +53,8 @@ fn send(c: &mut Client, session: SessionId, text: &str) {
 }
 
 fn info(c: &mut Client, s: SessionId) -> (u64, bool) {
-    let ServerMsg::Sessions { sessions } = c.request(&ClientMsg::ListSessions).expect("ls") else {
+    let ServerMsg::Sessions { sessions, .. } = c.request(&ClientMsg::ListSessions).expect("ls")
+    else {
         panic!("esperaba Sessions");
     };
     let i = sessions.iter().find(|i| i.session == s).expect("sesión");

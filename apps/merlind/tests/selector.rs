@@ -14,7 +14,7 @@ use merlind::Limits;
 /// La próxima lista que cumpla `want`.
 fn list_until(c: &mut Client, want: impl Fn(&[SessionInfo]) -> bool) -> Vec<SessionInfo> {
     loop {
-        if let ServerMsg::Sessions { sessions } = c.recv().expect("recv")
+        if let ServerMsg::Sessions { sessions, .. } = c.recv().expect("recv")
             && want(&sessions)
         {
             return sessions;
@@ -69,6 +69,17 @@ fn la_lista_sigue_al_estado_de_cada_sesion() {
     list_until(&mut watcher, |l| {
         of(l, a).is_some_and(|i| !i.running && !i.approval)
     });
+
+    // El inicio cuenta el turno terminado en el consumo reciente.
+    match c.request(&ClientMsg::ListSessions).expect("list") {
+        ServerMsg::Sessions {
+            overview: Some(o), ..
+        } => {
+            // El modelo falso no informa tokens: basta con el turno.
+            assert_eq!((o.max_agents, o.turns), (3, 1), "{o:?}");
+        }
+        other => panic!("esperaba Sessions con resumen: {other:?}"),
+    }
 }
 
 #[test]

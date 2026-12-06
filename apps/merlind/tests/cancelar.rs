@@ -189,7 +189,7 @@ fn cancelar_sin_turno_abierto_es_error_y_no_cambia_nada() {
     assert_eq!(first.len(), 1);
     let reply = a.request(&ClientMsg::ListSessions).expect("list");
     match reply {
-        ServerMsg::Sessions { sessions } => {
+        ServerMsg::Sessions { sessions, .. } => {
             let s = sessions
                 .iter()
                 .find(|s| s.session == session)

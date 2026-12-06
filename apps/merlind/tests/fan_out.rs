@@ -137,7 +137,7 @@ fn list_sessions_devuelve_proyecto_y_tarea() {
     let mut c = d.client();
     let con = d.new_session(&mut c, Some("pagos"), Some("HU-12"));
     let suelta = d.new_session(&mut c, None, None);
-    let ServerMsg::Sessions { sessions } = c.request(&ClientMsg::ListSessions).expect("list")
+    let ServerMsg::Sessions { sessions, .. } = c.request(&ClientMsg::ListSessions).expect("list")
     else {
         panic!("esperaba Sessions");
     };

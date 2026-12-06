@@ -273,3 +273,17 @@ fn replay_de_10_000_eventos_en_menos_de_200_ms() {
     assert_eq!(all.len(), 10_000);
     assert!(ms < 200, "replay tardó {ms} ms");
 }
+
+#[test]
+fn los_turnos_recientes_salen_del_indice_de_todas_las_sesiones() {
+    let (_dir, path) = temp_db();
+    let st = open(&path);
+    let other = SessionId::from_u128(7);
+    block_on(st.append(S, UnixMillis(1_000), &[("TurnFinished", b"viejo")])).expect("append");
+    block_on(st.append(S, UnixMillis(5_000), &[("TurnStarted", b"no")])).expect("append");
+    block_on(st.append(S, UnixMillis(6_000), &[("TurnFinished", b"a")])).expect("append");
+    block_on(st.append(other, UnixMillis(7_000), &[("TurnFinished", b"b")])).expect("append");
+    let mut got = block_on(st.turns_since(UnixMillis(5_000))).expect("turns");
+    got.sort();
+    assert_eq!(got, [b"a".to_vec(), b"b".to_vec()]);
+}
