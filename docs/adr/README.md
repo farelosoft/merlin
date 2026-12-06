@@ -23,6 +23,7 @@ Un ADR por decisión difícil de revertir. Plantilla: [`0000-plantilla.md`](0000
 | [0013](0013-guardrails-deterministas.md) | Lo verificable lo hace cumplir el harness (guardrails) | Aceptado |
 | [0014](0014-sala-de-diseno-web.md) | La documentación se navega en la web (sala de diseño); el MD es la fuente | Aceptado |
 | [0015](0015-convenciones-git-configurables.md) | Ramas, commits y PR siguen una plantilla configurable; la configuración no se edita a mano | Aceptado |
+| [0016](0016-tui-para-todos.md) | La TUI habla en lenguaje simple, con paleta semántica, tema claro u oscuro y teclas según el sistema | Propuesto |
 
 Las decisiones menores siguen en [`../decisions.md`](../decisions.md), una línea cada una.
 
