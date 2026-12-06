@@ -152,7 +152,11 @@ fn un_socket_huerfano_se_reemplaza_sin_intervencion() {
     drop(std::os::unix::net::UnixListener::bind(socket_path(home.path())).expect("bind"));
     assert!(socket_path(home.path()).exists());
 
-    let mut c = connect_or_spawn(home.path(), &bin(), "test").expect("reemplaza");
+    let mut c = connect_or_spawn(home.path(), &bin(), "test").unwrap_or_else(|e| {
+        // Si falla, lo que dijo el daemon explica por qué.
+        let log = std::fs::read_to_string(home.path().join(merlin_client::DAEMON_LOG));
+        panic!("reemplaza: {e}\nlog del daemon: {log:?}")
+    });
     assert!(matches!(list(&mut c), ServerMsg::Sessions { .. }));
 }
 
