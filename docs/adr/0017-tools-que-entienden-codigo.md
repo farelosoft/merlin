@@ -1,6 +1,6 @@
 # ADR-0017: Las tools entienden la estructura del código (tree-sitter dentro de merlin) para gastar menos tokens y menos pasos
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-06)
 - **Fecha:** 2026-12-06
 - **Decide:** Fabio
 - **Relacionado:** Feature #103, épica #32, ADR-0004 (permisos por puerto), ADR-0005 (agnóstico al modelo), ADR-0007 (el contexto se mide), ADR-0011 (perfil por proyecto), Feature #71 (salidas de comandos compactas)
@@ -83,9 +83,11 @@ Referencias, renombrado y quién llama a quién necesitan tipos. Un Spike mide s
   - El overhead por turno sigue < 5 ms y el binario < 40 MB.
   - Las dos tools nuevas tienen bench contra la referencia (`rg` + lectura del archivo).
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-1. **Lenguajes incluidos por defecto:** ¿Rust, TypeScript/JavaScript, Python y Go, o solo Rust en v0.1 y el resto cuando un proyecto lo pida?
-2. **Meta de ahorro:** ¿−30 % de tokens de lectura de código sobre el corpus es la meta correcta, o se fija después de tener la línea base?
-3. **`code.symbol` con `body: true`:** ¿se permite pedir el cuerpo (más cómodo, un paso menos) o se obliga a usar `fs.read` con el rango que dio `code.outline` (más control del tamaño)?
-4. **Corpus de tareas:** ¿lo armamos con tareas de este repo o también con un repo de otro stack (TS o Python) para no optimizar solo para Rust?
+Respuestas de Fabio a las preguntas abiertas (2026-12-06). Mandan sobre el resto del documento si algo choca.
+
+- **Lenguajes por defecto:** Rust, TypeScript/JavaScript, Python y Go desde v0.1, cada uno como feature de Cargo.
+- **Meta de ahorro:** −30 % de tokens de lectura de código es el punto de partida, no una regla fija. Se ajusta cuando haya línea base (#104).
+- **`code.symbol` con `body: true`:** se permite. Si el cuerpo supera `head_bytes`, sale recortado con handle, como el resto de las tools.
+- **Corpus de tareas:** incluye este repo y al menos un repo de otro lenguaje, para no optimizar solo para Rust.
