@@ -1,0 +1,20 @@
+[package]
+name = "merlin-git"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Adaptador de git de merlin: ChangeSource ejecutando git dentro del sandbox."
+
+[dependencies]
+merlin-ports.workspace = true
+futures-util.workspace = true
+
+[dev-dependencies]
+merlin-ports = { workspace = true, features = ["test-support"] }
+merlin-sandbox.workspace = true
+pollster.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

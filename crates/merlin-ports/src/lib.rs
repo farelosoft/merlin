@@ -15,6 +15,7 @@
 //!   contrato ([`contract`]) que todo adaptador nuevo debe pasar.
 
 mod artifacts;
+mod change;
 mod code_host;
 mod config;
 mod error;
@@ -31,6 +32,10 @@ pub mod contract;
 pub mod fakes;
 
 pub use artifacts::{ArtifactChunk, ArtifactStore};
+pub use change::{
+    ChangeBase, ChangeRequest, ChangeSnapshot, ChangeSource, DEFAULT_BASES, EmptyTreeReason,
+    READ_CHANGES_CLASS, UntrackedFile,
+};
 pub use code_host::{
     CI_RERUN_CLASS, CheckConclusion, CheckRun, CheckStatus, CiProvider, CodeHost, NewPullRequest,
     OPEN_PR_CLASS, PUSH_CLASS, PullRequest, RepoRef,

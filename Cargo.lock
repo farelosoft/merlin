@@ -719,6 +719,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "merlin-git"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "merlin-ports",
+ "merlin-sandbox",
+ "pollster",
+ "tempfile",
+]
+
+[[package]]
+name = "merlin-melba"
+version = "0.1.0"
+dependencies = [
+ "merlin-domain",
+ "merlin-git",
+ "merlin-ports",
+ "merlin-sandbox",
+ "pollster",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "merlin-model-gemini"
 version = "0.1.0"
 dependencies = [

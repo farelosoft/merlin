@@ -386,3 +386,56 @@ impl ConfigStore for MemConfigStore {
             .collect())
     }
 }
+
+/// `ChangeSource` en memoria: devuelve una foto fija si la base pedida (o
+/// alguna candidata) está entre las ramas que conoce.
+#[derive(Debug, Clone)]
+pub struct FakeChangeSource {
+    pub snapshot: ChangeSnapshot,
+    /// Ramas que existen.
+    pub branches: Vec<String>,
+    /// Si está, `snapshot` falla con este error (p. ej. «no es un repo git»).
+    pub error: Option<PortError>,
+}
+
+impl FakeChangeSource {
+    /// Foto con este diff, sin archivos sin rastrear, y una rama `main`.
+    pub fn with_diff(diff: &str) -> Self {
+        Self {
+            snapshot: ChangeSnapshot {
+                head: Some(format!("{:040x}", 1)),
+                base: ChangeBase::MergeBase {
+                    with: "main".into(),
+                    sha: format!("{:040x}", 0),
+                },
+                diff: diff.to_owned(),
+                untracked: Vec::new(),
+                generated: Vec::new(),
+            },
+            branches: vec!["main".into()],
+            error: None,
+        }
+    }
+}
+
+impl ChangeSource for FakeChangeSource {
+    async fn snapshot(&self, req: &ChangeRequest) -> Result<ChangeSnapshot, PortError> {
+        if let Some(e) = &self.error {
+            return Err(e.clone());
+        }
+        let wanted: Vec<&String> = match &req.base {
+            Some(b) => vec![b],
+            None => req.candidates.iter().collect(),
+        };
+        let Some(with) = wanted.into_iter().find(|b| self.branches.contains(b)) else {
+            return Err(PortError::NotFound(
+                "no existe la rama base; pasa otra con --base <ref>".into(),
+            ));
+        };
+        let mut snap = self.snapshot.clone();
+        if let ChangeBase::MergeBase { with: w, .. } = &mut snap.base {
+            w.clone_from(with);
+        }
+        Ok(snap)
+    }
+}

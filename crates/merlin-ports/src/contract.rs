@@ -221,3 +221,48 @@ pub async fn config_store<S: ConfigStore>(store: &S) -> Result<(), String> {
         "por clave, y la última escritura manda",
     )
 }
+
+/// Contrato de [`ChangeSource`].
+///
+/// El llamador prepara un repo con una rama base `main`, una rama encima con
+/// un cambio en `cambiado.txt` y un archivo sin rastrear `nuevo.txt`. No debe
+/// existir ninguna ref `no-existe`.
+pub async fn change_source<S: ChangeSource>(src: &S) -> Result<(), String> {
+    let req = ChangeRequest::new(None, None);
+    let snap = src.snapshot(&req).await.map_err(port)?;
+    check(snap.head.is_some(), "con commits hay HEAD")?;
+    check(
+        matches!(&snap.base, ChangeBase::MergeBase { with, .. } if with == "main"),
+        "la base es el merge-base con main",
+    )?;
+    check(
+        snap.diff.contains("b/cambiado.txt"),
+        "el diff incluye el archivo cambiado, con prefijo b/",
+    )?;
+    check(
+        snap.untracked
+            .iter()
+            .any(|f| f.path == "nuevo.txt" && f.bytes.is_some()),
+        "el archivo sin rastrear viene con su contenido",
+    )?;
+    check(
+        snap.untracked
+            .iter()
+            .all(|f| !f.path.starts_with('/') && !f.path.split('/').any(|s| s == "..")),
+        "rutas relativas al workspace",
+    )?;
+    check(
+        src.snapshot(&req).await.map_err(port)? == snap,
+        "dos fotos sin cambios entre medio son iguales",
+    )?;
+    for bad in [
+        ChangeRequest::new(Some("no-existe".into()), None),
+        ChangeRequest::new(None, Some("no-existe".into())),
+    ] {
+        check(
+            matches!(src.snapshot(&bad).await, Err(PortError::NotFound(_))),
+            &format!("una base inexistente da NotFound ({bad:?})"),
+        )?;
+    }
+    Ok(())
+}

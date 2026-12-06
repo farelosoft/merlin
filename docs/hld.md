@@ -73,7 +73,8 @@ flowchart TB
         st["merlin-store"]
         sb["merlin-sandbox"]
         t["merlin-tools"]
-        mb["merlin-melba<br/>(M3, objetivo)"]
+        mb["merlin-melba<br/>(M3: paquete de revisión)"]
+        gi["merlin-git<br/>ChangeSource con git en el sandbox"]
         oa["merlin-model-openai<br/>dialectos (objetivo)"]
     end
     core["merlin-core<br/>Agent, context pack"]
@@ -94,14 +95,17 @@ flowchart TB
     t --> ports
     t --> sb
     mb --> ports
+    gi --> ports
+    gi --> sb
     a2 --> mb
+    a2 --> gi
     ports --> dom
     proto --> dom
 ```
 
 | Crate | Responsabilidad | Hace I/O |
 | --- | --- | --- |
-| `merlin-domain` | Reglas: estados de turno, límite de pasos, política de permisos | No |
+| `merlin-domain` | Reglas: estados de turno, límite de pasos, política de permisos, redactor de secretos | No |
 | `merlin-ports` | Interfaces, fakes y tests de contrato | No |
 | `merlin-protocol` | Eventos versionados y formato del socket | No |
 | `merlin-client` | Cliente síncrono del socket; levanta `merlind` si no corre | Sí, socket |
@@ -110,7 +114,8 @@ flowchart TB
 | `merlin-sandbox` | Aislamiento de procesos por SO | Sí |
 | `merlin-tools` | `fs.*`, `grep`, `glob`, `shell`, `artifact.read` | Sí, dentro del sandbox |
 | `merlin-model-gemini` | Adaptador de Gemini con streaming | Sí, red |
-| `merlin-melba` *(M3, objetivo)* | Melba v0: paquete de revisión, tools `melba.*` con validación y veredicto por regla (ADR-0018) | Solo por puertos |
+| `merlin-melba` *(M3)* | Melba v0: paquete de revisión (hecho, #128); tools `melba.*` con validación y veredicto por regla *(objetivo)* (ADR-0018) | Solo por puertos |
+| `merlin-git` *(M3)* | `ChangeSource`: diff de la rama, base, sin rastrear y `linguist-generated`, con `git` dentro del sandbox en solo lectura | Sí, dentro del sandbox |
 | `merlin-model-openai` *(objetivo)* | Chat Completions con dialectos: Groq, Cerebras, OpenRouter y compatibles (ADR-0020) | Sí, red |
 
 *(M3, objetivo)*: el monitor v0 no es un crate aparte. `merlin-store` proyecta el consumo a `usage_events` en la misma transacción del append y guarda la tabla `prices`; `apps/merlin` suma `merlin usage` y `merlin prices` (ADR-0019).
@@ -235,6 +240,6 @@ El CI falla si se pasan. Cada pieza se mide contra su referencia (ver `CLAUDE.md
 | Binario | < 40 MB | `scripts/budgets.sh` |
 | Overhead del harness por turno | < 5 ms | `--example overhead -p merlin-core` |
 | Replay de 10.000 eventos | < 200 ms | #21 |
-| Paquete de revisión de Melba (diff de 5.000 líneas) *(M3)* | < 100 ms | bench de `merlin-melba` contra `git diff` |
+| Paquete de revisión de Melba (diff de 5.000 líneas) *(M3)* | < 100 ms | `cargo run --release -p merlin-melba --example package` contra `git diff` |
 | Append con proyección de uso *(M3)* | < 5 % sobre el append actual | `--example store -p merlin-store` |
 | `merlin usage --month` con 1 M de filas *(M3)* | < 50 ms | bench de `merlin-store` |

@@ -54,6 +54,7 @@ pub(crate) fn args(
     deny_read: &[PathBuf],
     protected: &[PathBuf],
     network: bool,
+    read_only: bool,
 ) -> Vec<String> {
     let mut profile = String::from(BASE);
     let mut params = vec![
@@ -77,6 +78,10 @@ pub(crate) fn args(
         "PROTECTED",
         protected,
     );
+    if read_only {
+        // Al final: la última regla que coincide gana.
+        profile.push_str("(deny file-write* (subpath (param \"WORKSPACE\")))\n");
+    }
 
     let mut out = vec!["-p".to_owned(), profile];
     for (name, path) in params {
@@ -117,6 +122,7 @@ mod tests {
             &[PathBuf::from("/h/.ssh")],
             &[PathBuf::from("/ws/.git/hooks")],
             false,
+            false,
         );
         let profile = &a[1];
         assert!(!profile.contains("raro"), "la ruta no se interpola");
@@ -130,11 +136,22 @@ mod tests {
         assert!(profile.contains("(deny file-write* (subpath (param \"PROTECTED_0\")))"));
         assert!(a.contains(&"WORKSPACE=/ws \"raro\")".to_owned()));
         assert!(a.contains(&"DENY_READ_0=/h/.ssh".to_owned()));
+        assert!(!profile.contains("(deny file-write* (subpath (param \"WORKSPACE\")))"));
+    }
+
+    #[test]
+    fn solo_lectura_niega_escribir_el_workspace_al_final() {
+        let a = args(Path::new("/ws"), Path::new("/t"), &[], &[], false, true);
+        let deny = a[1]
+            .find("(deny file-write* (subpath (param \"WORKSPACE\")))")
+            .expect("deny");
+        let allow = a[1].find("(allow file-write*").expect("allow");
+        assert!(deny > allow);
     }
 
     #[test]
     fn red_completa_solo_si_se_pide() {
-        let a = args(Path::new("/ws"), Path::new("/t"), &[], &[], true);
+        let a = args(Path::new("/ws"), Path::new("/t"), &[], &[], true, false);
         assert!(a[1].contains("(allow network-outbound (remote ip))"));
         assert!(
             !a[1].contains("(allow network-outbound)\n"),
