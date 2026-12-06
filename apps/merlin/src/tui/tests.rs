@@ -523,15 +523,16 @@ fn la_pregunta_se_responde_desde_la_tui_y_las_demas_la_ven_cerrarse() {
         b.transcript.pending_approval().is_some()
     });
     let s = text_of(&screen(&mut a, 80, 20));
-    assert!(
-        s.contains("▸ escribir src/a.rs  [✎ write · espera aprobación]"),
-        "{s}"
-    );
+    assert!(s.contains("▸ Quiere usar escribir"), "{s}");
     assert!(s.contains("¿Permitir? y aprueba · n niega"), "{s}");
 
     // Responde B; A ve la pregunta cerrarse sin hacer nada.
     press(&mut b, &mut tx_b, KeyCode::Char('y'));
     until_turns(&mut a, &inbox_a, 1);
+    let s = text_of(&screen(&mut a, 80, 20));
+    assert!(s.contains("✓ escribir"), "en simple: {s}");
+    // En detallado, la clase y la decisión.
+    a.detail = merlin_domain::settings::Detail::Detailed;
     let s = text_of(&screen(&mut a, 80, 20));
     assert!(s.contains("[✎ write · aprobado]"), "{s}");
     assert!(!s.contains("¿Permitir?"), "{s}");
@@ -580,7 +581,10 @@ fn negar_desde_la_tui() {
     press(&mut a, &mut tx, KeyCode::Char('n'));
     until_turns(&mut a, &inbox, 1);
     let s = text_of(&screen(&mut a, 80, 20));
-    assert!(s.contains("[✎ write · negado]"), "{s}");
+    assert!(
+        s.contains("⊘ No le diste permiso para usar escribir"),
+        "{s}"
+    );
 }
 
 #[test]

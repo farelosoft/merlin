@@ -5,8 +5,10 @@
 //! costo de un cuadro depende de lo visible y no del largo de la sesión.
 
 use super::keys;
+use super::phrases::{self, Form, groupable};
 use super::theme::{Role, Theme};
 use super::transcript::{Activity, Block, PauseCard, Step, ToolCard, Transcript, Who};
+use merlin_domain::settings::Detail;
 use merlin_domain::{Decision, PermissionClass, TurnFailure, TurnState, Usage};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -23,6 +25,8 @@ pub struct Opts {
     pub fold_thinking: bool,
     /// Cambiar de tema redibuja cada bloque una vez.
     pub theme: Theme,
+    /// Frases simples o el detalle técnico (`⌃D`).
+    pub detail: Detail,
 }
 
 /// Cómo se ve una tarjeta: con el cursor encima y/o desplegada.
@@ -30,6 +34,40 @@ pub struct Opts {
 pub struct Card {
     pub selected: bool,
     pub expanded: bool,
+    /// En el modo simple, las lecturas seguidas van en una tarjeta.
+    pub group: Group,
+}
+
+/// El lugar de una tarjeta en un grupo de lecturas seguidas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Group {
+    #[default]
+    Alone,
+    /// La primera: dibuja el grupo entero. `n` tarjetas, y la suma de sus
+    /// versiones para saber cuándo cambió alguna.
+    Lead { n: usize, versions: u64 },
+    /// Las demás: no dibujan nada.
+    Member,
+}
+
+/// El lugar del bloque `i` en un grupo de lecturas (solo en el modo simple).
+pub fn group_at(t: &Transcript, i: usize, detail: Detail) -> Group {
+    let blocks = t.blocks();
+    let reads = |j: usize| matches!(blocks.get(j), Some(Block::Tool(c)) if groupable(&c.tool));
+    if detail != Detail::Simple || !reads(i) {
+        return Group::Alone;
+    }
+    if i > 0 && reads(i - 1) {
+        return Group::Member;
+    }
+    let n = (i..blocks.len()).take_while(|&j| reads(j)).count();
+    if n < 2 {
+        return Group::Alone;
+    }
+    Group::Lead {
+        n,
+        versions: (i..i + n).map(|j| t.version(j)).sum(),
+    }
 }
 
 /// Lo que cambia el dibujo además de los bloques: las opciones y, por
@@ -44,10 +82,11 @@ pub struct View<'a> {
 }
 
 impl View<'_> {
-    fn card(&self, i: usize) -> Card {
+    fn card(&self, t: &Transcript, i: usize) -> Card {
         Card {
             selected: self.selected == Some(i),
             expanded: self.expanded.contains(&i),
+            group: group_at(t, i, self.opts.detail),
         }
     }
 }
@@ -75,13 +114,28 @@ impl Layout {
             return 0;
         };
         let version = t.version(i);
-        let card = v.card(i);
+        let card = v.card(t, i);
         match slot {
             Some(c) if c.version == version && c.opts == v.opts && c.card == card => c.lines.len(),
             _ => {
                 self.laid_out += 1;
-                let mut lines = block_lines(b, v.opts, card);
-                lines.push(Line::default()); // separador entre bloques
+                let members: Vec<&ToolCard> = match card.group {
+                    Group::Lead { n, .. } => t
+                        .blocks()
+                        .get(i..i + n)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|b| match b {
+                            Block::Tool(c) => Some(&**c),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let mut lines = block_lines(b, v.opts, card, &members);
+                if !lines.is_empty() {
+                    lines.push(Line::default()); // separador entre bloques
+                }
                 let n = lines.len();
                 *slot = Some(Cached {
                     version,
@@ -167,7 +221,7 @@ impl Layout {
     }
 }
 
-fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
+fn block_lines(b: &Block, o: Opts, card: Card, members: &[&ToolCard]) -> Vec<Line<'static>> {
     let w = usize::from(o.width.max(8));
     let th = &o.theme;
     match b {
@@ -216,11 +270,21 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
             ));
             out
         }
+        Block::Tool(_) if card.group == Group::Member => Vec::new(),
         Block::Tool(c) => {
             // La tarjeta, con una franja del color de lo que pasa y su tinte.
-            let role = card_role(c);
+            let role = if members.is_empty() {
+                card_role(c)
+            } else {
+                group_role(members)
+            };
             let inner = w.saturating_sub(2);
-            tool_lines(c, inner, card, th)
+            let lines = match (o.detail, members.is_empty()) {
+                (Detail::Detailed, _) => tool_lines(c, inner, card, th),
+                (Detail::Simple, true) => simple_lines(c, inner, card, th),
+                (Detail::Simple, false) => group_lines(members, inner, card, th),
+            };
+            lines
                 .into_iter()
                 .map(|mut l| {
                     let used = l.width();
@@ -304,6 +368,183 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
     }
 }
 
+/// El color de un grupo de lecturas: el peor de sus tarjetas.
+fn group_role(members: &[&ToolCard]) -> Role {
+    let roles: Vec<Role> = members.iter().map(|c| card_role(c)).collect();
+    [Role::Danger, Role::You, Role::Tool]
+        .into_iter()
+        .find(|r| roles.contains(r))
+        .unwrap_or(Role::Read)
+}
+
+/// La marca de cómo terminó una tarjeta; mientras espera o corre, ▸.
+fn mark(c: &ToolCard, th: &Theme) -> (&'static str, Style) {
+    match &c.result {
+        None => ("▸ ", th.text(Role::Tool)),
+        Some(_) if c.decision == Decision::Deny || c.approved == Some(false) => {
+            ("⊘ ", th.text(Role::Danger))
+        }
+        Some(r) if r.is_error => ("✗ ", th.text(Role::Danger)),
+        Some(_) => ("✓ ", th.text(Role::Done)),
+    }
+}
+
+/// Una tool en el modo simple: qué hace o hizo, en una frase.
+fn simple_lines(c: &ToolCard, w: usize, card: Card, th: &Theme) -> Vec<Line<'static>> {
+    let say = |form| phrases::phrase(c, form);
+    let denied = c.decision == Decision::Deny || c.approved == Some(false);
+    let text = if c.waiting() {
+        say(Form::Want).map_or_else(
+            || format!("Quiere usar {}", c.tool),
+            |p| format!("Quiere {p}"),
+        )
+    } else if denied && c.decision == Decision::Deny {
+        say(Form::Want).map_or_else(
+            || format!("La política no deja usar {}", c.tool),
+            |p| format!("La política no le deja {p}"),
+        )
+    } else if denied {
+        say(Form::Want).map_or_else(
+            || format!("No le diste permiso para usar {}", c.tool),
+            |p| format!("No le diste permiso para {p}"),
+        )
+    } else if c.result.as_ref().is_some_and(|r| r.is_error) {
+        say(Form::Want).map_or_else(|| format!("{} falló", c.tool), |p| format!("No pudo {p}"))
+    } else if c.result.is_none() {
+        say(Form::Running).unwrap_or_else(|| format!("Está usando {}", c.tool))
+    } else {
+        say(Form::Done).unwrap_or_else(|| c.tool.clone())
+    };
+    let (m, mst) = mark(c, th);
+    let mut st = if denied || c.result.as_ref().is_some_and(|r| r.is_error) {
+        th.text(Role::Danger)
+    } else {
+        Style::new()
+    }
+    .add_modifier(Modifier::BOLD);
+    if card.selected {
+        st = st.add_modifier(Modifier::REVERSED);
+    }
+    let mut out = prefixed(m, "  ", &text, w, mst, st);
+    if let (Some(ms), Some(first)) = (c.ran_ms.filter(|_| !denied), out.first_mut()) {
+        first
+            .spans
+            .push(Span::styled(format!(" · {}", duration(ms)), slow(ms, th)));
+    }
+    if c.class == PermissionClass::Destructive
+        && let Some(first) = out.first_mut()
+    {
+        first
+            .spans
+            .push(Span::styled("  ⚠ peligroso", th.text(Role::Danger)));
+    }
+    if card.selected
+        && let Some(first) = out.first_mut()
+    {
+        first.spans.push(Span::styled(
+            format!(
+                "  ◂ {} {}",
+                keys::ENTER,
+                if card.expanded { "pliega" } else { "detalle" }
+            ),
+            th.text(Role::Read),
+        ));
+    }
+    if card.expanded {
+        // El detalle técnico, como en el modo detallado.
+        out.extend(
+            tool_lines(
+                c,
+                w,
+                Card {
+                    selected: false,
+                    ..card
+                },
+                th,
+            )
+            .into_iter()
+            .skip(1),
+        );
+        return out;
+    }
+    if c.waiting() {
+        out.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("¿Permitir? y aprueba · n niega", th.fill(Role::You)),
+        ]));
+    }
+    // Del resultado, solo el error: lo demás está en el detalle.
+    if let Some(r) = c.result.as_ref().filter(|r| r.is_error && !denied) {
+        let first = r.head.lines().next().unwrap_or_default();
+        let st = th.text(Role::Danger);
+        out.extend(prefixed("  └ ", "    ", first, w, st, st));
+    }
+    out
+}
+
+/// Varias lecturas seguidas, en una tarjeta: «Leyó 4 archivos». Desplegada,
+/// cada archivo con su marca.
+fn group_lines(members: &[&ToolCard], w: usize, card: Card, th: &Theme) -> Vec<Line<'static>> {
+    let running = members.iter().any(|c| c.result.is_none());
+    let failed = members
+        .iter()
+        .filter(|c| c.result.as_ref().is_some_and(|r| r.is_error))
+        .count();
+    let ms: u64 = members.iter().filter_map(|c| c.ran_ms).sum();
+    let (m, mst) = if running {
+        ("▸ ", th.text(Role::Tool))
+    } else if failed > 0 {
+        ("✗ ", th.text(Role::Danger))
+    } else {
+        ("✓ ", th.text(Role::Done))
+    };
+    let mut st = th.strong();
+    if card.selected {
+        st = st.add_modifier(Modifier::REVERSED);
+    }
+    let mut head = vec![
+        Span::styled(m, mst),
+        Span::styled(phrases::group(members.len(), running), st),
+    ];
+    if failed > 0 {
+        head.push(Span::styled(
+            format!(" ({failed} no se pudo)"),
+            th.text(Role::Danger),
+        ));
+    }
+    if !running {
+        head.push(Span::styled(format!(" · {}", duration(ms)), slow(ms, th)));
+    }
+    if card.selected {
+        head.push(Span::styled(
+            format!(
+                "  ◂ {} {}",
+                keys::ENTER,
+                if card.expanded {
+                    "pliega"
+                } else {
+                    "muestra cada uno"
+                }
+            ),
+            th.text(Role::Read),
+        ));
+    }
+    let mut out = vec![Line::from(head)];
+    if card.expanded {
+        for c in members {
+            let (m, mst) = mark(c, th);
+            let path = c.paths.first().cloned().unwrap_or_else(|| c.target.clone());
+            let mut spans = vec![Span::raw("  "), Span::styled(m, mst), Span::raw(path)];
+            if let Some(ms) = c.ran_ms {
+                spans.push(Span::styled(format!(" · {}", duration(ms)), th.muted()));
+            }
+            out.push(Line::from(spans));
+        }
+    }
+    let _ = w;
+    out
+}
+
 /// Una etiqueta rellena sola en su línea: « Tú », « Merlin ».
 fn label(text: &'static str, role: Role, th: &Theme) -> Line<'static> {
     Line::from(Span::styled(text, th.fill(role)))
@@ -335,15 +576,7 @@ fn tool_lines(c: &ToolCard, w: usize, card: Card, th: &Theme) -> Vec<Line<'stati
         (Decision::Ask, Some(false)) => ("negado", th.text(Role::Danger)),
     };
     let (class, cst) = class_style(c.class, th);
-    // La marca dice cómo terminó; mientras espera o corre, ▸.
-    let (mark, mst) = match &c.result {
-        None => ("▸ ", th.text(Role::Tool)),
-        Some(_) if c.decision == Decision::Deny || c.approved == Some(false) => {
-            ("⊘ ", th.text(Role::Danger))
-        }
-        Some(r) if r.is_error => ("✗ ", th.text(Role::Danger)),
-        Some(_) => ("✓ ", th.text(Role::Done)),
-    };
+    let (mark, mst) = mark(c, th);
     let mut head = vec![
         Span::styled(mark, mst),
         Span::styled(c.tool.clone(), {
@@ -548,7 +781,8 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 pub const SPIN_MS: u64 = 100;
 
 /// La línea de quién tiene el turno: «⠋ el modelo está pensando · 12,0 s».
-pub fn activity_line(a: &Activity<'_>, now_ms: u64, th: &Theme) -> Line<'static> {
+pub fn activity_line(a: &Activity<'_>, now_ms: u64, th: &Theme, detail: Detail) -> Line<'static> {
+    let simple = detail == Detail::Simple;
     let frame = SPINNER
         .get(usize::try_from(now_ms / SPIN_MS % 10).unwrap_or(0))
         .copied()
@@ -556,6 +790,18 @@ pub fn activity_line(a: &Activity<'_>, now_ms: u64, th: &Theme) -> Line<'static>
     let took = duration(now_ms.saturating_sub(a.since));
     let (what, st) = match a.who {
         Who::Model => ("el modelo está pensando".to_owned(), th.text(Role::Merlin)),
+        Who::Tool { card, running } if simple => (
+            {
+                let p = phrases::phrase(card, Form::Running)
+                    .unwrap_or_else(|| format!("Está usando {}", card.tool));
+                if running > 1 {
+                    format!("{p} y {} más", running - 1)
+                } else {
+                    p
+                }
+            },
+            th.text(Role::Tool),
+        ),
         Who::Tool { card, running } if running > 1 => (
             format!("corriendo {running} tools · {} {}", card.tool, card.target),
             th.text(Role::Tool),
@@ -563,6 +809,13 @@ pub fn activity_line(a: &Activity<'_>, now_ms: u64, th: &Theme) -> Line<'static>
         Who::Tool { card, .. } => (
             format!("corriendo {} {}", card.tool, card.target),
             th.text(Role::Tool),
+        ),
+        Who::Approval(card) if simple => (
+            format!(
+                "te pide permiso para {} (y/n)",
+                phrases::phrase(card, Form::Want).unwrap_or_else(|| format!("usar {}", card.tool))
+            ),
+            th.text(Role::You).add_modifier(Modifier::BOLD),
         ),
         Who::Approval(card) => (
             format!("esperando tu aprobación · {} (y/n)", card.tool),

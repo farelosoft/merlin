@@ -7,12 +7,13 @@ use super::editor::Editor;
 use super::keys;
 use super::panel;
 use super::picker;
-use super::render::{Layout, Opts, View};
+use super::render::{Group, Layout, Opts, View, group_at};
 use super::render::{activity_line, duration, tokens, usage};
 use super::theme::{Role, Theme};
 use super::transcript::{Block as Item, Phase, Transcript, Who};
 use merlin_domain::Project;
 use merlin_domain::SessionId;
+use merlin_domain::settings::{self, Detail};
 use merlin_ports::Offset;
 use merlin_protocol::wire::{ClientMsg, ServerMsg, SessionInfo};
 use ratatui::Frame;
@@ -80,6 +81,8 @@ pub struct App {
     now_ms: u64,
     /// Los colores, resueltos al abrir (ADR-0016).
     pub theme: Theme,
+    /// Frases simples o detalle técnico (`⌃D`).
+    pub detail: Detail,
     /// Un consejo para la primera vez (en macOS, que ⌃ no es ⌘); se va
     /// con la primera tecla.
     pub tip: Option<String>,
@@ -110,6 +113,7 @@ impl App {
             conn: Conn::Connected,
             now_ms: 0,
             theme: Theme::default(),
+            detail: Detail::Simple,
             tip: None,
         }
     }
@@ -189,7 +193,17 @@ impl App {
                     keys::CTRL_C
                 ));
             }
-            KeyCode::Char('d') if ctrl && empty => return Some(Action::Quit),
+            KeyCode::Char('d') if ctrl => {
+                // Cambia en vivo y queda guardado para la próxima vez.
+                self.detail = match self.detail {
+                    Detail::Simple => Detail::Detailed,
+                    Detail::Detailed => Detail::Simple,
+                };
+                return Some(Action::Send(ClientMsg::SetConfig {
+                    key: settings::TUI_DETAIL.into(),
+                    value: self.detail.as_str().into(),
+                }));
+            }
             KeyCode::Char('t') if ctrl => self.fold_thinking = !self.fold_thinking,
             KeyCode::Char('p') if ctrl => self.panel = !self.panel,
             KeyCode::Char('s') if ctrl => {
@@ -389,18 +403,18 @@ impl App {
     /// (`shift-Tab`). Sin cursor, cualquiera de las dos va a la última;
     /// pasada la última, vuelve a la caja de texto.
     fn select(&mut self, forward: bool) {
-        let tool = |b: &Item| matches!(b, Item::Tool(_));
-        let blocks = self.transcript.blocks();
+        let t = &self.transcript;
+        let n = t.blocks().len();
+        // Las tarjetas que se ven: en el modo simple, un grupo de lecturas
+        // es una sola.
+        let tool = |i: &usize| {
+            matches!(t.blocks().get(*i), Some(Item::Tool(_)))
+                && group_at(t, *i, self.detail) != Group::Member
+        };
         let found = match self.selected {
-            None => blocks.iter().rposition(tool),
-            Some(i) if forward => blocks
-                .get(i + 1..)
-                .and_then(|r| r.iter().position(tool))
-                .map(|j| i + 1 + j),
-            Some(i) => blocks
-                .get(..i)
-                .and_then(|r| r.iter().rposition(tool))
-                .or(Some(i)),
+            None => (0..n).rev().find(tool),
+            Some(i) if forward => (i + 1..n).find(tool),
+            Some(i) => (0..i).rev().find(tool).or(Some(i)),
         };
         self.selected = found;
         self.reveal = found;
@@ -505,6 +519,7 @@ impl App {
                 width: body.width,
                 fold_thinking: self.fold_thinking,
                 theme: th,
+                detail: self.detail,
             },
             selected: self.selected,
             expanded: &self.expanded,
@@ -690,7 +705,7 @@ impl App {
         }
         spans.push(Span::raw("  "));
         match activity {
-            Some(a) => spans.extend(activity_line(&a, self.now_ms, th).spans),
+            Some(a) => spans.extend(activity_line(&a, self.now_ms, th, self.detail).spans),
             None if t.phase() == Phase::Interrupted => spans.push(Span::styled(
                 "el turno quedó interrumpido: escribe para seguir",
                 th.text(Role::Danger),
@@ -901,7 +916,11 @@ fn help_rows() -> Vec<(String, String)> {
             format!("proyectos y sesiones: ↑↓ elige, {ENTER} abre, {ESC} cierra"),
         ),
         (
-            format!("{CTRL_C} {CTRL_C} · {CTRL_D}"),
+            CTRL_D.into(),
+            "frases simples o detalle técnico (queda guardado)".into(),
+        ),
+        (
+            format!("{CTRL_C} {CTRL_C}"),
             "sale (el agente sigue en el daemon)".into(),
         ),
     ]
@@ -1022,8 +1041,16 @@ pub(crate) mod tests {
             .join("\n")
     }
 
-    fn app_with(events: Vec<Event>) -> App {
+    fn detailed() -> App {
         let mut app = App::new(SessionId::from_u128(1));
+        app.detail = Detail::Detailed;
+        app
+    }
+
+    /// Con el detalle técnico: la mayoría de las pruebas miran nombres de
+    /// tools y argumentos. El modo simple tiene las suyas.
+    fn app_with(events: Vec<Event>) -> App {
+        let mut app = detailed();
         for f in frames(events) {
             app.on_server(ServerMsg::Event(f));
         }
@@ -1126,7 +1153,7 @@ pub(crate) mod tests {
 
     #[test]
     fn enter_envia_el_mensaje_y_limpia_la_entrada() {
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         assert_eq!(app.on_key(key(KeyCode::Enter)), None, "vacío no envía");
         for c in "  hola ".chars() {
             app.on_key(key(KeyCode::Char(c)));
@@ -1214,11 +1241,8 @@ pub(crate) mod tests {
         app.on_key(ctrl('c'));
         app.on_key(key(KeyCode::PageUp));
         assert_eq!(app.on_key(ctrl('c')), None);
-        // ctrl-d sale solo con la entrada vacía.
-        app.on_key(key(KeyCode::Char('h')));
-        assert_eq!(app.on_key(ctrl('d')), None);
-        app.on_key(key(KeyCode::Backspace));
-        assert_eq!(app.on_key(ctrl('d')), Some(Action::Quit));
+        // ctrl-d ya no sale: cambia el modo simple o detallado.
+        assert_ne!(app.on_key(ctrl('d')), Some(Action::Quit));
     }
 
     /// Eventos con la hora (ms) en que los guardó el daemon.
@@ -1257,7 +1281,7 @@ pub(crate) mod tests {
 
     #[test]
     fn la_linea_de_estado_muestra_modelo_sesion_proyecto_y_tarea() {
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         timed(
             &mut app,
             vec![(
@@ -1306,7 +1330,7 @@ pub(crate) mod tests {
             paths: vec!["a".into()],
             decision,
         };
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         timed(
             &mut app,
             vec![(
@@ -1386,7 +1410,7 @@ pub(crate) mod tests {
     #[test]
     fn paso_tiempos_y_tokens_del_turno_y_de_la_sesion() {
         let t = TurnId::new(1);
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         timed(
             &mut app,
             vec![
@@ -1440,7 +1464,7 @@ pub(crate) mod tests {
     fn la_tool_mide_su_tiempo_sin_la_espera_por_permiso() {
         let t = TurnId::new(1);
         let call = ToolCallId::new(1);
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         timed(
             &mut app,
             vec![
@@ -1523,7 +1547,7 @@ pub(crate) mod tests {
 
     #[test]
     fn el_indicador_dice_quien_tiene_el_turno_y_desde_cuando() {
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         let (a, b) = (ToolCallId::new(1), ToolCallId::new(2));
         let t = TurnId::new(1);
         timed(
@@ -1608,7 +1632,7 @@ pub(crate) mod tests {
 
     #[test]
     fn sin_agente_vivo_no_hay_indicador() {
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         timed(
             &mut app,
             vec![(
@@ -1627,7 +1651,7 @@ pub(crate) mod tests {
 
     #[test]
     fn una_tool_negada_no_muestra_duracion() {
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         let a = ToolCallId::new(1);
         timed(
             &mut app,
@@ -1913,7 +1937,7 @@ pub(crate) mod tests {
 
     #[test]
     fn la_caja_crece_y_sigue_al_cursor() {
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         for i in 0..10 {
             typed(&mut app, &format!("línea {i}"));
             app.on_key(mods(KeyCode::Enter, KeyModifiers::ALT));
@@ -1954,7 +1978,7 @@ pub(crate) mod tests {
 
     #[test]
     fn interrogacion_abre_la_ayuda_y_cualquier_tecla_la_cierra() {
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         app.on_key(key(KeyCode::Char('?')));
         let s = text_of(&screen(&mut app, 100, 30));
         assert!(s.contains("Teclas"), "{s}");
@@ -2030,7 +2054,7 @@ pub(crate) mod tests {
     fn turno_medido() -> App {
         let t = TurnId::new(1);
         let (a, b) = (ToolCallId::new(1), ToolCallId::new(2));
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         let write = Event::ToolCallProposed {
             turn: t,
             call: b,
@@ -2206,7 +2230,7 @@ pub(crate) mod tests {
 
     #[test]
     fn las_tarjetas_llevan_icono_y_color_por_clase() {
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         let t = TurnId::new(1);
         let card = |n: u32, tool: &str, class| Event::ToolCallProposed {
             turn: t,
@@ -2322,7 +2346,7 @@ pub(crate) mod tests {
 
     #[test]
     fn la_linea_de_estado_muestra_cuanto_de_la_ventana_se_usa() {
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         timed(
             &mut app,
             vec![
@@ -2353,14 +2377,14 @@ pub(crate) mod tests {
             Some(role(Role::Danger))
         );
         // Una sesión vieja, sin ventana: no se muestra.
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         timed(&mut app, vec![(1, started(None, None))]);
         assert!(!status_of(&mut app).contains("ventana"));
     }
 
     #[test]
     fn si_la_ventana_se_recorto_se_avisa_en_la_conversacion() {
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         timed(
             &mut app,
             vec![(1, started(Some(1_000_000), Some(2_000_000)))],
@@ -2373,7 +2397,7 @@ pub(crate) mod tests {
     }
 
     fn paused_app(extend_to: Option<u32>) -> App {
-        let mut app = App::new(SessionId::from_u128(1));
+        let mut app = detailed();
         timed(
             &mut app,
             vec![
@@ -2600,5 +2624,129 @@ pub(crate) mod tests {
         let s = text_of(&screen(&mut app, 120, 30));
         assert!(s.contains("0 de 200,0k tokens"), "{s}");
         assert!(s.contains("al 85 % Merlin para y te pregunta"), "{s}");
+    }
+
+    fn simple_tool(
+        n: u32,
+        name: &str,
+        class: PermissionClass,
+        args: &str,
+        path: &str,
+    ) -> [Event; 2] {
+        let call = ToolCallId::new(n);
+        [
+            Event::ToolCallProposed {
+                turn: TurnId::new(1),
+                call,
+                tool_use_id: format!("u{n}"),
+                tool: name.into(),
+                class,
+                args_json: args.into(),
+                paths: vec![path.into()],
+                decision: Decision::Allow,
+            },
+            Event::ToolCallFinished {
+                call,
+                tool_use_id: format!("u{n}"),
+                head: "ok".into(),
+                artifact: None,
+                total_bytes: 2,
+                is_error: false,
+            },
+        ]
+    }
+
+    fn simple_app() -> App {
+        let mut events = vec![Event::TurnStarted {
+            turn: TurnId::new(1),
+            prompt: "arregla".into(),
+        }];
+        for (n, p) in [(1, "a.rs"), (2, "b.rs"), (3, "c.rs")] {
+            events.extend(simple_tool(n, "fs.read", PermissionClass::Read, "{}", p));
+        }
+        events.extend(simple_tool(
+            4,
+            "fs.write",
+            PermissionClass::Write,
+            r#"{"content":"x\ny"}"#,
+            "src/auth.rs",
+        ));
+        events.extend(simple_tool(
+            5,
+            "shell",
+            PermissionClass::Write,
+            r#"{"command":"cargo test"}"#,
+            "",
+        ));
+        let mut app = App::new(SessionId::from_u128(1));
+        for f in frames(events) {
+            app.on_server(ServerMsg::Event(f));
+        }
+        app
+    }
+
+    #[test]
+    fn el_modo_simple_cuenta_con_frases_y_agrupa_las_lecturas() {
+        let mut app = simple_app();
+        assert_eq!(app.detail, Detail::Simple, "por defecto, simple");
+        let s = text_of(&screen(&mut app, 99, 30));
+        assert!(s.contains("✓ Leyó 3 archivos"), "{s}");
+        assert!(!s.contains("a.rs"), "agrupadas: {s}");
+        assert!(s.contains("✓ Creó src/auth.rs (+2 líneas)"), "{s}");
+        assert!(s.contains("✓ Corrió: cargo test"), "{s}");
+        assert!(!s.contains("fs.read") && !s.contains("[◦ read"), "{s}");
+        // Tab recorre las tarjetas que se ven: el grupo cuenta como una.
+        app.on_key(key(KeyCode::Tab));
+        app.on_key(key(KeyCode::BackTab));
+        app.on_key(key(KeyCode::BackTab));
+        app.on_key(key(KeyCode::Enter));
+        let s = text_of(&screen(&mut app, 99, 30));
+        for p in ["✓ a.rs", "✓ b.rs", "✓ c.rs"] {
+            assert!(s.contains(p), "{p}: {s}");
+        }
+        app.on_key(key(KeyCode::BackTab));
+        assert_eq!(app.selected, Some(1), "el grupo es la primera tarjeta");
+    }
+
+    #[test]
+    fn ctrl_d_cambia_al_detalle_en_vivo_y_lo_guarda() {
+        let mut app = simple_app();
+        screen(&mut app, 99, 30);
+        assert_eq!(
+            app.on_key(ctrl('d')),
+            Some(Action::Send(ClientMsg::SetConfig {
+                key: "tui-detail".into(),
+                value: "detallado".into()
+            }))
+        );
+        let s = text_of(&screen(&mut app, 99, 40));
+        assert!(s.contains("✓ fs.read a.rs"), "{s}");
+        assert!(s.contains("$ cargo test"), "{s}");
+        // Se redibuja una vez y nada más.
+        screen(&mut app, 99, 40);
+        assert_eq!(app.laid_out(), 0);
+        app.on_key(ctrl('d'));
+        assert_eq!(app.detail, Detail::Simple);
+    }
+
+    #[test]
+    fn una_tool_sin_frase_muestra_su_nombre() {
+        let mut events = vec![Event::TurnStarted {
+            turn: TurnId::new(1),
+            prompt: "p".into(),
+        }];
+        events.extend(simple_tool(
+            1,
+            "jira.crear",
+            PermissionClass::Write,
+            "{}",
+            "",
+        ));
+        let mut app = App::new(SessionId::from_u128(1));
+        for f in frames(events) {
+            app.on_server(ServerMsg::Event(f));
+        }
+        let s = text_of(&screen(&mut app, 99, 20));
+        assert!(s.contains("✓ jira.crear"), "{s}");
     }
 }
