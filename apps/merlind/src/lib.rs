@@ -13,6 +13,7 @@
 mod backend;
 mod conn;
 mod hub;
+mod project;
 mod session;
 
 pub use backend::{Backend, DEFAULT_MODEL, GeminiBackend, Parts};

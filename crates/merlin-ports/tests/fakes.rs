@@ -199,3 +199,9 @@ fn la_firma_se_serializa_solo_si_existe() {
         }
     );
 }
+
+#[test]
+fn el_registro_en_memoria_cumple_su_contrato() {
+    block_on(contract::project_store(&MemProjectStore::default()))
+        .expect("contrato de ProjectStore");
+}

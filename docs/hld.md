@@ -41,7 +41,7 @@ flowchart LR
         core["merlin-core<br/>loop del agente"]
     end
     sock{{"socket unix 0600<br/>protocolo v1"}}
-    db[("~/.merlin/merlin.db<br/>SQLite WAL: eventos, artifacts")]
+    db[("~/.merlin/merlin.db<br/>SQLite WAL: eventos, artifacts, proyectos")]
     sbx["Sandbox<br/>Seatbelt / bubblewrap"]
 
     tui <--> sock
@@ -101,7 +101,7 @@ flowchart TB
 | `merlin-protocol` | Eventos versionados y formato del socket | No |
 | `merlin-client` | Cliente síncrono del socket; levanta `merlind` si no corre | Sí, socket |
 | `merlin-core` | Loop del agente, reintentos, ensamblado de contexto | Solo por puertos |
-| `merlin-store` | Event store y artifacts en SQLite | Sí |
+| `merlin-store` | Event store, artifacts y registro de proyectos en SQLite | Sí |
 | `merlin-sandbox` | Aislamiento de procesos por SO | Sí |
 | `merlin-tools` | `fs.*`, `grep`, `glob`, `shell`, `artifact.read` | Sí, dentro del sandbox |
 | `merlin-model-gemini` | Adaptador de Gemini con streaming | Sí, red |

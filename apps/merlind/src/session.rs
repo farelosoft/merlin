@@ -137,6 +137,10 @@ pub async fn create<B: Backend>(
     let workspace = PathBuf::from(&workspace)
         .canonicalize()
         .map_err(|e| format!("workspace {workspace}: {e}"))?;
+    // Dentro de un repo, el proyecto queda registrado y la sesión lo lleva
+    // (salvo que quien la abre diga otro).
+    let registered = crate::project::register(state, &workspace).await;
+    let project = project.or(registered);
     let Parts {
         model: port,
         tools,

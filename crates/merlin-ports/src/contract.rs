@@ -152,3 +152,53 @@ pub fn sandbox_resolve<S: Sandbox>(sb: &S) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Contrato de [`ProjectStore`]. Recibe un registro **vacío**.
+pub async fn project_store<S: ProjectStore>(store: &S) -> Result<(), String> {
+    check(
+        store.projects().await.map_err(port)?.is_empty(),
+        "un registro nuevo no tiene proyectos",
+    )?;
+    let (a, new) = store.add_project("/repos/pagos").await.map_err(port)?;
+    check(new, "registrar un repo nuevo devuelve true")?;
+    check(a.name == "pagos", "el nombre es la carpeta del repo")?;
+    check(a.root == "/repos/pagos", "la raíz se guarda tal cual")?;
+
+    let (again, new) = store.add_project("/repos/pagos").await.map_err(port)?;
+    check(
+        !new && again == a,
+        "registrar dos veces el mismo repo no lo duplica",
+    )?;
+
+    let (b, _) = store.add_project("/otros/pagos").await.map_err(port)?;
+    check(
+        b.name == "pagos-2",
+        "otro repo con el mismo nombre se numera",
+    )?;
+    let (c, _) = store.add_project("/repos/api").await.map_err(port)?;
+
+    let all = store.projects().await.map_err(port)?;
+    check(all == [c, a.clone(), b.clone()], "la lista va por nombre")?;
+
+    check(
+        store.remove_project("pagos").await.map_err(port)?,
+        "quitar uno que existe devuelve true",
+    )?;
+    check(
+        !store.remove_project("pagos").await.map_err(port)?,
+        "quitarlo otra vez devuelve false",
+    )?;
+    let names: Vec<String> = store
+        .projects()
+        .await
+        .map_err(port)?
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    check(names == ["api", "pagos-2"], "solo se quitó ese")?;
+
+    // Su nombre queda libre para el próximo.
+    let (d, _) = store.add_project("/terceros/pagos").await.map_err(port)?;
+    check(d.name == "pagos", "un nombre quitado se puede reusar")?;
+    Ok(())
+}

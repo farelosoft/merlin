@@ -53,6 +53,12 @@ const MIGRATIONS: &[&str] = &[
     FROM parts JOIN artifacts ON artifacts.id = parts.id;
     UPDATE artifacts SET total_bytes = length(bytes);
     ALTER TABLE artifacts DROP COLUMN bytes;",
+    // v4: proyectos registrados (ADR-0012). La raíz es la identidad; el
+    // nombre, único, es para las personas.
+    "CREATE TABLE projects (
+        root TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE
+    ) WITHOUT ROWID;",
 ];
 
 /// Tamaño de un trozo de artifact. Fijo: la migración v3 lo usa literal (65536).

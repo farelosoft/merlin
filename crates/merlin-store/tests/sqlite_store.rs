@@ -32,6 +32,23 @@ fn cumple_el_contrato_de_artifact_store() {
 }
 
 #[test]
+fn cumple_el_contrato_de_project_store() {
+    let (_dir, path) = temp_db();
+    block_on(contract::project_store(&open(&path))).expect("contrato de ProjectStore");
+}
+
+#[test]
+fn los_proyectos_sobreviven_a_reabrir() {
+    use merlin_ports::ProjectStore;
+    let (_dir, path) = temp_db();
+    let a = block_on(open(&path).add_project("/repos/pagos"))
+        .expect("add")
+        .0;
+    let all = block_on(open(&path).projects()).expect("projects");
+    assert_eq!(all, [a]);
+}
+
+#[test]
 fn artifacts_sobreviven_a_reabrir_y_a_migrar_desde_v1() {
     use merlin_ports::ArtifactStore;
     let (_dir, path) = temp_db();
