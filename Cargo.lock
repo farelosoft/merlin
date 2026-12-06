@@ -733,12 +733,16 @@ dependencies = [
 name = "merlin-melba"
 version = "0.1.0"
 dependencies = [
+ "merlin-core",
  "merlin-domain",
  "merlin-git",
  "merlin-ports",
+ "merlin-protocol",
  "merlin-sandbox",
+ "merlin-tools",
  "pollster",
  "serde",
+ "serde_json",
  "tempfile",
 ]
 
