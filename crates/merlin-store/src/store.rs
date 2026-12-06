@@ -5,8 +5,8 @@ use crate::schema::{self, ARTIFACT_CHUNK};
 use futures_channel::oneshot;
 use merlin_domain::{Project, SessionId, project_name};
 use merlin_ports::{
-    ArtifactChunk, ArtifactId, ArtifactStore, EventStore, Offset, PortError, ProjectStore,
-    StoredEvent, UnixMillis,
+    ArtifactChunk, ArtifactId, ArtifactStore, ConfigStore, EventStore, Offset, PortError,
+    ProjectStore, StoredEvent, UnixMillis,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
@@ -45,6 +45,11 @@ enum WriteJob {
         name: String,
         reply: Reply<bool>,
     },
+    SetConfig {
+        key: String,
+        value: String,
+        reply: Reply<()>,
+    },
 }
 
 enum ReadJob {
@@ -63,6 +68,9 @@ enum ReadJob {
     },
     Projects {
         reply: Reply<Vec<Project>>,
+    },
+    Config {
+        reply: Reply<Vec<(String, String)>>,
     },
     GetArtifact {
         id: i64,
@@ -229,6 +237,27 @@ impl ProjectStore for SqliteStore {
     }
 }
 
+impl ConfigStore for SqliteStore {
+    async fn set_config(&self, key: &str, value: &str) -> Result<(), PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(
+            self.writes.as_ref(),
+            WriteJob::SetConfig {
+                key: key.to_owned(),
+                value: value.to_owned(),
+                reply,
+            },
+        )?;
+        answer(rx).await
+    }
+
+    async fn config(&self) -> Result<Vec<(String, String)>, PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(self.reads.as_ref(), ReadJob::Config { reply })?;
+        answer(rx).await
+    }
+}
+
 /// Busca el repo por su raíz y, si no está, lo agrega con un nombre libre;
 /// todo en una transacción, así dos registros a la vez no chocan.
 fn add_project(conn: &mut Connection, root: &str) -> Result<(Project, bool), PortError> {
@@ -377,6 +406,17 @@ fn writer_loop(mut conn: Connection, jobs: Receiver<WriteJob>) {
             WriteJob::AddProject { root, reply } => {
                 let _ = reply.send(add_project(&mut conn, &root));
             }
+            WriteJob::SetConfig { key, value, reply } => {
+                let _ = reply.send(
+                    conn.prepare_cached(
+                        "INSERT INTO config (key, value) VALUES (?1, ?2)
+                         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    )
+                    .and_then(|mut st| st.execute(params![key, value]))
+                    .map(|_| ())
+                    .map_err(db),
+                );
+            }
             WriteJob::RemoveProject { name, reply } => {
                 let _ = reply.send(
                     conn.prepare_cached("DELETE FROM projects WHERE name = ?1")
@@ -413,6 +453,15 @@ fn reader_loop(conn: Connection, jobs: Arc<Mutex<Receiver<ReadJob>>>) {
             }
             ReadJob::Projects { reply } => {
                 let _ = reply.send(projects(&conn));
+            }
+            ReadJob::Config { reply } => {
+                let _ = reply.send(
+                    conn.prepare_cached("SELECT key, value FROM config ORDER BY key")
+                        .and_then(|mut st| {
+                            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+                        })
+                        .map_err(db),
+                );
             }
             ReadJob::GetArtifact {
                 id,

@@ -15,9 +15,12 @@ mod conn;
 mod hub;
 mod project;
 mod session;
+mod slots;
 
 pub use backend::{Backend, DEFAULT_MODEL, GeminiBackend, Parts};
 
+use merlin_domain::Settings;
+use merlin_ports::ConfigStore;
 use merlin_store::SqliteStore;
 use std::future::Future;
 use std::sync::Arc;
@@ -50,6 +53,8 @@ pub(crate) struct State<B> {
     pub hub: hub::Hub,
     pub sessions: session::Sessions,
     pub limits: Limits,
+    /// Lugares para agentes trabajando (`max-agents`).
+    pub slots: slots::Slots,
 }
 
 /// Atiende el socket hasta que `shutdown` se resuelve.
@@ -61,7 +66,16 @@ pub async fn serve<B: Backend>(
     shutdown: impl Future<Output = ()>,
 ) -> std::io::Result<()> {
     let listener = tokio::net::UnixListener::from_std(listener)?;
+    // La configuración guardada; si no se puede leer, la de por defecto.
+    let settings = match store.config().await {
+        Ok(pairs) => Settings::from_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
+        Err(e) => {
+            log(&format!("leyendo la configuración: {e}"));
+            Settings::default()
+        }
+    };
     let state = Arc::new(State {
+        slots: slots::Slots::new(settings.max_agents as usize),
         store: Arc::new(store),
         backend,
         hub: hub::Hub::new(limits.live_queue),

@@ -101,6 +101,15 @@ pub enum ClientMsg {
     },
     /// Responde `Projects`.
     ListProjects,
+    /// Cambia una opción de la configuración global
+    /// (`merlin_domain::settings`); se aplica sin reiniciar. Responde
+    /// `Config`.
+    SetConfig {
+        key: String,
+        value: String,
+    },
+    /// Responde `Config`.
+    GetConfig,
 }
 
 /// Del daemon al frontend.
@@ -148,6 +157,18 @@ pub enum ServerMsg {
     Projects {
         projects: Vec<Project>,
     },
+    /// Cada opción de la configuración global con su valor actual.
+    Config {
+        entries: Vec<ConfigEntry>,
+    },
+    /// Un turno de la sesión espera lugar porque ya trabajan `max_agents`
+    /// agentes (`Some`), o dejó de esperar: arrancó o se canceló (`None`).
+    /// Solo en vivo, como los deltas: al suscribirse llega después del
+    /// replay si sigue esperando.
+    Queued {
+        session: SessionId,
+        waiting: Option<Waiting>,
+    },
     /// Error de un comando (sesión desconocida, aprobación ya resuelta…).
     Error {
         message: String,
@@ -173,6 +194,26 @@ impl EventFrame {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigEntry {
+    pub key: String,
+    pub value: String,
+    pub default: String,
+    /// Qué hace, para mostrarlo.
+    pub about: String,
+}
+
+/// Un turno esperando lugar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    /// El mensaje que correrá cuando haya lugar.
+    pub prompt: String,
+    /// Desde cuándo espera (reloj del daemon).
+    pub since: UnixMillis,
+    /// El tope en ese momento (todos sus lugares ocupados).
+    pub max_agents: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub session: SessionId,
     pub last_offset: Offset,
@@ -181,6 +222,9 @@ pub struct SessionInfo {
     /// el daemon no lo tiene (y un turno suyo sin cerrar quedó interrumpido).
     #[serde(default)]
     pub live: bool,
+    /// Tiene un turno esperando lugar (ver `ServerMsg::Queued`).
+    #[serde(default)]
+    pub queued: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,6 +421,11 @@ mod tests {
                 name: "pagos".into(),
             },
             ClientMsg::ListProjects,
+            ClientMsg::SetConfig {
+                key: "max-agents".into(),
+                value: "5".into(),
+            },
+            ClientMsg::GetConfig,
         ]
     }
 
@@ -416,6 +465,7 @@ mod tests {
                         session: sid(),
                         last_offset: Offset(42),
                         live: true,
+                        queued: true,
                         project: Some("pagos".into()),
                         task: Some("HU-12".into()),
                     },
@@ -423,6 +473,7 @@ mod tests {
                         session: sid(),
                         last_offset: Offset(1),
                         live: false,
+                        queued: false,
                         project: None,
                         task: None,
                     },
@@ -439,6 +490,26 @@ mod tests {
                 name: "pagos".into(),
             },
             ServerMsg::Projects { projects: vec![] },
+            ServerMsg::Config {
+                entries: vec![ConfigEntry {
+                    key: "max-agents".into(),
+                    value: "5".into(),
+                    default: "3".into(),
+                    about: "agentes a la vez".into(),
+                }],
+            },
+            ServerMsg::Queued {
+                session: sid(),
+                waiting: Some(Waiting {
+                    prompt: "arregla el test".into(),
+                    since: UnixMillis(1_700_000_000_000),
+                    max_agents: 3,
+                }),
+            },
+            ServerMsg::Queued {
+                session: sid(),
+                waiting: None,
+            },
             ServerMsg::Error {
                 message: "sesión desconocida".into(),
             },

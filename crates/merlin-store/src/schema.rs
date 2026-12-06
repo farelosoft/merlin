@@ -59,6 +59,11 @@ const MIGRATIONS: &[&str] = &[
         root TEXT PRIMARY KEY,
         name TEXT NOT NULL UNIQUE
     ) WITHOUT ROWID;",
+    // v5: configuración global (merlin_domain::settings), clave/valor.
+    "CREATE TABLE config (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) WITHOUT ROWID;",
 ];
 
 /// Tamaño de un trozo de artifact. Fijo: la migración v3 lo usa literal (65536).

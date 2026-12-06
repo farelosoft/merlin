@@ -38,6 +38,12 @@ fn cumple_el_contrato_de_project_store() {
 }
 
 #[test]
+fn cumple_el_contrato_de_config_store() {
+    let (_dir, path) = temp_db();
+    block_on(contract::config_store(&open(&path))).expect("contrato de ConfigStore");
+}
+
+#[test]
 fn los_proyectos_sobreviven_a_reabrir() {
     use merlin_ports::ProjectStore;
     let (_dir, path) = temp_db();

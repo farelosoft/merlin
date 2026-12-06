@@ -205,3 +205,8 @@ fn el_registro_en_memoria_cumple_su_contrato() {
     block_on(contract::project_store(&MemProjectStore::default()))
         .expect("contrato de ProjectStore");
 }
+
+#[test]
+fn la_config_en_memoria_cumple_su_contrato() {
+    block_on(contract::config_store(&MemConfigStore::default())).expect("contrato de ConfigStore");
+}

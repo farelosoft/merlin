@@ -74,7 +74,7 @@ eventos de la sesión, así que al reabrir una sesión se ve igual.
 
 | Parte | Qué dice |
 | --- | --- |
-| Estado | `● pensando` (esperando al modelo), `◆ esperando aprobación`, `● corriendo tools`, `○ listo`, `○ cancelado` o `✗ falló`. |
+| Estado | `● pensando` (esperando al modelo), `◆ esperando aprobación`, `● corriendo tools`, `⏸ en espera` (ya trabajan todos los agentes permitidos, ver [configuracion.md](configuracion.md)), `○ listo`, `○ cancelado` o `✗ falló`. |
 | Paso y tiempo | En qué llamada al modelo va el turno, cuánto lleva y cuánto tardó la última respuesta del modelo. |
 | Tokens | Del turno y de toda la sesión: entrada (con el % que salió de la caché, más barato) y salida. |
 | Conexión | `conectado`, `atrasado, poniéndose al día` (la TUI se quedó atrás y está recuperando eventos) o `desconectado`. |
@@ -164,7 +164,7 @@ derecha, sin reacomodar el texto de debajo: ciérralo con `ctrl-p` para leer.
 | `↑` / `↓` | Con la caja vacía, recorren los mensajes que enviaste en la sesión. Con varias líneas, mueven el cursor entre ellas. |
 | `Tab` / `shift-Tab` | Recorren las tarjetas de tools. |
 | `y` / `n` | Aprueba o niega la tool que espera permiso (con la caja de texto vacía). |
-| `Esc` | Suelta la tarjeta elegida; si no hay, cancela el turno en curso. |
+| `Esc` | Suelta la tarjeta elegida; si no hay, cancela el turno en curso o saca de la cola el que espera lugar. |
 | `?` | Ayuda con todas las teclas (con la caja vacía). |
 | `ctrl-t` | Despliega o pliega el pensamiento. |
 | `ctrl-p` | Abre o cierra el panel de tiempos, tokens y archivos. |

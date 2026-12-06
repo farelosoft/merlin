@@ -366,3 +366,23 @@ impl ProjectStore for MemProjectStore {
         Ok(lock(&self.projects)?.clone())
     }
 }
+
+/// Configuración global en memoria.
+#[derive(Debug, Default)]
+pub struct MemConfigStore {
+    pairs: Mutex<std::collections::BTreeMap<String, String>>,
+}
+
+impl ConfigStore for MemConfigStore {
+    async fn set_config(&self, key: &str, value: &str) -> Result<(), PortError> {
+        lock(&self.pairs)?.insert(key.to_owned(), value.to_owned());
+        Ok(())
+    }
+
+    async fn config(&self) -> Result<Vec<(String, String)>, PortError> {
+        Ok(lock(&self.pairs)?
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect())
+    }
+}

@@ -11,6 +11,8 @@ pub const USAGE: &str = "uso:
   merlin project add <ruta>        registra el repo git que contiene <ruta>
   merlin project list              lista los proyectos registrados
   merlin project rm <nombre>       quita un proyecto del registro (sus sesiones quedan)
+  merlin config                    muestra la configuración global
+  merlin config set <opción> <valor>  la cambia (se aplica sin reiniciar)
   merlin --version
   merlin --help
 
@@ -32,6 +34,7 @@ pub enum Command {
     Run(RunOpts),
     Sessions,
     Project(ProjectCmd),
+    Config(Option<(String, String)>),
 }
 
 /// `merlin project …`.
@@ -70,6 +73,16 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
             Some(a) => Err(format!("sessions no lleva argumentos: {a}")),
         },
         Some("project") => parse_project(it).map(Command::Project),
+        Some("config") => {
+            let rest: Vec<&String> = it.collect();
+            match rest.as_slice() {
+                [] => Ok(Command::Config(None)),
+                [set, key, value] if set.as_str() == "set" => {
+                    Ok(Command::Config(Some(((*key).clone(), (*value).clone()))))
+                }
+                _ => Err("uso: merlin config  o  merlin config set <opción> <valor>".into()),
+            }
+        }
         Some(other) => Err(format!("comando desconocido: {other}")),
     }
 }
@@ -190,6 +203,17 @@ mod tests {
         assert!(p(&["nada"]).is_err());
         assert_eq!(p(&["sessions"]), Ok(Command::Sessions));
         assert!(p(&["sessions", "x"]).is_err());
+    }
+
+    #[test]
+    fn config_muestra_o_cambia() {
+        assert_eq!(p(&["config"]), Ok(Command::Config(None)));
+        assert_eq!(
+            p(&["config", "set", "max-agents", "5"]),
+            Ok(Command::Config(Some(("max-agents".into(), "5".into()))))
+        );
+        assert!(p(&["config", "set", "max-agents"]).is_err());
+        assert!(p(&["config", "max-agents", "5"]).is_err());
     }
 
     #[test]
