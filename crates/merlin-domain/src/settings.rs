@@ -102,6 +102,52 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Qué valores acepta una opción, para que una interfaz los ofrezca sin
+/// adivinarlos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Uno de estos valores.
+    Choice(&'static [&'static str]),
+    /// Un número entre `min` y `max`. `steps`: los valores redondos por los
+    /// que se avanza de a uno; vacío, de uno en uno.
+    Number {
+        min: u32,
+        max: u32,
+        steps: &'static [u32],
+    },
+}
+
+/// Valores redondos de la ventana de trabajo.
+const WORK_WINDOW_STEPS: &[u32] = &[
+    8_000, 16_000, 32_000, 64_000, 128_000, 200_000, 256_000, 400_000, 500_000, 1_000_000,
+    2_000_000, 5_000_000, 10_000_000,
+];
+
+/// El nombre de la opción para una persona y los valores que acepta.
+pub fn spec(key: &str) -> Option<(&'static str, Kind)> {
+    Some(match key {
+        MAX_AGENTS => (
+            "Agentes a la vez",
+            Kind::Number {
+                min: 1,
+                max: 32,
+                steps: &[],
+            },
+        ),
+        WORK_WINDOW => (
+            "Ventana de contexto",
+            Kind::Number {
+                min: *WORK_WINDOW_RANGE.start(),
+                max: *WORK_WINDOW_RANGE.end(),
+                steps: WORK_WINDOW_STEPS,
+            },
+        ),
+        THEME => ("Tema", Kind::Choice(&["auto", "oscuro", "claro"])),
+        TUI_DETAIL => ("Detalle de la TUI", Kind::Choice(&["simple", "detallado"])),
+        _ => return None,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub max_agents: u32,
@@ -258,6 +304,30 @@ mod tests {
         let s = Settings::from_pairs([(THEME, "oscuro"), (TUI_DETAIL, "detallado")]);
         assert_eq!((s.theme, s.detail), (ThemeChoice::Dark, Detail::Detailed));
         assert_eq!(s.pairs().len(), KEYS.len());
+    }
+
+    #[test]
+    fn cada_opcion_dice_que_acepta() {
+        for (key, default, _) in KEYS {
+            let (label, kind) = spec(key).expect(key);
+            assert!(!label.is_empty());
+            match kind {
+                Kind::Choice(values) => {
+                    assert!(values.contains(default), "{key}");
+                    for v in values {
+                        assert_eq!(validate(key, v).as_deref(), Ok(*v), "{key}");
+                    }
+                }
+                Kind::Number { min, max, steps } => {
+                    assert!(validate(key, &min.to_string()).is_ok(), "{key}");
+                    assert!(validate(key, &max.to_string()).is_ok(), "{key}");
+                    assert!(validate(key, &(max + 1).to_string()).is_err(), "{key}");
+                    assert!(steps.windows(2).all(|w| w[0] < w[1]), "{key}");
+                    assert!(steps.iter().all(|n| (min..=max).contains(n)), "{key}");
+                }
+            }
+        }
+        assert_eq!(spec("otra"), None);
     }
 
     #[test]

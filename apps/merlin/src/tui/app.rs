@@ -5,6 +5,7 @@
 
 use super::editor::Editor;
 use super::keys;
+use super::options::{self, Options};
 use super::panel;
 use super::picker;
 use super::render::{Group, Layout, Opts, View, group_at};
@@ -14,9 +15,9 @@ use super::theme::{Role, Theme};
 use super::transcript::{Block as Item, PauseCard, Phase, ToolCard, Transcript, Who};
 use merlin_domain::Project;
 use merlin_domain::SessionId;
-use merlin_domain::settings::{self, Detail};
+use merlin_domain::settings::{self, Detail, ThemeChoice};
 use merlin_ports::Offset;
-use merlin_protocol::wire::{ClientMsg, Overview, ServerMsg, SessionInfo};
+use merlin_protocol::wire::{ClientMsg, ConfigEntry, Overview, ServerMsg, SessionInfo};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout as Split, Position, Rect};
@@ -110,6 +111,10 @@ pub struct App {
     /// Un consejo para la primera vez (en macOS, que ⌃ no es ⌘); se va
     /// con la primera tecla.
     pub tip: Option<String>,
+    /// El panel de configuración (`⌃O`) abierto.
+    options: Option<Options>,
+    /// Si el fondo de la terminal es oscuro, para el tema `auto`.
+    pub auto_dark: bool,
 }
 
 impl App {
@@ -146,6 +151,8 @@ impl App {
             theme: Theme::default(),
             detail: Detail::Simple,
             tip: None,
+            options: None,
+            auto_dark: true,
         }
     }
 
@@ -189,13 +196,78 @@ impl App {
                 self.awaiting_new = false;
                 self.switch = Some(session);
             }
+            ServerMsg::Config { entries } => {
+                self.apply_config(&entries);
+                if let Some(o) = &mut self.options {
+                    o.update(entries);
+                }
+            }
             ServerMsg::Error { message } => {
                 self.awaiting_new = false;
+                if let Some(o) = &mut self.options {
+                    // Lo rechazó el daemon: se vuelve a ver lo guardado.
+                    o.error = Some(message);
+                    return Some(ClientMsg::GetConfig);
+                }
                 self.notice = Some(message);
             }
             _ => {}
         }
         None
+    }
+
+    /// El tema y el detalle se aplican en vivo.
+    fn apply_config(&mut self, entries: &[ConfigEntry]) {
+        for e in entries {
+            match e.key.as_str() {
+                settings::THEME => {
+                    let dark = match ThemeChoice::parse(&e.value) {
+                        Some(ThemeChoice::Dark) => true,
+                        Some(ThemeChoice::Light) => false,
+                        _ => self.auto_dark,
+                    };
+                    if dark != self.theme.dark {
+                        self.theme = Theme::new(dark, self.theme.depth);
+                    }
+                }
+                settings::TUI_DETAIL => {
+                    if let Some(d) = Detail::parse(&e.value) {
+                        self.detail = d;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Abre el panel de configuración y le pide las opciones al daemon.
+    fn open_options(&mut self) -> Option<Action> {
+        let ws = &self.transcript.header.workspace;
+        let repo_window = (!ws.is_empty())
+            .then(|| {
+                merlin_core::repo_work_window(std::path::Path::new(ws))
+                    .ok()
+                    .flatten()
+            })
+            .flatten();
+        self.options = Some(Options::new(repo_window));
+        Some(Action::Send(ClientMsg::GetConfig))
+    }
+
+    fn on_options_key(&mut self, code: KeyCode) -> Option<Action> {
+        let o = self.options.as_mut()?;
+        match o.on_key(code) {
+            options::Out::Nothing => None,
+            options::Out::Close => {
+                self.options = None;
+                None
+            }
+            options::Out::Set { key, value } => {
+                let entries = o.entries.clone();
+                self.apply_config(&entries);
+                Some(Action::Send(ClientMsg::SetConfig { key, value }))
+            }
+        }
     }
 
     pub fn on_paste(&mut self, text: &str) {
@@ -217,6 +289,13 @@ impl App {
         // Con la ayuda abierta, cualquier tecla la cierra (y nada más).
         if std::mem::take(&mut self.help) && !(ctrl && k.code == KeyCode::Char('c')) {
             return None;
+        }
+        if self.options.is_some() && !(ctrl && k.code == KeyCode::Char('c')) {
+            if ctrl && k.code == KeyCode::Char('o') {
+                self.options = None;
+                return None;
+            }
+            return self.on_options_key(k.code);
         }
         let empty = self.input.is_empty();
         if self.picker.is_some()
@@ -247,6 +326,7 @@ impl App {
                     value: self.detail.as_str().into(),
                 }));
             }
+            KeyCode::Char('o') if ctrl => return self.open_options(),
             KeyCode::Char('t') if ctrl => self.fold_thinking = !self.fold_thinking,
             KeyCode::Char('p') if ctrl => self.panel = !self.panel,
             KeyCode::Char('s') if ctrl => {
@@ -782,6 +862,30 @@ impl App {
                 r,
             );
         }
+        if let Some(o) = &self.options {
+            let w = options::WIDTH.min(body.width);
+            let lines = o.lines(w, &th);
+            let h = u16::try_from(lines.len() + 2)
+                .unwrap_or(u16::MAX)
+                .min(body.height);
+            let r = Rect::new(
+                body.x + body.width.saturating_sub(w) / 2,
+                body.y + body.height.saturating_sub(h) / 2,
+                w,
+                h,
+            );
+            clear(f, r, &th);
+            f.render_widget(
+                Paragraph::new(lines).block(
+                    rounded(&th)
+                        .border_style(th.text(Role::Merlin))
+                        .padding(ratatui::widgets::Padding::horizontal(1))
+                        .title(Span::styled(" Configuración ", th.fill(Role::Merlin)))
+                        .title_bottom(Line::styled(o.hint(), th.muted())),
+                ),
+                r,
+            );
+        }
         if self.help {
             help(f, body, &th);
         }
@@ -924,7 +1028,7 @@ impl App {
 
     /// Las 2–4 teclas que sirven ahora: tecla, qué hace y su color.
     fn hint(&self) -> Vec<(String, &'static str, Role)> {
-        use keys::{ALT_ENTER, CTRL_P, CTRL_S, CTRL_U, ENTER, ESC, SHIFT_TAB, TAB};
+        use keys::{ALT_ENTER, CTRL_O, CTRL_P, CTRL_S, CTRL_U, ENTER, ESC, SHIFT_TAB, TAB};
         let k = |s: &str| s.to_owned();
         let empty = self.input.is_empty();
         let help = (k("?"), "ayuda", Role::Read);
@@ -981,6 +1085,7 @@ impl App {
             v.extend([
                 (k(CTRL_S), "sesiones", Role::Files),
                 (k(CTRL_P), "panel", Role::Merlin),
+                (k(CTRL_O), "configuración", Role::Merlin),
                 help,
             ]);
             v
@@ -1116,6 +1221,10 @@ fn help_rows() -> Vec<(String, String)> {
         (
             CTRL_P.into(),
             "abre o cierra el panel de tiempos, tokens y archivos".into(),
+        ),
+        (
+            CTRL_O.into(),
+            "configuración: agentes, contexto, tema y detalle".into(),
         ),
         (
             "a · t".into(),
@@ -2552,6 +2661,93 @@ pub(crate) mod tests {
 
     fn ctrl(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    /// La configuración como la manda el daemon de ahora.
+    fn config(theme: &str) -> ServerMsg {
+        let entries = settings::KEYS
+            .iter()
+            .map(|(key, default, about)| ConfigEntry {
+                key: (*key).into(),
+                value: if *key == settings::THEME {
+                    theme
+                } else {
+                    default
+                }
+                .into(),
+                default: (*default).into(),
+                about: (*about).into(),
+                label: settings::spec(key).map(|(l, _)| l.into()),
+                kind: settings::spec(key).map(|(_, k)| match k {
+                    settings::Kind::Choice(v) => merlin_protocol::wire::ConfigKind::Choice {
+                        values: v.iter().map(|s| (*s).into()).collect(),
+                    },
+                    settings::Kind::Number { min, max, steps } => {
+                        merlin_protocol::wire::ConfigKind::Number {
+                            min: min.into(),
+                            max: max.into(),
+                            steps: steps.iter().map(|n| u64::from(*n)).collect(),
+                        }
+                    }
+                }),
+            })
+            .collect();
+        ServerMsg::Config { entries }
+    }
+
+    #[test]
+    fn el_panel_de_configuracion_cambia_el_tema_en_vivo() {
+        let mut app = app_with(vec![]);
+        let s = text_of(&screen(&mut app, 100, 24));
+        assert!(
+            s.contains(&format!("{} configuración", keys::CTRL_O)),
+            "{s}"
+        );
+
+        assert!(matches!(
+            app.on_key(ctrl('o')),
+            Some(Action::Send(ClientMsg::GetConfig))
+        ));
+        assert_eq!(app.on_server(config("oscuro")), None);
+        let s = text_of(&screen(&mut app, 100, 24));
+        assert!(s.contains("Configuración"), "{s}");
+        assert!(s.contains("▸ Agentes a la vez"), "{s}");
+        assert!(s.contains("200 000"), "{s}");
+        assert!(s.contains("Agentes trabajando a la vez"), "{s}");
+
+        // Al tema: → pasa a claro y se ve de una vez.
+        app.on_key(key(KeyCode::Down));
+        app.on_key(key(KeyCode::Down));
+        assert!(app.theme.dark);
+        let sent = app.on_key(key(KeyCode::Right));
+        assert!(
+            matches!(
+                &sent,
+                Some(Action::Send(ClientMsg::SetConfig { key, value }))
+                    if key == "theme" && value == "claro"
+            ),
+            "{sent:?}"
+        );
+        assert!(!app.theme.dark);
+
+        // Si el daemon lo rechaza, el panel lo dice y pide lo guardado.
+        assert_eq!(
+            app.on_server(ServerMsg::Error {
+                message: "theme es auto, oscuro o claro".into()
+            }),
+            Some(ClientMsg::GetConfig)
+        );
+        app.on_server(config("oscuro"));
+        assert!(app.theme.dark);
+        let s = text_of(&screen(&mut app, 100, 24));
+        assert!(s.contains("theme es auto, oscuro o claro"), "{s}");
+
+        // Las letras no escriben en la caja con el panel abierto; Esc cierra.
+        app.on_key(key(KeyCode::Char('x')));
+        assert!(app.input.is_empty());
+        assert_eq!(app.on_key(key(KeyCode::Esc)), None);
+        let s = text_of(&screen(&mut app, 100, 24));
+        assert!(!s.contains("Configuración"), "{s}");
     }
 
     /// Las líneas del panel: lo que hay a la derecha de su borde (debajo

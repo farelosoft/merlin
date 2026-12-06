@@ -11,6 +11,37 @@ merlin config set max-agents 5       # la cambia
 
 Un valor que no es válido se rechaza con un mensaje que dice qué se espera.
 
+## Desde la TUI: el panel de configuración
+
+Sin salir de la TUI, `⌃O` (`ctrl-o` en Linux) abre el panel:
+
+```
+╭─ Configuración ──────────────────────────────────────────╮
+│ ▸ Agentes a la vez      ◂ 3 ▸                            │
+│   Ventana de contexto     200 000                        │
+│   Tema                    auto                           │
+│   Detalle de la TUI       simple                         │
+│                                                          │
+│ Agentes trabajando a la vez (1 a 32); los turnos de más  │
+│ esperan su lugar                                         │
+╰ ↑↓ elige · ←→ cambia · ⏎ escribe · Esc cierra ───────────╯
+```
+
+- `↑ ↓` eligen la opción; abajo se explica qué hace y, si la cambiaste, cuál
+  es su valor por defecto.
+- `← →` recorren los valores: las listas dan la vuelta; los números van de
+  uno en uno (`max-agents`) o por valores redondos (`work-window`: 128 000,
+  200 000, 256 000…).
+- `⏎` en un número deja escribirlo exacto; `⏎` lo guarda y `Esc` lo deja como
+  estaba.
+- Cada cambio se guarda al momento, igual que con `merlin config set`. El tema
+  y el detalle cambian en vivo en la pantalla.
+- Si el daemon rechaza un valor, el panel muestra su mensaje en rojo y vuelve
+  al valor guardado.
+- Si el repo de la sesión fija `work_window` en su `merlin.toml`, el panel lo
+  dice: ahí manda el del repo.
+- `Esc` o `⌃O` lo cierran. La API key no aparece: sigue en el llavero.
+
 ## Opciones
 
 | Opción | Por defecto | Qué hace |
