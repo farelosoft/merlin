@@ -53,6 +53,57 @@ pub enum Block {
     },
 }
 
+/// Quién hizo algo, en la pestaña Actividad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Actor {
+    You,
+    Merlin,
+    Tool,
+}
+
+/// Una fila de la pestaña Actividad: un paso de la sesión.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moment {
+    /// Cuándo empezó (ms Unix, reloj del daemon).
+    pub at: u64,
+    pub who: Actor,
+    pub what: What,
+    /// Cuánto duró.
+    pub ms: u64,
+    /// Cómo salió, si aplica.
+    pub ok: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum What {
+    Asked(String),
+    /// Merlin respondió (paso `n` del turno).
+    Thought(u32),
+    /// Una tool: el índice de su tarjeta en la conversación.
+    Tool(usize),
+    /// Respondiste un permiso de la tarjeta `block`.
+    Answered {
+        block: usize,
+        yes: bool,
+    },
+    Paused,
+    Decided {
+        extend: bool,
+    },
+    Ended(TurnState),
+}
+
+/// Un archivo que tocó la sesión (pestaña Archivos).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileStat {
+    pub reads: u32,
+    pub writes: u32,
+    pub added: u32,
+    pub removed: u32,
+    /// Las tarjetas que lo escribieron o editaron, para ver su diff.
+    pub changes: Vec<usize>,
+}
+
 /// Lo que cuenta el resumen al terminar un turno; sale de los eventos del
 /// turno.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -239,6 +290,12 @@ pub struct Transcript {
     /// Tiempo de modelo de reintentos que aún no tiene paso.
     retry_ms: u64,
     pub totals: Totals,
+    /// La sesión paso a paso (pestaña Actividad).
+    pub moments: Vec<Moment>,
+    /// Los archivos que tocó la sesión (pestaña Archivos).
+    pub files: BTreeMap<String, FileStat>,
+    /// Hora del primer evento de la sesión.
+    pub started: Option<u64>,
     /// Cómo terminó el último turno.
     last_end: Option<TurnState>,
     /// La sesión tiene agente vivo en el daemon (lo dice `ListSessions`).
@@ -425,6 +482,7 @@ impl Transcript {
             return;
         }
         self.last_offset = frame.offset.0;
+        self.started.get_or_insert(frame.ts.0);
         if let Ok(ev) = frame.event() {
             self.apply_event(ev, frame.ts.0);
         }
@@ -496,6 +554,13 @@ impl Transcript {
                 self.stats.tools_ms = 0;
                 self.steps.clear();
                 self.retry_ms = 0;
+                self.moments.push(Moment {
+                    at: ts,
+                    who: Actor::You,
+                    what: What::Asked(prompt.lines().next().unwrap_or_default().to_owned()),
+                    ms: 0,
+                    ok: None,
+                });
                 self.push(Block::User(prompt));
             }
             Event::ModelResponded {
@@ -516,10 +581,18 @@ impl Transcript {
                 self.stats.model_ms += step;
                 self.totals.steps += 1;
                 self.totals.model_ms += step;
+                let model_ms = step + std::mem::take(&mut self.retry_ms);
                 self.steps.push(Step {
-                    model_ms: step + std::mem::take(&mut self.retry_ms),
+                    model_ms,
                     tools_ms: 0,
                     usage,
+                });
+                self.moments.push(Moment {
+                    at: ts.saturating_sub(model_ms),
+                    who: Actor::Merlin,
+                    what: What::Thought(self.stats.steps),
+                    ms: model_ms,
+                    ok: None,
                 });
                 for c in content {
                     match c {
@@ -584,11 +657,25 @@ impl Transcript {
                 approved,
                 note,
             } => {
+                let mut waited = 0;
                 self.update_tool(call, |c| {
+                    waited = ts.saturating_sub(c.run_from);
                     c.approved = Some(approved);
                     c.note = note;
                     c.run_from = ts;
                 });
+                if let Some(block) = self.tool_index(call) {
+                    self.moments.push(Moment {
+                        at: ts.saturating_sub(waited),
+                        who: Actor::You,
+                        what: What::Answered {
+                            block,
+                            yes: approved,
+                        },
+                        ms: waited,
+                        ok: Some(approved),
+                    });
+                }
             }
             Event::ToolCallFinished {
                 call,
@@ -599,12 +686,14 @@ impl Transcript {
             } => {
                 let mut ran = 0;
                 let mut touched = None;
+                let mut ran_ok = false;
+                let mut delta = None;
                 self.update_tool(call, |c| {
                     ran = ts.saturating_sub(c.run_from);
-                    let ran_ok =
-                        !is_error && c.decision != Decision::Deny && c.approved != Some(false);
+                    ran_ok = !is_error && c.decision != Decision::Deny && c.approved != Some(false);
                     if ran_ok && c.tool.starts_with("fs.") {
                         touched = Some((c.class, c.paths.clone()));
+                        delta = lines_changed(c);
                     }
                     c.ran_ms = Some(ran);
                     c.result = Some(ToolResult {
@@ -618,14 +707,38 @@ impl Transcript {
                 if let Some(s) = self.steps.last_mut() {
                     s.tools_ms += ran;
                 }
+                let block = self.tool_index(call);
+                if let Some(block) = block {
+                    self.moments.push(Moment {
+                        at: ts.saturating_sub(ran),
+                        who: Actor::Tool,
+                        what: What::Tool(block),
+                        ms: ran,
+                        ok: Some(ran_ok),
+                    });
+                }
                 if let Some((class, paths)) = touched {
-                    let set = if class == PermissionClass::Read {
+                    let read = class == PermissionClass::Read;
+                    let set = if read {
                         &mut self.totals.read
                     } else {
                         &mut self.totals.written
                     };
+                    for p in &paths {
+                        *set.entry(p.clone()).or_default() += 1;
+                    }
                     for p in paths {
-                        *set.entry(p).or_default() += 1;
+                        let f = self.files.entry(p).or_default();
+                        if read {
+                            f.reads += 1;
+                        } else {
+                            f.writes += 1;
+                            if let Some((a, r)) = delta {
+                                f.added += a;
+                                f.removed += r;
+                            }
+                            f.changes.extend(block);
+                        }
                     }
                 }
             }
@@ -637,6 +750,13 @@ impl Transcript {
                 ..
             } => {
                 self.drop_live();
+                self.moments.push(Moment {
+                    at: ts,
+                    who: Actor::Merlin,
+                    what: What::Paused,
+                    ms: 0,
+                    ok: None,
+                });
                 self.push(Block::Pause(PauseCard {
                     used,
                     window,
@@ -646,6 +766,15 @@ impl Transcript {
                 }));
             }
             Event::PauseResolved { extend_to, .. } => {
+                self.moments.push(Moment {
+                    at: ts,
+                    who: Actor::You,
+                    what: What::Decided {
+                        extend: extend_to.is_some(),
+                    },
+                    ms: 0,
+                    ok: None,
+                });
                 if let Some(n) = extend_to {
                     self.header.work_window = Some(n);
                 }
@@ -666,6 +795,13 @@ impl Transcript {
                 let ms = ts.saturating_sub(self.stats.turn_started.take().unwrap_or(ts));
                 self.last_end = Some(state.clone());
                 let summary = Box::new(self.summary());
+                self.moments.push(Moment {
+                    at: ts,
+                    who: Actor::Merlin,
+                    what: What::Ended(state.clone()),
+                    ms,
+                    ok: Some(state == TurnState::Finished),
+                });
                 self.push(Block::TurnEnd {
                     state,
                     usage,
@@ -725,6 +861,13 @@ impl Transcript {
             }
         }
         out
+    }
+
+    /// El índice de la tarjeta de `call`, buscando desde atrás.
+    fn tool_index(&self, call: ToolCallId) -> Option<usize> {
+        self.blocks
+            .iter()
+            .rposition(|b| matches!(b, Block::Tool(c) if c.call == call))
     }
 
     /// Las tool calls de un turno son pocas y van al final: se buscan desde

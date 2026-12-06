@@ -244,6 +244,38 @@ la barra va entera.
   sesiones aparece como `◇ pausada`.
 - La línea de estado dice `◇ pausado: decide`.
 
+## Pestañas: Conversación, Actividad y Archivos
+
+Con la caja de texto vacía, `1`–`4` cambian de pestaña; cada una recuerda
+dónde la dejaste. (Para empezar un mensaje con un número, escribe antes un
+espacio: no se envía.)
+
+- **1 Conversación:** lo de siempre.
+- **2 Actividad:** la sesión paso a paso, una fila por cosa que pasó: cuándo
+  (minutos desde que empezó la sesión), quién (Tú, Merlin o una
+  herramienta), qué, cuánto duró en una barra y si salió bien (`✓` / `✗`).
+  `↑` / `↓` y `PgUp` / `PgDn` la recorren.
+
+  ```text
+   a los  quién        qué                                 dura
+   00:00  Tú           pidió: arregla el test de pagos
+   00:00  Merlin       pensó (paso 1)            ████     4,1 s
+   00:04  Herramienta  Leyó tests/pagos.rs       ▏         3 ms ✓
+   00:05  Tú           le diste permiso para correr: cargo test
+   00:09  Herramienta  Corrió: cargo test        ██████   8,1 s ✗
+  ```
+
+- **3 Archivos:** cada archivo que la sesión leyó o cambió, con sus líneas
+  `+` / `−` y cuántas veces. `↑` / `↓` eligen y `Enter` muestra (o esconde)
+  su diff.
+
+  ```text
+   ✎ src/pagos.rs  +12 −3  cambiado 2 veces · leído 1 vez
+   ◦ tests/pagos.rs  leído 1 vez
+  ```
+
+- **4 Sesiones:** el Inicio (abajo).
+
 ## Inicio: proyectos, agentes y lo que te espera (`ctrl-s`)
 
 `ctrl-s` abre el **Inicio** en lugar de la conversación (en la cabecera se
@@ -376,6 +408,7 @@ la TUI te lo recuerda, y la ayuda (`?`) también.
 | `?` | Ayuda con todas las teclas (con la caja vacía). |
 | `ctrl-t` | Despliega o pliega el pensamiento. |
 | `ctrl-p` | Abre o cierra el panel de tiempos, tokens y archivos. |
+| `1`–`4` | Cambian de pestaña (con la caja vacía): conversación, actividad, archivos, sesiones. |
 | `ctrl-s` | Abre o cierra el Inicio; con él abierto, `↑`/`↓` eligen, `Enter` cambia de sesión y `n` abre una nueva. |
 | `PgUp` / `PgDn`, `shift-↑` / `shift-↓` | Sube o baja por la conversación. |
 | `End` | Con la caja vacía, vuelve al final y sigue lo que va llegando. |

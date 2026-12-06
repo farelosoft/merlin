@@ -812,7 +812,7 @@ fn tool_lines(c: &ToolCard, w: usize, card: Card, th: &Theme) -> Vec<Line<'stati
 
 /// Lo que pidió la tool, desplegado: el diff de lo que escribe o edita,
 /// el comando entero o los argumentos.
-fn detail_lines(c: &ToolCard, w: usize, th: &Theme) -> Vec<Line<'static>> {
+pub fn detail_lines(c: &ToolCard, w: usize, th: &Theme) -> Vec<Line<'static>> {
     let args: serde_json::Value = serde_json::from_str(&c.args_json).unwrap_or_default();
     let field = |k: &str| args.get(k).and_then(|v| v.as_str());
     let del = th.text(Role::Danger);
