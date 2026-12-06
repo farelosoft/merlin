@@ -527,9 +527,15 @@ fn la_pregunta_se_responde_desde_la_tui_y_las_demas_la_ven_cerrarse() {
         call,
     })
     .expect("send");
-    let m = inbox_a
-        .recv_timeout(Duration::from_secs(10))
-        .expect("error");
+    // Entre medio pueden llegar listas de sesiones (`WatchSessions`).
+    let m = loop {
+        let m = inbox_a
+            .recv_timeout(Duration::from_secs(10))
+            .expect("error");
+        if !matches!(m, ServerMsg::Sessions { .. } | ServerMsg::Projects { .. }) {
+            break m;
+        }
+    };
     assert!(matches!(m, ServerMsg::Error { .. }), "{m:?}");
     a.on_server(m);
     let s = text_of(&screen(&mut a, 120, 20));
@@ -697,10 +703,17 @@ fn si_el_daemon_se_cae_reconecta_y_el_turno_abierto_queda_interrumpido() {
 
     // Se cae: la lectura termina y la TUI se ve desconectada.
     d.shutdown();
-    assert!(
-        inbox.recv_timeout(Duration::from_secs(10)).is_err(),
-        "la conexión debía cortarse"
-    );
+    // Lo que ya venía en camino (una lista de sesiones) puede llegar antes
+    // del corte; después, nada.
+    let mut extra = 0;
+    while let Ok(m) = inbox.recv_timeout(Duration::from_secs(10)) {
+        assert!(
+            matches!(m, ServerMsg::Sessions { .. } | ServerMsg::Projects { .. }),
+            "{m:?}"
+        );
+        extra += 1;
+        assert!(extra < 10, "la conexión debía cortarse");
+    }
     a.on_disconnected("el daemon cerró la conexión");
     assert!(text_of(&screen(&mut a, 220, 8)).contains("desconectado, reconectando…"));
 
@@ -810,4 +823,78 @@ fn presupuesto_abrir_una_sesion_de_10k_eventos() {
         "abrir una sesión de {N} eventos: peor de 5, {worst:.1} ms (presupuesto {MAX_MS} ms)"
     );
     assert!(worst < MAX_MS, "{worst:.1} ms");
+}
+
+#[test]
+fn el_selector_muestra_las_sesiones_por_proyecto_y_cambia_de_una_a_otra() {
+    let d = Daemon::start();
+    let open_in = |project: &str| {
+        let msg = ClientMsg::NewSession {
+            workspace: d.home.path().display().to_string(),
+            model: None,
+            project: Some(project.into()),
+            task: None,
+        };
+        match d.client().request(&msg).expect("new") {
+            ServerMsg::SessionCreated { session } => session,
+            other => panic!("{other:?}"),
+        }
+    };
+    let a = open_in("api");
+    let b = open_in("pagos");
+    let (mut app, mut tx, inbox) = d.open(Some(a));
+    // B pide permiso desde otra TUI.
+    let (mut other, mut tx_b, inbox_b) = d.open(Some(b));
+    type_and_send(&mut other, &mut tx_b, USA_LA_TOOL);
+    until(&mut other, &inbox_b, |o| {
+        o.transcript.pending_approval().is_some()
+    });
+
+    let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert_eq!(
+        app.on_key(ctrl_s),
+        Some(Action::Send(ClientMsg::ListProjects))
+    );
+    tx.send(&ClientMsg::ListProjects).expect("send");
+    // La lista llega sola (WatchSessions) con B esperando aprobación.
+    let mut s = String::new();
+    for _ in 0..50 {
+        s = text_of(&screen(&mut app, 120, 20));
+        if s.contains("◆ usa la tool") {
+            break;
+        }
+        if let Ok(m) = inbox.recv_timeout(Duration::from_millis(200)) {
+            app.on_server(m);
+        }
+    }
+    assert!(s.contains("api"), "{s}");
+    assert!(s.contains("pagos"), "{s}");
+    assert!(s.contains("◆ usa la tool"), "{s}");
+    assert!(s.contains("esperando aprobación"), "{s}");
+    assert!(s.contains("› ○ sesión"), "la actual, marcada: {s}");
+
+    // ↓ va a B y Enter cambia.
+    app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let Some(Action::Switch(to)) = app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+    else {
+        panic!("Enter debía cambiar de sesión");
+    };
+    assert_eq!(to, b);
+    app.switch_to(to);
+    tx.send(&ClientMsg::Unsubscribe { session: a })
+        .expect("unsub");
+    tx.send(&ClientMsg::Subscribe {
+        session: b,
+        from: Offset(0),
+    })
+    .expect("sub");
+    until(&mut app, &inbox, |a| {
+        a.transcript.pending_approval().is_some()
+    });
+    let s = text_of(&screen(&mut app, 120, 20));
+    assert!(s.contains("› usa la tool"), "{s}");
+    assert!(s.contains("¿Permitir?"), "{s}");
+    // Desde aquí se puede aprobar la de B.
+    press(&mut app, &mut tx, KeyCode::Char('y'));
+    until_turns(&mut app, &inbox, 1);
 }

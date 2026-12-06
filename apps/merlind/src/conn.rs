@@ -84,6 +84,7 @@ async fn handle<B: Backend>(stream: UnixStream, state: Arc<State<B>>) -> std::io
     let (out, rx) = mpsc::channel(state.limits.out_queue.max(1));
     let writer = tokio::spawn(writer(wr, codec, rx));
     let mut subs: HashMap<SessionId, AbortHandle> = HashMap::new();
+    let mut watch: Option<AbortHandle> = None;
 
     let res = loop {
         match read_body(&mut rd, &mut buf, MAX_FRAME).await {
@@ -96,6 +97,14 @@ async fn handle<B: Backend>(stream: UnixStream, state: Arc<State<B>>) -> std::io
             buf = Vec::new();
         }
         let reply = match msg {
+            Ok(ClientMsg::WatchSessions) => {
+                if let Some(old) = watch.replace(
+                    tokio::spawn(watch_sessions(Arc::clone(&state), out.clone())).abort_handle(),
+                ) {
+                    old.abort();
+                }
+                None
+            }
             Ok(msg) => command(msg, &state, &out, &mut subs).await,
             Err(e) => Some(error(&e.to_string())),
         };
@@ -106,6 +115,9 @@ async fn handle<B: Backend>(stream: UnixStream, state: Arc<State<B>>) -> std::io
         }
     };
 
+    if let Some(w) = watch.take() {
+        w.abort();
+    }
     for (session, sub) in subs.drain() {
         sub.abort();
         state.hub.release(session, state.sessions.is_live(session));
@@ -353,28 +365,66 @@ fn encode(codec: Codec, msg: &ServerMsg, buf: &mut Vec<u8>) -> bool {
     }
 }
 
-/// Sesiones con su último offset, si tienen agente vivo y, si los tienen,
-/// proyecto y tarea (del `SessionStarted`, que es siempre el primer evento).
+/// Espera entre un cambio y la lista que lo cuenta: una ráfaga de cambios
+/// (un turno que empieza y pide permiso enseguida) sale en una sola lista.
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(50);
+
+/// `WatchSessions`: la lista ahora y cada vez que algo cambia. Sin cambios
+/// no hace nada (duerme en el canal).
+async fn watch_sessions<B: Backend>(state: Arc<State<B>>, out: Out) {
+    let mut changes = state.changes.subscribe();
+    loop {
+        changes.mark_unchanged();
+        let msg = match list_sessions(&state).await {
+            Ok(sessions) => ServerMsg::Sessions { sessions },
+            Err(e) => error(&format!("leyendo sesiones: {e}")),
+        };
+        if out.send(Arc::new(msg)).await.is_err() || changes.changed().await.is_err() {
+            return;
+        }
+        tokio::time::sleep(WATCH_DEBOUNCE).await;
+    }
+}
+
+/// Largo máximo del título de una sesión en la lista.
+const TITLE: usize = 80;
+
+/// Sesiones con su último offset, su estado si tienen agente vivo y, si
+/// los tienen, proyecto y tarea (del `SessionStarted`, siempre el primer
+/// evento) y título (el mensaje del primer turno, el segundo evento).
 async fn list_sessions<B: Backend>(state: &State<B>) -> Result<Vec<SessionInfo>, PortError> {
     let store = &state.store;
     let ids = store.sessions().await?;
     let mut out = Vec::with_capacity(ids.len());
     for session in ids {
         let last_offset = store.last_offset(session).await?;
-        let first = store.read(session, Offset(0), 1).await?;
-        let (project, task) = first
-            .first()
-            .and_then(|e| Event::decode(&e.payload).ok())
-            .and_then(|ev| match ev {
-                Event::SessionStarted { project, task, .. } => Some((project, task)),
-                _ => None,
-            })
-            .unwrap_or_default();
+        let mut project = None;
+        let mut task = None;
+        let mut title = None;
+        for e in store.read(session, Offset(0), 2).await? {
+            match Event::decode(&e.payload) {
+                Ok(Event::SessionStarted {
+                    project: p,
+                    task: t,
+                    ..
+                }) => (project, task) = (p, t),
+                Ok(Event::TurnStarted { prompt, .. }) => {
+                    let line = prompt.lines().next().unwrap_or_default();
+                    title = Some(line.chars().take(TITLE).collect());
+                }
+                _ => {}
+            }
+        }
+        let status = state.sessions.status(session);
+        let st = status.unwrap_or_default();
         out.push(SessionInfo {
             session,
             last_offset,
-            live: state.sessions.is_live(session),
-            queued: state.sessions.queued(session).is_some(),
+            live: status.is_some(),
+            queued: st.queued,
+            running: st.running,
+            approval: st.approval,
+            title,
             project,
             task,
         });

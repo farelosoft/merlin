@@ -32,6 +32,7 @@ use merlin_protocol::Event;
 use merlin_protocol::wire::{self, EventFrame, ServerMsg};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -57,6 +58,16 @@ struct Handle {
     approval: Waiting,
     cancel: CancelSlot,
     queued: Queue,
+    /// Tiene un turno corriendo.
+    busy: Arc<AtomicBool>,
+}
+
+/// Cómo está una sesión viva, para la lista de sesiones.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Status {
+    pub running: bool,
+    pub approval: bool,
+    pub queued: bool,
 }
 
 /// Sesiones con agente vivo en este daemon.
@@ -66,6 +77,25 @@ pub struct Sessions(Mutex<HashMap<SessionId, Handle>>);
 impl Sessions {
     pub fn is_live(&self, s: SessionId) -> bool {
         self.lock().contains_key(&s)
+    }
+
+    /// `None` si la sesión no tiene agente vivo.
+    pub fn status(&self, s: SessionId) -> Option<Status> {
+        let g = self.lock();
+        let h = g.get(&s)?;
+        Some(Status {
+            running: h.busy.load(Ordering::Relaxed),
+            approval: h
+                .approval
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some(),
+            queued: h
+                .queued
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some(),
+        })
     }
 
     /// El turno de la sesión que espera lugar, si hay uno.
@@ -165,6 +195,7 @@ pub async fn create<B: Backend>(
         turn: None,
         approval: Arc::clone(&approval),
         answer: Answer::default(),
+        changes: state.changes.clone(),
     };
     let config = AgentConfig {
         model: model.unwrap_or_else(|| state.backend.default_model()),
@@ -184,6 +215,7 @@ pub async fn create<B: Backend>(
     let (messages, rx) = mpsc::channel(PENDING_MESSAGES);
     let cancel = CancelSlot::default();
     let queued = Queue::default();
+    let busy = Arc::new(AtomicBool::new(false));
     state.sessions.lock().insert(
         id,
         Handle {
@@ -191,9 +223,16 @@ pub async fn create<B: Backend>(
             approval,
             cancel: Arc::clone(&cancel),
             queued: Arc::clone(&queued),
+            busy: Arc::clone(&busy),
         },
     );
-    tokio::spawn(run(agent, rx, obs, cancel, queued, Arc::clone(state)));
+    state.touch();
+    let parts = Running {
+        cancel,
+        queued,
+        busy,
+    };
+    tokio::spawn(run(agent, rx, obs, parts, Arc::clone(state)));
     Ok(id)
 }
 
@@ -201,10 +240,14 @@ async fn run<B: Backend>(
     mut agent: Agent<B::Model, B::Tool, merlin_store::SqliteStore, SystemClock>,
     mut rx: mpsc::Receiver<String>,
     mut obs: HubObserver,
-    cancel: CancelSlot,
-    queued: Queue,
+    parts: Running,
     state: Arc<State<B>>,
 ) {
+    let Running {
+        cancel,
+        queued,
+        busy,
+    } = parts;
     let id = agent.session_id();
     let mut approver = RemoteApprover(Arc::clone(&obs.answer));
     while let Some(text) = rx.recv().await {
@@ -244,9 +287,13 @@ async fn run<B: Backend>(
         };
         // Un error aquí es del store (sin fuente de verdad no se sigue) o
         // del dominio; los fallos del modelo cierran el turno, no la sesión.
+        busy.store(true, Ordering::Relaxed);
         let res = agent
             .run_turn_until(&text, &mut approver, &mut obs, cancelled)
             .await;
+        busy.store(false, Ordering::Relaxed);
+        // El `TurnFinished` ya avisó, pero antes de bajar `busy`.
+        state.touch();
         cancel.lock().unwrap_or_else(PoisonError::into_inner).take();
         // Un turno cancelado puede dejar una pregunta sin responder.
         obs.forget_pending();
@@ -256,10 +303,19 @@ async fn run<B: Backend>(
         }
     }
     state.sessions.lock().remove(&id);
+    state.touch();
+}
+
+/// Lo que comparte el bucle de una sesión con su [`Handle`].
+struct Running {
+    cancel: CancelSlot,
+    queued: Queue,
+    busy: Arc<AtomicBool>,
 }
 
 fn set_queued(queued: &Queue, obs: &HubObserver, waiting: Option<wire::Waiting>) {
     *queued.lock().unwrap_or_else(PoisonError::into_inner) = waiting.clone();
+    crate::touch(&obs.changes);
     obs.publish(ServerMsg::Queued {
         session: obs.session,
         waiting,
@@ -300,6 +356,7 @@ struct HubObserver {
     turn: Option<TurnId>,
     approval: Waiting,
     answer: Answer,
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 impl HubObserver {
@@ -333,12 +390,21 @@ impl HubObserver {
 impl Observer for HubObserver {
     fn on_stored(&mut self, ev: &Event, stored: Stored<'_>) {
         match ev {
-            Event::TurnStarted { turn, .. } => self.turn = Some(*turn),
+            Event::TurnStarted { turn, .. } => {
+                self.turn = Some(*turn);
+                crate::touch(&self.changes);
+            }
             Event::ToolCallProposed {
                 call,
                 decision: Decision::Ask,
                 ..
-            } => self.await_answer(*call),
+            } => {
+                self.await_answer(*call);
+                crate::touch(&self.changes);
+            }
+            Event::ApprovalResolved { .. } | Event::TurnFinished { .. } => {
+                crate::touch(&self.changes);
+            }
             _ => {}
         }
         if self.tx.receiver_count() == 0 {
