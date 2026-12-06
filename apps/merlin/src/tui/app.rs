@@ -3,8 +3,8 @@
 //! del daemon entran aquí; lo que hay que mandar al daemon sale como
 //! [`ClientMsg`]. Nada de esto toca la terminal: se prueba con `TestBackend`.
 
-use super::render::duration;
 use super::render::{Layout, Opts};
+use super::render::{activity_line, duration};
 use super::transcript::{Phase, Transcript};
 use merlin_domain::SessionId;
 use merlin_domain::Usage;
@@ -188,6 +188,11 @@ impl App {
         self.now_ms = now_ms;
     }
 
+    /// Hay algo en marcha que se dibuja animado (el bucle redibuja seguido).
+    pub fn animating(&self) -> bool {
+        self.transcript.activity().is_some()
+    }
+
     fn scroll_by(&mut self, n: isize) {
         let s = self.scroll.saturating_add_signed(n);
         self.scroll = self.max_scroll.map_or(s, |m| s.min(m));
@@ -200,6 +205,20 @@ impl App {
             Constraint::Length(3),
         ])
         .areas(f.area());
+        // Con un turno en curso, la última línea dice quién lo tiene.
+        let activity = self
+            .transcript
+            .activity()
+            .map(|a| activity_line(&a, self.now_ms));
+        let body = match activity {
+            Some(line) if body.height > 2 => {
+                let [conv, now] =
+                    Split::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(body);
+                f.render_widget(Paragraph::new(line), now);
+                conv
+            }
+            _ => body,
+        };
 
         self.page = usize::from(body.height);
         let opts = Opts {
@@ -468,13 +487,13 @@ pub(crate) mod tests {
         let buf = screen(&mut app, 80, 16);
         let s = text_of(&buf);
         assert!(
-            s.contains("▸ shell $ cargo test  [write · permitido]"),
+            s.contains("✗ shell $ cargo test · 1 ms  [write · permitido]"),
             "{s}"
         );
-        assert!(s.contains("✗ línea 1"), "{s}");
+        assert!(s.contains("└ línea 1"), "{s}");
         assert!(s.contains("línea 4"), "{s}");
         assert!(!s.contains("línea 5"), "{s}");
-        assert!(s.contains("… 6 líneas más (4096 B · 1 ms)"), "{s}");
+        assert!(s.contains("… 6 líneas más (4096 B)"), "{s}");
         let row = s.lines().position(|l| l.contains("✗")).expect("fila");
         let x = s
             .lines()
@@ -837,7 +856,173 @@ pub(crate) mod tests {
             ],
         );
         let s = text_of(&screen(&mut app, 100, 10));
-        assert!(s.contains("✓ ok (2 B · 2,3 s)"), "{s}");
+        // La duración va junto al nombre y no cuenta el minuto de espera.
+        assert!(s.contains("✓ shell $ cargo test · 2,3 s"), "{s}");
+        assert!(s.contains("└ ok (2 B)"), "{s}");
+    }
+
+    /// La línea justo encima de la caja de texto en el instante `now`.
+    fn now_line(app: &mut App, now: u64) -> String {
+        app.tick(now);
+        let s = text_of(&screen(app, 100, 12));
+        s.lines().nth(12 - 4).unwrap_or_default().trim().to_owned()
+    }
+
+    fn proposed(call: ToolCallId, decision: Decision) -> Event {
+        Event::ToolCallProposed {
+            turn: TurnId::new(1),
+            call,
+            tool_use_id: "u".into(),
+            tool: "fs.read".into(),
+            class: PermissionClass::Read,
+            args_json: "{}".into(),
+            paths: vec!["src/main.rs".into()],
+            decision,
+        }
+    }
+
+    fn finished(call: ToolCallId) -> Event {
+        Event::ToolCallFinished {
+            call,
+            tool_use_id: "u".into(),
+            head: "fn main() {}".into(),
+            artifact: None,
+            total_bytes: 12,
+            is_error: false,
+        }
+    }
+
+    #[test]
+    fn el_indicador_dice_quien_tiene_el_turno_y_desde_cuando() {
+        let mut app = App::new(SessionId::from_u128(1));
+        let (a, b) = (ToolCallId::new(1), ToolCallId::new(2));
+        let t = TurnId::new(1);
+        timed(
+            &mut app,
+            vec![(
+                1_000,
+                Event::TurnStarted {
+                    turn: t,
+                    prompt: "p".into(),
+                },
+            )],
+        );
+        assert!(app.animating());
+        let l = now_line(&mut app, 13_000);
+        assert!(l.ends_with("el modelo está pensando · 12,0 s"), "{l}");
+
+        // El modelo pide una lectura: ahora corre la tool, con su reloj.
+        timed(
+            &mut app,
+            vec![
+                (21_000, responded(1, 10, 0, 1)),
+                (21_000, proposed(a, Decision::Allow)),
+            ],
+        );
+        let l = now_line(&mut app, 21_040);
+        assert!(l.ends_with("corriendo fs.read src/main.rs · 40 ms"), "{l}");
+
+        // La tool termina en 3 ms: el modelo vuelve a tener el turno, con
+        // su reloj desde el fin de la tool (no desde el inicio del turno).
+        timed(&mut app, vec![(21_003, finished(a))]);
+        let l = now_line(&mut app, 26_003);
+        assert!(l.ends_with("el modelo está pensando · 5,0 s"), "{l}");
+        let s = text_of(&screen(&mut app, 100, 12));
+        assert!(s.contains("✓ fs.read src/main.rs · 3 ms"), "{s}");
+
+        // Una que pide permiso: espera a la persona.
+        timed(
+            &mut app,
+            vec![
+                (30_000, responded(2, 10, 0, 1)),
+                (30_000, proposed(b, Decision::Ask)),
+            ],
+        );
+        let l = now_line(&mut app, 35_000);
+        assert!(
+            l.ends_with("esperando tu aprobación · fs.read (y/n) · 5,0 s"),
+            "{l}"
+        );
+
+        // Al cerrar, no hay indicador y la última línea reparte el tiempo.
+        timed(
+            &mut app,
+            vec![
+                (
+                    36_000,
+                    Event::ApprovalResolved {
+                        call: b,
+                        approved: true,
+                    },
+                ),
+                (36_200, finished(b)),
+                (45_200, responded(3, 10, 0, 1)),
+                (
+                    45_200,
+                    Event::TurnFinished {
+                        turn: t,
+                        state: TurnState::Finished,
+                        usage: Usage::default(),
+                    },
+                ),
+            ],
+        );
+        assert!(!app.animating(), "sin turno no se anima ni redibuja");
+        let s = text_of(&screen(&mut app, 100, 12));
+        assert!(!s.contains("pensando ·"), "{s}");
+        // modelo: 20 s + 8,997 s + 9 s; tools: 3 ms + 200 ms.
+        assert!(
+            s.contains("— terminado en 44,2 s · modelo 37,9 s · tools 203 ms · 3 pasos"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn sin_agente_vivo_no_hay_indicador() {
+        let mut app = App::new(SessionId::from_u128(1));
+        timed(
+            &mut app,
+            vec![(
+                1,
+                Event::TurnStarted {
+                    turn: TurnId::new(1),
+                    prompt: "p".into(),
+                },
+            )],
+        );
+        app.on_attached(false);
+        assert!(!app.animating());
+        let s = text_of(&screen(&mut app, 100, 12));
+        assert!(!s.contains("pensando"), "{s}");
+    }
+
+    #[test]
+    fn una_tool_negada_no_muestra_duracion() {
+        let mut app = App::new(SessionId::from_u128(1));
+        let a = ToolCallId::new(1);
+        timed(
+            &mut app,
+            vec![
+                (
+                    1,
+                    Event::TurnStarted {
+                        turn: TurnId::new(1),
+                        prompt: "p".into(),
+                    },
+                ),
+                (2, proposed(a, Decision::Ask)),
+                (
+                    9,
+                    Event::ApprovalResolved {
+                        call: a,
+                        approved: false,
+                    },
+                ),
+                (9, finished(a)),
+            ],
+        );
+        let s = text_of(&screen(&mut app, 100, 12));
+        assert!(s.contains("⊘ fs.read src/main.rs  [read · negado]"), "{s}");
     }
 
     #[test]
