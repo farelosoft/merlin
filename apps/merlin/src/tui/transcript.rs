@@ -9,8 +9,8 @@
 use crate::ui::summary;
 use merlin_domain::{Decision, PermissionClass, ToolCallId, TurnState, Usage};
 use merlin_ports::Content;
-use merlin_protocol::Event;
 use merlin_protocol::wire::{EventFrame, Waiting};
+use merlin_protocol::{ContextParts, Event};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +107,8 @@ pub struct PauseCard {
     pub used: u64,
     pub window: u32,
     pub extend_to: Option<u32>,
+    /// En qué se fue la memoria; `None` en eventos de antes de #97.
+    pub parts: Option<ContextParts>,
     /// La decisión: `Some(Some(n))` amplió a `n`, `Some(None)` terminó.
     pub resolved: Option<Option<u32>>,
 }
@@ -190,6 +192,8 @@ pub struct Stats {
     /// Tokens de entrada de la última respuesta: cuánto contexto lleva la
     /// sesión.
     pub context: u64,
+    /// En qué se fue ese contexto, si el evento lo trae.
+    pub parts: Option<ContextParts>,
 }
 
 #[derive(Debug, Default)]
@@ -471,8 +475,14 @@ impl Transcript {
                 self.retry_ms = 0;
                 self.push(Block::User(prompt));
             }
-            Event::ModelResponded { content, usage, .. } => {
+            Event::ModelResponded {
+                content,
+                usage,
+                parts,
+                ..
+            } => {
                 self.drop_live();
+                self.stats.parts = parts;
                 self.stats.steps += 1;
                 self.stats.turn += usage;
                 self.stats.session += usage;
@@ -600,6 +610,7 @@ impl Transcript {
                 used,
                 window,
                 extend_to,
+                parts,
                 ..
             } => {
                 self.drop_live();
@@ -607,6 +618,7 @@ impl Transcript {
                     used,
                     window,
                     extend_to,
+                    parts,
                     resolved: None,
                 }));
             }
@@ -721,6 +733,7 @@ pub(crate) mod tests {
                 content,
                 stop: StopReason::EndTurn,
                 usage: Usage::default(),
+                parts: None,
             },
             Event::TurnFinished {
                 turn: t,

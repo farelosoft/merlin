@@ -2,7 +2,9 @@
 //! proveedor sirva entre pasos y turnos): instrucciones base y luego la guía
 //! del repo (`AGENTS.md`). Las tools van aparte y la conversación al final.
 
-use merlin_ports::Block;
+use merlin_ports::{Block, Content, ModelRequest};
+use merlin_protocol::ContextParts;
+use std::collections::HashMap;
 use std::path::Path;
 
 pub const AGENTS_FILE: &str = "AGENTS.md";
@@ -35,6 +37,66 @@ pub fn system_blocks(workspace: &Path) -> Vec<Block> {
     blocks
 }
 
+/// Cuánto ocupa cada parte de `req`, repartiendo `used` (los tokens de
+/// entrada que informó el modelo) según el tamaño de cada parte. Solo suma
+/// largos: no recorre el texto.
+pub fn parts(req: &ModelRequest, used: u64) -> ContextParts {
+    let len = |s: &str| s.len() as u64;
+    let mut instructions: u64 = req.system.iter().map(|b| len(&b.text)).sum();
+    instructions += req
+        .tools
+        .iter()
+        .map(|t| len(&t.name) + len(&t.description) + len(&t.input_schema_json))
+        .sum::<u64>();
+    let names: HashMap<&str, &str> = req
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|c| match c {
+            Content::ToolUse { id, name, .. } => Some((id.as_str(), name.as_str())),
+            _ => None,
+        })
+        .collect();
+    let (mut files, mut commands, mut conversation) = (0, 0, 0);
+    for c in req.messages.iter().flat_map(|m| m.content.iter()) {
+        match c {
+            Content::ToolResult { id, content, .. } => {
+                let n = len(content);
+                match names.get(id.as_str()).copied().unwrap_or_default() {
+                    "fs.read" | "grep" | "glob" | "artifact.read" => files += n,
+                    t if t.starts_with("shell") => commands += n,
+                    _ => conversation += n,
+                }
+            }
+            Content::Text { text, .. } | Content::Thinking { text, .. } => {
+                conversation += len(text)
+            }
+            Content::ToolUse {
+                name, input_json, ..
+            } => conversation += len(name) + len(input_json),
+        }
+    }
+    let total = instructions + files + commands + conversation;
+    if used == 0 || total == 0 {
+        // Sin el dato del modelo, una estimación de 4 bytes por token.
+        return ContextParts {
+            files: files / 4,
+            conversation: conversation / 4,
+            commands: commands / 4,
+            instructions: instructions / 4,
+        };
+    }
+    let share = |n: u64| (u128::from(n) * u128::from(used) / u128::from(total)) as u64;
+    let (files, commands, instructions) = (share(files), share(commands), share(instructions));
+    ContextParts {
+        files,
+        commands,
+        instructions,
+        // Lo que queda del redondeo, a la conversación: la suma da `used`.
+        conversation: used.saturating_sub(files + commands + instructions),
+    }
+}
+
 fn guide(workspace: &Path) -> Option<String> {
     let bytes = std::fs::read(workspace.join(AGENTS_FILE)).ok()?;
     let text = String::from_utf8_lossy(&bytes);
@@ -57,6 +119,77 @@ fn guide(workspace: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use merlin_domain::PermissionClass;
+    use merlin_ports::{Message, Role, ToolSpec};
+
+    #[test]
+    fn la_memoria_se_reparte_por_parte_y_suma_lo_usado() {
+        let msg = |role, content| Message { role, content };
+        let req = ModelRequest {
+            model: "m".into(),
+            system: vec![Block {
+                text: "i".repeat(100),
+                cache: true,
+            }],
+            tools: vec![ToolSpec {
+                name: String::new(),
+                description: String::new(),
+                input_schema_json: String::new(),
+                class: PermissionClass::Read,
+            }],
+            messages: vec![
+                msg(
+                    Role::User,
+                    vec![Content::Text {
+                        text: "c".repeat(100),
+                        signature: None,
+                    }],
+                ),
+                msg(
+                    Role::Assistant,
+                    vec![
+                        Content::ToolUse {
+                            id: "a".into(),
+                            name: "fs.read".into(),
+                            input_json: String::new(),
+                            signature: None,
+                        },
+                        Content::ToolUse {
+                            id: "b".into(),
+                            name: "shell".into(),
+                            input_json: String::new(),
+                            signature: None,
+                        },
+                    ],
+                ),
+                msg(
+                    Role::User,
+                    vec![
+                        Content::ToolResult {
+                            id: "a".into(),
+                            content: "f".repeat(300),
+                            is_error: false,
+                        },
+                        Content::ToolResult {
+                            id: "b".into(),
+                            content: "s".repeat(88),
+                            is_error: false,
+                        },
+                    ],
+                ),
+            ],
+            max_tokens: 1,
+            thinking_tokens: None,
+        };
+        let p = parts(&req, 1000);
+        assert_eq!(p.files + p.conversation + p.commands + p.instructions, 1000);
+        assert!(
+            p.files > p.instructions && p.instructions > p.commands,
+            "{p:?}"
+        );
+        // Sin el dato del modelo, una estimación.
+        assert_eq!(parts(&req, 0).files, 75);
+    }
 
     #[test]
     fn sin_guia_un_bloque_cacheable() {

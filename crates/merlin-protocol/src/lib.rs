@@ -20,6 +20,20 @@ use serde::{Deserialize, Serialize};
 /// Versión mayor del protocolo. Cambia solo con cambios incompatibles.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// Cuánta memoria ocupa cada parte del contexto, en tokens (ADR-0016).
+/// Suma lo que el modelo informó como entrada del paso.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextParts {
+    /// Lo que devolvieron las tools que leen (archivos, búsquedas).
+    pub files: u64,
+    /// Los mensajes de la persona y del modelo, y lo que pidió.
+    pub conversation: u64,
+    /// Lo que devolvieron los comandos (`shell`).
+    pub commands: u64,
+    /// Las instrucciones de merlin, la guía del repo y las tools.
+    pub instructions: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -56,6 +70,9 @@ pub enum Event {
         content: Vec<Content>,
         stop: StopReason,
         usage: Usage,
+        /// En qué se fue la entrada de este paso (v1, opcional).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<ContextParts>,
     },
     /// Error reintentable del modelo: se espera `wait_ms` y se repite el paso.
     ModelRetry {
@@ -110,6 +127,9 @@ pub enum Event {
         /// A cuánto subiría con Ampliar; `None` si ya es la del modelo y
         /// solo queda Terminar.
         extend_to: Option<u32>,
+        /// En qué se fue la memoria (v1, opcional).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<ContextParts>,
     },
     /// La decisión: con `extend_to` el turno sigue con esa ventana; sin él,
     /// termina (sin error) y conviene abrir una sesión nueva.
@@ -197,6 +217,7 @@ mod tests {
                 used: 171_000,
                 window: 200_000,
                 extend_to: Some(400_000),
+                parts: None,
             },
             Event::PauseResolved {
                 turn: TurnId::new(1),

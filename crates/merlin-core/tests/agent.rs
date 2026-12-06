@@ -635,6 +635,16 @@ fn al_85_por_ciento_se_pausa_y_sin_humano_termina_sin_error() {
     assert_eq!(out.state, TurnState::Finished);
     assert!(h.runs.lock().expect("lock").is_empty(), "la tool no corrió");
     let t = TurnId::new(1);
+    // En qué se fue la memoria: las partes suman lo usado.
+    let parts = match pauses(&rec).first() {
+        Some(Event::TurnPaused { parts: Some(p), .. }) => *p,
+        other => panic!("sin desglose: {other:?}"),
+    };
+    assert_eq!(
+        parts.files + parts.conversation + parts.commands + parts.instructions,
+        60_000
+    );
+    assert!(parts.instructions > 0, "{parts:?}");
     assert_eq!(
         pauses(&rec),
         [
@@ -643,6 +653,7 @@ fn al_85_por_ciento_se_pausa_y_sin_humano_termina_sin_error() {
                 used: 60_000,
                 window: 64_000,
                 extend_to: Some(128_000),
+                parts: Some(parts),
             },
             &Event::PauseResolved {
                 turn: t,

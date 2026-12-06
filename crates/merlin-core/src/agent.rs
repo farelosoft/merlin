@@ -1,6 +1,6 @@
 //! El loop del agente.
 
-use crate::context::system_blocks;
+use crate::context::{self, system_blocks};
 use futures_util::future::join_all;
 use merlin_domain::{
     Decision, DomainError, PermissionClass, PermissionPolicy, Session, SessionId, ToolCallId,
@@ -10,7 +10,7 @@ use merlin_ports::{
     Clock, Content, EventStore, Message, ModelPort, ModelRequest, ModelResponse, ModelSink, Offset,
     PortError, Role, StopReason, ToolContext, ToolOutput, ToolPort, UnixMillis,
 };
-use merlin_protocol::{Event, PROTOCOL_VERSION, ProtocolError};
+use merlin_protocol::{ContextParts, Event, PROTOCOL_VERSION, ProtocolError};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
@@ -305,6 +305,10 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             };
             usage += resp.usage;
             last_stop = Some(resp.stop);
+            // En qué se fue la entrada de este paso: la petición todavía no
+            // tiene la respuesta.
+            let input = resp.usage.input + resp.usage.cache_read + resp.usage.cache_write;
+            let parts = context::parts(&self.req, input);
             self.emit(
                 Event::ModelResponded {
                     turn,
@@ -312,6 +316,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     content: resp.content.clone(),
                     stop: resp.stop,
                     usage: resp.usage,
+                    parts: Some(parts),
                 },
                 obs,
             )
@@ -346,7 +351,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             }
             if full {
                 let paused = self
-                    .pause(turn, used, approver, obs, cancel.as_mut())
+                    .pause(turn, used, parts, approver, obs, cancel.as_mut())
                     .await?;
                 if paused != Paused::Extended {
                     // Las tools que pidió no corren, pero cada una lleva su
@@ -407,6 +412,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         &mut self,
         turn: TurnId,
         used: u64,
+        parts: ContextParts,
         approver: &mut A,
         obs: &mut O,
         cancel: Pin<&mut K>,
@@ -428,6 +434,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 used,
                 window,
                 extend_to,
+                parts: Some(parts),
             },
             obs,
         )
