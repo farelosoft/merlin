@@ -106,21 +106,33 @@ guardada (`merlin config set tui-detail simple|detallado`).
   `el modelo está pensando · 12,4 s`, `corriendo fs.read src/main.rs · 40 ms`
   o `esperando tu aprobación · shell (y/n) · 5,0 s`. Si una tool ya terminó y
   la espera sigue, es el modelo, no la tool.
-- **El cierre del turno** dice cómo terminó y cómo se repartió el tiempo:
-  `— terminado en 52,7 s · modelo 44,1 s · tools 8,1 s · 4 pasos`. Lo que
-  falta para llegar al total es lo que el turno esperó tus aprobaciones.
-  Debajo, una barra por paso (una llamada al modelo y las tools que pidió) y
-  los tokens que usó:
+- **Al terminar el turno**, un resumen cuenta cómo terminó y en cuánto,
+  con cifras grandes (archivos cambiados, pasos y memoria usada), qué hizo
+  Merlin (su último mensaje), qué cambió (cada archivo con sus líneas `+` y
+  `−`) y el tiempo por paso:
 
   ```text
-    paso 1  █████████████████▓▓▓ 23,0 s · tools 3,0 s
-    paso 2  ████████             9,0 s
+   ✓ Listo en 52,7 s
+  │ 2 archivos cambiados   4 pasos   34 % de memoria
+  │
+  │ Qué hizo Merlin
+  │ Arreglé el test de pagos: faltaba redondear el monto.
+  │
+  │ Qué cambió
+  │ ✎ src/pagos.rs  +12 −3
+  │ ✎ tests/pagos.rs  +4 −0
+  │
+  │ Tiempo por paso  █ Merlin  ▓ herramientas
+  │   paso 1  █████████████████▓▓▓ 23,0 s · tools 3,0 s
+  │   paso 2  ████████             9,0 s
   ```
 
-  `█` (amarillo) es el modelo y `▓` (magenta) las tools. El paso más largo
-  ocupa la barra entera y los demás, en proporción: de un vistazo se ve si
-  el cuello de botella es el modelo o las tools. Un turno de un solo paso sin
-  tools no lleva barras.
+  Un turno cancelado dice `⊘ Cancelado` y uno con error `✗ Falló`, con el
+  motivo. El paso más largo ocupa la barra entera y los demás, en proporción:
+  de un vistazo se ve si el tiempo se fue en Merlin o en las herramientas.
+  En el modo detallado (`ctrl-d`), el cierre es la línea técnica de siempre:
+  `— terminado en 52,7 s · modelo 44,1 s · tools 8,1 s · 4 pasos`, con las
+  barras y los tokens.
 - **La clase de permiso** de cada tool va con ícono y color: `◦ read` en azul,
   `✎ write` en amarillo y `⚠ destructive` en rojo. Si la tool falló, su
   nombre también va en rojo.
