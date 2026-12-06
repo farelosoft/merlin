@@ -27,6 +27,8 @@ pub enum Block {
         live: bool,
     },
     Tool(Box<ToolCard>),
+    /// Un aviso de merlin (no del modelo ni del usuario).
+    Note(String),
     Retry {
         attempt: u32,
         error: String,
@@ -110,6 +112,8 @@ pub struct Header {
     pub model: String,
     pub project: Option<String>,
     pub task: Option<String>,
+    /// Ventana de trabajo en tokens; `None` en sesiones de antes de #51.
+    pub work_window: Option<u32>,
 }
 
 /// En qué anda el turno, derivado de los eventos.
@@ -166,6 +170,9 @@ pub struct Stats {
     /// Tiempo del turno esperando al modelo y corriendo tools.
     pub model_ms: u64,
     pub tools_ms: u64,
+    /// Tokens de entrada de la última respuesta: cuánto contexto lleva la
+    /// sesión.
+    pub context: u64,
 }
 
 #[derive(Debug, Default)]
@@ -378,13 +385,21 @@ impl Transcript {
                 model,
                 project,
                 task,
+                work_window,
+                window_clamped_from,
                 ..
             } => {
+                if let (Some(asked), Some(got)) = (window_clamped_from, work_window) {
+                    self.push(Block::Note(format!(
+                        "la ventana de trabajo pedida ({asked} tokens) supera la del modelo: se usa la del modelo, {got} tokens"
+                    )));
+                }
                 self.header = Header {
                     workspace,
                     model,
                     project,
                     task,
+                    work_window,
                 }
             }
             Event::TurnStarted { prompt, .. } => {
@@ -405,6 +420,7 @@ impl Transcript {
                 self.stats.steps += 1;
                 self.stats.turn += usage;
                 self.stats.session += usage;
+                self.stats.context = usage.input + usage.cache_read + usage.cache_write;
                 // El modelo trabajó desde el evento anterior hasta este.
                 let step = ts.saturating_sub(self.stats.last_ts);
                 self.stats.last_step_ms = Some(step);

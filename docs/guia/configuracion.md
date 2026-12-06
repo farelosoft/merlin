@@ -16,6 +16,7 @@ Un valor que no es válido se rechaza con un mensaje que dice qué se espera.
 | Opción | Por defecto | Qué hace |
 | --- | --- | --- |
 | `max-agents` | `3` | Cuántos agentes trabajan a la vez, sumando todas las sesiones y proyectos (de 1 a 32). |
+| `work-window` | `200000` | Tokens de contexto que usa merlin como máximo, aunque el modelo acepte más (de 8000 a 10000000). |
 
 ## `max-agents`: cuántos agentes a la vez
 
@@ -30,3 +31,30 @@ revisar, gasta cuota del proveedor y memoria. Por eso hay un tope.
 - Un agente que espera tu aprobación sigue ocupando su lugar.
 - Subir el tope despierta enseguida a los que esperan. Bajarlo no corta a
   nadie: los que sobran terminan su turno y no se reemplazan.
+
+## `work-window`: la ventana de trabajo
+
+Cada llamada al modelo le manda la conversación entera: cuanto más larga,
+más cara y, pasado cierto punto, peor responde. La **ventana de trabajo** es
+el tope que fija merlin, por debajo del que acepta el modelo.
+
+- El turno se detiene al **85 %** de la ventana de trabajo. La línea de
+  estado de la TUI muestra cuánto va: `ventana 34 % de 200,0k` (amarilla
+  desde el 70 %, roja desde el 85 %).
+- `200000` es un valor provisional: se ajustará cuando tengamos datos reales
+  de costo (#28).
+- Un repo puede fijar la suya en su `merlin.toml`, y **manda sobre la
+  global**:
+
+  ```toml
+  [context]
+  work_window = 128000
+  ```
+
+- Nunca pasa de la ventana del modelo. Si pides más, se usa la del modelo y
+  la conversación lo avisa al principio:
+  `⚠ la ventana de trabajo pedida (2000000 tokens) supera la del modelo: se usa la del modelo, 1000000 tokens`.
+- Un valor fuera de rango en `merlin.toml` impide abrir la sesión y el
+  mensaje dice qué se espera.
+- El cambio vale para las sesiones nuevas; las abiertas siguen con la suya.
+- `merlin run` usa la misma configuración.

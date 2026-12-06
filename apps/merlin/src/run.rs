@@ -36,6 +36,7 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
         .context("sandbox")?;
     let tools = builtin_tools(Arc::new(sandbox), Arc::clone(&store));
     let policy = merlin_core::repo_policy(&workspace)?;
+    let work_window = work_window(&store, &workspace)?;
     let key = ApiKey::from_env_or_keychain()?;
 
     let mut term = Terminal::default();
@@ -52,6 +53,7 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
         AgentConfig {
             model,
             max_steps: opts.max_steps.unwrap_or(AgentConfig::default().max_steps),
+            work_window,
             ..AgentConfig::default()
         },
         &mut term,
@@ -71,4 +73,19 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
         TurnState::Finished => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     })
+}
+
+/// La ventana de trabajo pedida: la del `merlin.toml` del repo o, si no
+/// fija una, la global (`merlin config`). La CLI sin daemon lee la misma
+/// configuración que el daemon.
+fn work_window(store: &SqliteStore, workspace: &std::path::Path) -> Result<u32> {
+    use merlin_ports::ConfigStore;
+    if let Some(n) = merlin_core::repo_work_window(workspace)? {
+        return Ok(n);
+    }
+    let pairs = pollster::block_on(store.config())?;
+    Ok(
+        merlin_domain::Settings::from_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .work_window,
+    )
 }

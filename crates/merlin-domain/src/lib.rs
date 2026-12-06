@@ -30,7 +30,7 @@ pub use ids::{SessionId, ToolCallId, TurnId};
 pub use permission::{Decision, PathPattern, PermissionClass, PermissionPolicy, Rule, ToolRequest};
 pub use project::{Project, project_name};
 pub use session::Session;
-pub use settings::Settings;
+pub use settings::{Settings, WorkWindow, work_window};
 pub use tool_call::{ApprovedBy, DeniedBy, ToolCall, ToolCallState, ToolFailure};
 pub use turn::{Turn, TurnFailure, TurnPhase, TurnState};
 pub use usage::{MicroUsd, Pricing, Usage};

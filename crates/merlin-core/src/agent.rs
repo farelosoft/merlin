@@ -37,9 +37,12 @@ pub struct AgentConfig {
     pub tool_timeout_ms: u64,
     /// Reintentos ante errores reintentables del modelo (429, 5xx, cortes).
     pub max_retries: u32,
-    /// Fracción de la ventana de contexto a partir de la cual se corta el
+    /// Fracción de la ventana de trabajo a partir de la cual se corta el
     /// turno. Sin compactación todavía: mejor un error claro que un 400.
     pub context_limit: f32,
+    /// Ventana de trabajo pedida (la del proyecto o la global, ADR-0008).
+    /// Al arrancar se recorta a la del modelo.
+    pub work_window: u32,
     /// Proyecto y tarea de la sesión (ADR-0009, ADR-0012); van en
     /// `SessionStarted`. `None` en una sesión suelta.
     pub project: Option<String>,
@@ -57,6 +60,7 @@ impl Default for AgentConfig {
             tool_timeout_ms: 120_000,
             max_retries: 4,
             context_limit: 0.85,
+            work_window: merlin_domain::settings::DEFAULT_WORK_WINDOW,
             project: None,
             task: None,
         }
@@ -140,6 +144,8 @@ pub struct Agent<M, T, E, C> {
     /// copia para cada llamada al modelo.
     req: ModelRequest,
     session: Session,
+    /// Ventana de trabajo efectiva (ya recortada a la del modelo).
+    window: merlin_domain::WorkWindow,
 }
 
 struct Planned {
@@ -168,7 +174,10 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             max_tokens: config.max_tokens,
             thinking_tokens: config.thinking_tokens,
         };
+        let model_window = deps.model.capabilities(&config.model).ctx_window;
+        let window = merlin_domain::work_window(config.work_window, None, model_window);
         let agent = Self {
+            window,
             req,
             model: deps.model,
             tools: deps.tools,
@@ -188,6 +197,8 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     model: agent.config.model.clone(),
                     project: agent.config.project.clone(),
                     task: agent.config.task.clone(),
+                    work_window: Some(agent.window.tokens),
+                    window_clamped_from: agent.window.clamped_from,
                 },
                 obs,
             )
@@ -339,7 +350,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
     }
 
     fn context_full(&self, resp: &ModelResponse) -> bool {
-        let window = f64::from(self.model.capabilities(&self.config.model).ctx_window);
+        let window = f64::from(self.window.tokens);
         let used = resp.usage.input.saturating_add(resp.usage.cache_read) as f64;
         window > 0.0 && used >= window * f64::from(self.config.context_limit)
     }
