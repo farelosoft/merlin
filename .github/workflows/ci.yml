@@ -107,7 +107,7 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   budgets:
-    name: presupuestos (binario musl < 40 MB, arranque < 50 ms, daemon idle < 50 MB)
+    name: presupuestos (binario musl < 40 MB, arranque y conexión < 50 ms, daemon idle < 50 MB, replay 10k < 200 ms)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
@@ -117,4 +117,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y musl-tools hyperfine jq
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p merlin -p merlind --target x86_64-unknown-linux-musl
+      # En los PR, idle de 2 s; en main, cada lunes y a mano, los 5 min del
+      # criterio de salida de M2.
       - run: scripts/budgets.sh target/x86_64-unknown-linux-musl/release/merlin target/x86_64-unknown-linux-musl/release/merlind
+        env:
+          IDLE_SECS: ${{ github.event_name == 'pull_request' && '2' || '300' }}
+      # Abrir una sesión de 10k eventos (conectar, replay, aplicar, dibujar).
+      - run: cargo test --release --locked -p merlin presupuesto_ -- --ignored --nocapture

@@ -2,7 +2,8 @@
 # Presupuestos de rendimiento de merlin (docs/mvp-v0.1.md#criterios-de-salida).
 # Uso: scripts/budgets.sh <binario merlin> [<binario merlind>]
 # Con merlind mide además la RAM del daemon en idle (< 50 MB) y la conexión a
-# un daemon vivo (< 50 ms).
+# un daemon vivo (< 50 ms). IDLE_SECS (por defecto 2) es cuánto espera el
+# daemon sin hacer nada antes de medir su RAM; el criterio de M2 es 300.
 # Requiere hyperfine y jq. Falla (exit 1) si se pasa algún presupuesto.
 set -euo pipefail
 
@@ -10,6 +11,7 @@ BIN="${1:?uso: budgets.sh <binario>}"
 MAX_BYTES=$((40 * 1024 * 1024))   # binario < 40 MB
 MAX_START_MS=50                   # arranque de la CLI < 50 ms
 MAX_RSS_KB=$((50 * 1024))         # daemon idle < 50 MB RSS
+IDLE_SECS="${IDLE_SECS:-2}"
 
 fail=0
 
@@ -50,9 +52,20 @@ if [ -n "$DAEMON" ]; then
     echo "FALLA: conectar al daemon pasa de ${MAX_START_MS} ms (p95)" >&2
     fail=1
   fi
+  pid=$(cat "$home/merlind.lock")
   sleep 2
-  rss=$(ps -o rss= -p "$(cat "$home/merlind.lock")" | tr -d ' ')
-  printf 'daemon idle: %s KB RSS (presupuesto %s KB)\n' "$rss" "$MAX_RSS_KB"
+  rss_start=$(ps -o rss= -p "$pid" | tr -d ' ')
+  if [ "$IDLE_SECS" -gt 2 ]; then
+    sleep $((IDLE_SECS - 2))
+  fi
+  # Si el daemon murió en el idle, ps no devuelve nada: también es falla.
+  rss=$(ps -o rss= -p "$pid" | tr -d ' ' || true)
+  if [ -z "$rss" ]; then
+    echo "FALLA: el daemon murió durante el idle" >&2
+    exit 1
+  fi
+  printf 'daemon idle %s s: %s KB RSS (a los 2 s: %s KB; presupuesto %s KB)\n' \
+    "$IDLE_SECS" "$rss" "$rss_start" "$MAX_RSS_KB"
   if [ "$rss" -ge "$MAX_RSS_KB" ]; then
     echo "FALLA: el daemon en idle pasa de 50 MB" >&2
     fail=1
