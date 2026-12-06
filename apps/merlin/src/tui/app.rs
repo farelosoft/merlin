@@ -508,12 +508,12 @@ impl App {
     fn select(&mut self, forward: bool) {
         let t = &self.transcript;
         let n = t.blocks().len();
-        // Las tarjetas que se ven: en el modo simple, un grupo de lecturas
-        // es una sola.
-        let tool = |i: &usize| {
-            matches!(t.blocks().get(*i), Some(Item::Tool(_)))
-                && group_at(t, *i, self.detail) != Group::Member
-        };
+        let tool = |i: &usize| self.is_card(*i);
+        if self.selected.is_none() && !(0..n).any(|i| tool(&i)) {
+            self.notice =
+                Some("todavía no hay tarjetas de tools: aparecen cuando Merlin usa una".into());
+            return;
+        }
         let found = match self.selected {
             None => (0..n).rev().find(tool),
             Some(i) if forward => (i + 1..n).find(tool),
@@ -524,6 +524,19 @@ impl App {
         if found.is_none() {
             self.scroll = 0;
         }
+    }
+
+    /// Si el bloque `i` es una tarjeta de tool que se ve: en el modo
+    /// simple, un grupo de lecturas es una sola.
+    fn is_card(&self, i: usize) -> bool {
+        let t = &self.transcript;
+        matches!(t.blocks().get(i), Some(Item::Tool(_)))
+            && group_at(t, i, self.detail) != Group::Member
+    }
+
+    /// Si hay al menos una tarjeta a la que `Tab` pueda ir.
+    fn has_cards(&self) -> bool {
+        (0..self.transcript.blocks().len()).any(|i| self.is_card(i))
     }
 
     /// `1`–`4`: cambia de pestaña. Cada una guarda su posición; la 4 es el
@@ -961,13 +974,16 @@ impl App {
                 help,
             ]
         } else {
-            vec![
-                (k(ENTER), "envía", Role::You),
-                (k(TAB), "tools", Role::Tool),
+            let mut v = vec![(k(ENTER), "envía", Role::You)];
+            if self.has_cards() {
+                v.push((k(TAB), "tools", Role::Tool));
+            }
+            v.extend([
                 (k(CTRL_S), "sesiones", Role::Files),
                 (k(CTRL_P), "panel", Role::Merlin),
                 help,
-            ]
+            ]);
+            v
         }
     }
 
@@ -2191,6 +2207,21 @@ pub(crate) mod tests {
             usage: Usage::default(),
         });
         app_with(evs)
+    }
+
+    #[test]
+    fn sin_tarjetas_tab_avisa_y_no_se_anuncia() {
+        let mut app = app_with(vec![]);
+        let s = text_of(&screen(&mut app, 80, 20));
+        assert!(!s.contains("Tab tools"), "{s}");
+        app.on_key(key(KeyCode::Tab));
+        let s = text_of(&screen(&mut app, 80, 20));
+        assert!(s.contains("todavía no hay tarjetas de tools"), "{s}");
+        assert!(app.selected.is_none());
+
+        let mut app = con_tres_tools();
+        let s = text_of(&screen(&mut app, 80, 40));
+        assert!(s.contains("Tab tools"), "{s}");
     }
 
     #[test]
