@@ -164,8 +164,11 @@ pub fn connect(home: &Path, client: &str) -> Result<Option<Client>, ClientError>
     };
     match handshake(stream, client) {
         Ok(c) => Ok(Some(c)),
-        // Aceptó y cerró sin saludar: un daemon que se está apagando.
+        // Aceptó y cerró sin saludar, o se cerró con el saludo aún en cola
+        // (en Linux eso llega como `ConnectionReset`): un daemon que se
+        // apaga o que murió al arrancar. Quien llama decide si reintenta.
         Err(ClientError::Closed) => Ok(None),
+        Err(ClientError::Wire(WireError::Io(e))) if gone(&e) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -226,6 +229,14 @@ fn not_running(e: &io::Error) -> bool {
     matches!(
         e.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
+/// El otro lado cerró a mitad del saludo.
+fn gone(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
     )
 }
 
