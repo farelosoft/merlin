@@ -50,6 +50,8 @@ pub struct ToolCard {
     /// El comando de shell o las rutas, en una línea.
     pub target: String,
     pub class: PermissionClass,
+    /// Los argumentos tal como los pidió el modelo (para el detalle).
+    pub args_json: String,
     pub decision: Decision,
     /// Respuesta a una decisión `Ask`; `None` mientras espera.
     pub approved: Option<bool>,
@@ -167,6 +169,19 @@ impl Transcript {
 
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// El `n`-ésimo mensaje del usuario contando desde el último (0). Es
+    /// el historial de la caja de texto: sale de la sesión, no de la TUI.
+    pub fn prompt(&self, n: usize) -> Option<&str> {
+        self.blocks
+            .iter()
+            .rev()
+            .filter_map(|b| match b {
+                Block::User(p) => Some(p.as_str()),
+                _ => None,
+            })
+            .nth(n)
     }
 
     pub fn version(&self, i: usize) -> u64 {
@@ -384,6 +399,7 @@ impl Transcript {
                     tool,
                     target,
                     class,
+                    args_json,
                     decision,
                     approved: None,
                     result: None,

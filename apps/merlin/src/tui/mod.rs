@@ -16,6 +16,7 @@
 //! replay; nada se pierde ni se repite.
 
 mod app;
+mod editor;
 mod render;
 mod transcript;
 
