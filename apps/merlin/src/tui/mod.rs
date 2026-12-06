@@ -17,6 +17,7 @@
 
 mod app;
 mod editor;
+mod panel;
 mod render;
 mod transcript;
 

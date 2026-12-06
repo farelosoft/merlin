@@ -4,8 +4,8 @@
 //! al dibujar se recorre desde el final hasta llenar la pantalla, así el
 //! costo de un cuadro depende de lo visible y no del largo de la sesión.
 
-use super::transcript::{Activity, Block, ToolCard, Transcript, Who};
-use merlin_domain::{Decision, PermissionClass, TurnFailure, TurnState};
+use super::transcript::{Activity, Block, Step, ToolCard, Transcript, Who};
+use merlin_domain::{Decision, PermissionClass, TurnFailure, TurnState, Usage};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::collections::HashSet;
@@ -211,6 +211,7 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
             model_ms,
             tools_ms,
             steps,
+            per_step,
         } => {
             let (label, st) = match state {
                 TurnState::Finished => ("terminado".to_owned(), Style::new().fg(Color::Green)),
@@ -235,6 +236,14 @@ fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
                 w,
                 st,
             );
+            // Un paso sin tools no tiene nada que repartir.
+            if per_step.len() > 1 || *tools_ms > 0 {
+                let longest = per_step.iter().map(step_ms).max().unwrap_or(0);
+                let bar_w = BAR.min(w.saturating_sub(24));
+                for (i, s) in per_step.iter().enumerate() {
+                    out.push(step_line(i + 1, s, longest, bar_w));
+                }
+            }
             out.extend(prefixed(
                 "  ",
                 "  ",
@@ -259,11 +268,7 @@ fn tool_lines(c: &ToolCard, w: usize, card: Card) -> Vec<Line<'static>> {
         (Decision::Ask, Some(true)) => ("aprobado", Style::new().fg(Color::Green)),
         (Decision::Ask, Some(false)) => ("negado", Style::new().fg(Color::Red)),
     };
-    let class = match c.class {
-        PermissionClass::Read => "read",
-        PermissionClass::Write => "write",
-        PermissionClass::Destructive => "destructive",
-    };
+    let (class, cst) = class_style(c.class);
     // La marca dice cómo terminó; mientras espera o corre, ▸.
     let (mark, mst) = match &c.result {
         None => ("▸ ", Style::new().fg(Color::Magenta)),
@@ -276,7 +281,9 @@ fn tool_lines(c: &ToolCard, w: usize, card: Card) -> Vec<Line<'static>> {
     let mut head = vec![
         Span::styled(mark, mst),
         Span::styled(c.tool.clone(), {
+            let failed = c.result.as_ref().is_some_and(|r| r.is_error);
             let st = Style::new().add_modifier(Modifier::BOLD);
+            let st = if failed { st.fg(Color::Red) } else { st };
             if card.selected {
                 st.add_modifier(Modifier::REVERSED)
             } else {
@@ -298,10 +305,9 @@ fn tool_lines(c: &ToolCard, w: usize, card: Card) -> Vec<Line<'static>> {
         ));
     }
     head.extend([
-        Span::styled(
-            format!("  [{class} · "),
-            Style::new().add_modifier(Modifier::DIM),
-        ),
+        Span::styled("  [", Style::new().add_modifier(Modifier::DIM)),
+        Span::styled(class, cst),
+        Span::styled(" · ", Style::new().add_modifier(Modifier::DIM)),
         Span::styled(verdict, vst),
         Span::styled("]", Style::new().add_modifier(Modifier::DIM)),
     ]);
@@ -388,6 +394,82 @@ fn detail_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
         _ => diff("·", &c.args_json, dim),
     }
     out
+}
+
+/// Ícono, nombre y color de una clase de permiso: lo que solo lee no
+/// llama la atención; lo destructivo, sí.
+pub fn class_style(c: PermissionClass) -> (&'static str, Style) {
+    match c {
+        PermissionClass::Read => ("◦ read", Style::new().fg(Color::Blue)),
+        PermissionClass::Write => ("✎ write", Style::new().fg(Color::Yellow)),
+        PermissionClass::Destructive => (
+            "⚠ destructive",
+            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+        ),
+    }
+}
+
+/// Celdas de la barra de un paso, como mucho.
+const BAR: usize = 20;
+/// Colores de las dos partes de un paso, también en la línea de estado.
+pub const MODEL: Color = Color::Yellow;
+pub const TOOLS: Color = Color::Magenta;
+
+fn step_ms(s: &Step) -> u64 {
+    s.model_ms + s.tools_ms
+}
+
+/// `  paso 2 ███████▓▓          9,2 s · tools 1,1 s`: el largo es el del
+/// paso frente al más largo del turno; `█` es modelo y `▓` tools.
+fn step_line(n: usize, s: &Step, longest: u64, width: usize) -> Line<'static> {
+    let total = step_ms(s);
+    let (model, tools) = bar(s.model_ms, s.tools_ms, longest, width);
+    let mut spans = vec![
+        Span::styled(
+            format!("  paso {n:<2} "),
+            Style::new().add_modifier(Modifier::DIM),
+        ),
+        Span::styled("█".repeat(model), Style::new().fg(MODEL)),
+        Span::styled("▓".repeat(tools), Style::new().fg(TOOLS)),
+        Span::raw(" ".repeat(width.saturating_sub(model + tools) + 1)),
+        Span::raw(duration(total)),
+    ];
+    if s.tools_ms > 0 {
+        spans.push(Span::styled(
+            format!(" · tools {}", duration(s.tools_ms)),
+            Style::new().fg(TOOLS),
+        ));
+    }
+    Line::from(spans)
+}
+
+/// Celdas de modelo y de tools de una barra de `width` celdas para el
+/// más largo. Lo que no es cero se ve con al menos una celda.
+pub fn bar(model_ms: u64, tools_ms: u64, longest: u64, width: usize) -> (usize, usize) {
+    let total = model_ms + tools_ms;
+    if total == 0 || longest == 0 || width == 0 {
+        return (0, 0);
+    }
+    let cells = |ms: u64| -> usize {
+        let c = (ms as f64 / longest as f64 * width as f64).round() as usize;
+        if ms > 0 { c.max(1) } else { 0 }
+    };
+    let len = cells(total).min(width);
+    let tools = cells(tools_ms).min(len);
+    let model = if model_ms > 0 {
+        (len - tools).max(1)
+    } else {
+        0
+    };
+    // Si el mínimo de una celda por parte pasó el ancho, cede la mayor.
+    if model + tools > width {
+        return if model > tools {
+            (model - 1, tools)
+        } else {
+            (model, tools - 1)
+        };
+    }
+    (model, tools)
 }
 
 /// Color de una duración: lo rápido no llama la atención.
@@ -489,6 +571,25 @@ pub fn wrap(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
     out
 }
 
+/// Tokens en corto: `12,3k entrada (45 % caché) · 310 salida`.
+pub fn usage(u: &Usage) -> String {
+    let entrada = u.input + u.cache_read + u.cache_write;
+    let mut s = format!("{} entrada", tokens(entrada));
+    if u.cache_read > 0 {
+        s.push_str(&format!(" ({:.0} % caché)", u.cache_hit_ratio() * 100.0));
+    }
+    s.push_str(&format!(" · {} salida", tokens(u.output)));
+    s
+}
+
+pub fn tokens(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{},{}k", n / 1000, n % 1000 / 100),
+        _ => format!("{},{}M", n / 1_000_000, n % 1_000_000 / 100_000),
+    }
+}
+
 /// Duración legible: `850 ms`, `12,4 s`, `3 min 05 s`.
 pub fn duration(ms: u64) -> String {
     match ms {
@@ -508,6 +609,18 @@ mod tests {
 
     fn plain(lines: &[Line<'_>]) -> Vec<String> {
         lines.iter().map(|l| l.to_string()).collect()
+    }
+
+    #[test]
+    fn la_barra_reparte_y_no_pierde_lo_pequeno() {
+        assert_eq!(bar(17_000, 3_000, 20_000, 20), (17, 3));
+        assert_eq!(bar(9_000, 0, 20_000, 20), (9, 0));
+        // 3 ms de tools en un paso de 20 s: se ve, con una celda.
+        assert_eq!(bar(20_000, 3, 20_000, 20), (19, 1));
+        // Algo muy corto frente al más largo: una celda.
+        assert_eq!(bar(5, 0, 20_000, 20), (1, 0));
+        assert_eq!(bar(0, 0, 20_000, 20), (0, 0));
+        assert_eq!(bar(1, 1, 2, 1), (1, 0));
     }
 
     #[test]
