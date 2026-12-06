@@ -75,10 +75,14 @@ pub fn lines(t: &Transcript, width: u16, th: &Theme) -> Vec<Line<'static>> {
         Span::styled("█".repeat(m), model),
         Span::styled("▓".repeat(k), tools),
     ]));
-    out.push(Line::from(vec![
-        Span::styled(format!(" █ Merlin {}", duration(st.model_ms)), model),
-        Span::styled(format!("  ▓ herramientas {}", duration(st.tools_ms)), tools),
-    ]));
+    out.push(Line::styled(
+        format!(" █ Merlin {}", duration(st.model_ms)),
+        model,
+    ));
+    out.push(Line::styled(
+        format!(" ▓ herramientas {}", duration(st.tools_ms)),
+        tools,
+    ));
     if t.steps.is_empty() {
         out.push(Line::styled(" sin pasos todavía", dim));
     } else {
@@ -118,10 +122,14 @@ pub fn lines(t: &Transcript, width: u16, th: &Theme) -> Vec<Line<'static>> {
         to.steps,
         if to.steps == 1 { "paso" } else { "pasos" },
     )));
-    out.push(Line::from(vec![
-        Span::styled(format!(" Merlin {}", duration(to.model_ms)), model),
-        Span::styled(format!(" · herramientas {}", duration(to.tools_ms)), tools),
-    ]));
+    out.push(Line::styled(
+        format!(" Merlin {}", duration(to.model_ms)),
+        model,
+    ));
+    out.push(Line::styled(
+        format!(" herramientas {}", duration(to.tools_ms)),
+        tools,
+    ));
     out.push(Line::styled(format!(" {}", usage(&t.stats.session)), dim));
 
     files(&mut out, "Escritos", "✎", Role::Files, &to.written, w, th);

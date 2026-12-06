@@ -9,6 +9,7 @@ use super::panel;
 use super::picker;
 use super::render::{Group, Layout, Opts, View, group_at};
 use super::render::{activity_line, duration, tokens, usage};
+use super::tabs;
 use super::theme::{Role, Theme};
 use super::transcript::{Block as Item, PauseCard, Phase, ToolCard, Transcript, Who};
 use merlin_domain::Project;
@@ -45,6 +46,15 @@ pub enum Action {
     Quit,
 }
 
+/// La pestaña que se ve (la 4, Sesiones, es el inicio: `picker`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Conversation,
+    Activity,
+    Files,
+}
+
 #[derive(Debug)]
 pub struct App {
     pub session: SessionId,
@@ -68,6 +78,11 @@ pub struct App {
     sessions: Vec<SessionInfo>,
     /// Agentes y consumo reciente (inicio).
     overview: Option<Overview>,
+    /// La pestaña que se ve y la posición de cada una.
+    tab: Tab,
+    activity_scroll: usize,
+    files_cursor: usize,
+    files_open: bool,
     /// Se pidió una sesión nueva desde el inicio: al llegar, se abre.
     awaiting_new: bool,
     /// La sesión a la que hay que pasar (la toma el bucle).
@@ -113,6 +128,10 @@ impl App {
             sessions: Vec::new(),
             overview: None,
             awaiting_new: false,
+            tab: Tab::Conversation,
+            activity_scroll: 0,
+            files_cursor: 0,
+            files_open: false,
             switch: None,
             projects: Vec::new(),
             picker: None,
@@ -278,6 +297,33 @@ impl App {
                 }));
             }
             KeyCode::Char('?') if !ctrl && !alt && empty => self.help = true,
+            KeyCode::Char(c @ '1'..='4') if !ctrl && !alt && empty => {
+                return self.go_to_tab(c);
+            }
+            // En Actividad y Archivos, las flechas y las páginas recorren la
+            // pestaña (con la caja vacía).
+            KeyCode::Up if empty && self.tab == Tab::Files => {
+                self.files_cursor = self.files_cursor.saturating_sub(1);
+            }
+            KeyCode::Down if empty && self.tab == Tab::Files => {
+                let n = self.transcript.files.len();
+                self.files_cursor = (self.files_cursor + 1).min(n.saturating_sub(1));
+            }
+            KeyCode::Enter if empty && self.tab == Tab::Files => {
+                self.files_open = !self.files_open;
+            }
+            KeyCode::Up if empty && self.tab == Tab::Activity => {
+                self.activity_scroll = self.activity_scroll.saturating_add(1);
+            }
+            KeyCode::Down if empty && self.tab == Tab::Activity => {
+                self.activity_scroll = self.activity_scroll.saturating_sub(1);
+            }
+            KeyCode::PageUp if self.tab == Tab::Activity => {
+                self.activity_scroll = self.activity_scroll.saturating_add(self.page / 2);
+            }
+            KeyCode::PageDown if self.tab == Tab::Activity => {
+                self.activity_scroll = self.activity_scroll.saturating_sub(self.page / 2);
+            }
             // Salto de línea sin enviar: alt-Enter, o ctrl-j (lo que mandan
             // muchas terminales con shift-Enter).
             KeyCode::Enter if alt || shift => self.edit(|e| e.insert('\n')),
@@ -480,6 +526,25 @@ impl App {
         }
     }
 
+    /// `1`–`4`: cambia de pestaña. Cada una guarda su posición; la 4 es el
+    /// inicio.
+    fn go_to_tab(&mut self, c: char) -> Option<Action> {
+        if c == '4' {
+            if self.picker.is_none() {
+                self.picker = Some(Some(self.session));
+                return Some(Action::Send(ClientMsg::ListProjects));
+            }
+            return None;
+        }
+        self.picker = None;
+        self.tab = match c {
+            '2' => Tab::Activity,
+            '3' => Tab::Files,
+            _ => Tab::Conversation,
+        };
+        None
+    }
+
     /// La sesión a la que hay que pasar, si hay una (una nueva que pediste).
     pub fn take_switch(&mut self) -> Option<SessionId> {
         self.switch.take()
@@ -587,7 +652,39 @@ impl App {
         if let Some(m) = max {
             self.scroll = self.scroll.min(m);
         }
-        f.render_widget(Paragraph::new(lines), body);
+        match self.tab {
+            Tab::Conversation => f.render_widget(Paragraph::new(lines), body),
+            Tab::Activity => {
+                let (rows, max) = tabs::activity(
+                    &self.transcript,
+                    body.width,
+                    height,
+                    self.activity_scroll,
+                    self.detail,
+                    &th,
+                );
+                self.activity_scroll = self.activity_scroll.min(max);
+                f.render_widget(Paragraph::new(rows), body);
+            }
+            Tab::Files => {
+                self.files_cursor = self
+                    .files_cursor
+                    .min(self.transcript.files.len().saturating_sub(1));
+                let (rows, at) = tabs::files(
+                    &self.transcript,
+                    self.files_cursor,
+                    self.files_open,
+                    body.width,
+                    &th,
+                );
+                // Que el archivo elegido quede a la vista.
+                let skip = (at + 1).saturating_sub(height);
+                f.render_widget(
+                    Paragraph::new(rows).scroll((u16::try_from(skip).unwrap_or(0), 0)),
+                    body,
+                );
+            }
+        }
 
         // Se ven las filas alrededor del cursor.
         let first = (crow + 1).saturating_sub(shown_rows);
@@ -693,7 +790,12 @@ impl App {
             .iter()
             .enumerate()
         {
-            let active = if self.picker.is_some() { 3 } else { 0 };
+            let active = match (self.picker.is_some(), self.tab) {
+                (true, _) => 3,
+                (false, Tab::Conversation) => 0,
+                (false, Tab::Activity) => 1,
+                (false, Tab::Files) => 2,
+            };
             let st = if i == active {
                 th.strong().add_modifier(Modifier::UNDERLINED)
             } else {
@@ -827,6 +929,17 @@ impl App {
                 (k("e"), "explícame más", Role::Read),
                 (k(ESC), "cancela el turno", Role::Danger),
             ]
+        } else if empty && self.picker.is_none() && self.tab == Tab::Files {
+            vec![
+                (k("↑↓"), "elige", Role::Read),
+                (k(ENTER), "muestra o esconde el diff", Role::You),
+                (k("1"), "vuelve a la conversación", Role::Merlin),
+            ]
+        } else if empty && self.picker.is_none() && self.tab == Tab::Activity {
+            vec![
+                (k("↑↓ PgUp PgDn"), "recorre", Role::Read),
+                (k("1"), "vuelve a la conversación", Role::Merlin),
+            ]
         } else if self.selected.is_some() {
             vec![
                 (k(ENTER), "despliega o pliega", Role::You),
@@ -943,6 +1056,10 @@ fn help_rows() -> Vec<(String, String)> {
         (
             ENTER.into(),
             "envía (con el agente trabajando, queda en cola)".into(),
+        ),
+        (
+            "1 2 3 4".into(),
+            "pestañas: conversación, actividad, archivos, sesiones (caja vacía)".into(),
         ),
         (
             format!("{ALT_ENTER} · {CTRL_J}"),
@@ -1218,7 +1335,12 @@ fn help(f: &mut Frame<'_>, area: Rect, th: &Theme) {
         lines.push(Line::default());
         lines.push(Line::styled(format!(" {}", keys::CTRL_NOTE), th.muted()));
     }
-    let w = u16::try_from(key_w + 60)
+    let what_w = rows
+        .iter()
+        .map(|(_, w)| w.chars().count())
+        .max()
+        .unwrap_or(0);
+    let w = u16::try_from(key_w + what_w + 5)
         .unwrap_or(u16::MAX)
         .min(area.width);
     let h = u16::try_from(lines.len() + 2)
@@ -2426,7 +2548,8 @@ pub(crate) mod tests {
             "▓ herramientas 3,0 s",
             "Sesión",
             "1 turno · 2 pasos",
-            "Merlin 29,0 s · herramientas 3,0 s",
+            "Merlin 29,0 s",
+            "herramientas 3,0 s",
             "Escritos (1)",
             "✎ src/pagos/cobro.rs",
             "Leídos (1)",
@@ -3249,5 +3372,86 @@ pub(crate) mod tests {
         );
         let s = text_of(&screen(&mut app, 99, 60));
         assert!(s.contains("✗ Falló a los") && s.contains("│ 503"), "{s}");
+    }
+
+    #[test]
+    fn la_pestana_actividad_cuenta_la_sesion_paso_a_paso() {
+        let mut app = simple_app();
+        finish(&mut app, TurnState::Finished);
+        assert_eq!(app.on_key(key(KeyCode::Char('2'))), None);
+        let s = text_of(&screen(&mut app, 120, 30));
+        let head = s.lines().next().unwrap_or_default();
+        assert!(head.contains("2 Actividad"), "{head}");
+        assert!(s.contains("a los") && s.contains("quién"), "{s}");
+        for want in [
+            "Tú           pediste: arregla",
+            "Herramienta  Leyó a.rs",
+            "Herramienta  Creó src/auth.rs (+2 líneas)",
+            "Herramienta  Corrió: cargo test",
+            "Merlin       pensó (paso 1)",
+            "Merlin       terminó el turno",
+        ] {
+            assert!(s.contains(want), "{want}: {s}");
+        }
+        assert!(s.contains(" ✓"), "{s}");
+        // En detallado, los nombres técnicos.
+        app.detail = Detail::Detailed;
+        let s = text_of(&screen(&mut app, 120, 30));
+        assert!(s.contains("Herramienta  fs.read a.rs"), "{s}");
+    }
+
+    #[test]
+    fn la_pestana_archivos_muestra_cada_archivo_y_su_diff() {
+        let mut app = simple_app();
+        app.on_key(key(KeyCode::Char('3')));
+        let s = text_of(&screen(&mut app, 120, 30));
+        assert!(s.contains("◦ a.rs") && s.contains("leído 1 vez"), "{s}");
+        assert!(s.contains("✎ src/auth.rs  +2 −0  cambiado 1 vez"), "{s}");
+        // ↓ hasta src/auth.rs (a.rs, b.rs, c.rs, src/auth.rs) y Enter: su diff.
+        for _ in 0..3 {
+            app.on_key(key(KeyCode::Down));
+        }
+        app.on_key(key(KeyCode::Enter));
+        let s = text_of(&screen(&mut app, 120, 30));
+        assert!(s.contains("+ x") && s.contains("+ y"), "{s}");
+        app.on_key(key(KeyCode::Enter));
+        let s = text_of(&screen(&mut app, 120, 30));
+        assert!(!s.contains("+ x"), "{s}");
+    }
+
+    #[test]
+    fn cambiar_de_pestana_no_pierde_la_posicion_de_cada_una() {
+        let mut app = simple_app();
+        app.on_key(key(KeyCode::Char('3')));
+        app.on_key(key(KeyCode::Down));
+        app.on_key(key(KeyCode::Char('1')));
+        assert_eq!(app.tab, Tab::Conversation);
+        app.on_key(key(KeyCode::Char('3')));
+        assert_eq!(app.files_cursor, 1, "Archivos recuerda su cursor");
+        // La 4 es el inicio; 1 vuelve a la conversación.
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('4'))),
+            Some(Action::Send(ClientMsg::ListProjects))
+        );
+        assert!(app.picker.is_some());
+        app.on_key(key(KeyCode::Char('1')));
+        assert!(app.picker.is_none());
+        // Con texto en la caja, los números escriben.
+        typed(&mut app, "x2");
+        assert_eq!(app.input.text(), "x2");
+        assert_eq!(app.tab, Tab::Conversation);
+    }
+
+    #[test]
+    fn en_simple_la_franja_dice_que_merlin_piensa() {
+        let mut app = App::new(SessionId::from_u128(1));
+        for f in frames(vec![Event::TurnStarted {
+            turn: TurnId::new(1),
+            prompt: "p".into(),
+        }]) {
+            app.on_server(ServerMsg::Event(f));
+        }
+        let l = now_line(&mut app, 3_000);
+        assert!(l.contains("Merlin está pensando"), "{l}");
     }
 }
