@@ -100,7 +100,8 @@ fn abrir_una_sesion_en_un_repo_lo_registra_y_la_etiqueta() {
 
     let names: Vec<String> = list(&mut c).into_iter().map(|p| p.name).collect();
     assert_eq!(names, ["api"]);
-    let ServerMsg::Sessions { sessions } = c.request(&ClientMsg::ListSessions).expect("ls") else {
+    let ServerMsg::Sessions { sessions, .. } = c.request(&ClientMsg::ListSessions).expect("ls")
+    else {
         panic!("esperaba Sessions");
     };
     let project_of = |id| {
@@ -142,7 +143,8 @@ fn rm_quita_el_proyecto_pero_no_sus_sesiones() {
         }
     );
     assert!(list(&mut c).is_empty());
-    let ServerMsg::Sessions { sessions } = c.request(&ClientMsg::ListSessions).expect("ls") else {
+    let ServerMsg::Sessions { sessions, .. } = c.request(&ClientMsg::ListSessions).expect("ls")
+    else {
         panic!("esperaba Sessions");
     };
     let s = sessions

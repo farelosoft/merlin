@@ -159,6 +159,10 @@ pub enum ServerMsg {
     },
     Sessions {
         sessions: Vec<SessionInfo>,
+        /// Agentes y consumo reciente, para el inicio de la TUI (v1,
+        /// opcional).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        overview: Option<Overview>,
     },
     /// `new`: no estaba registrado (registrar dos veces no duplica).
     ProjectAdded {
@@ -258,6 +262,18 @@ pub struct SessionInfo {
     /// La rama de git del workspace, si es un repo (v1, opcional).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+}
+
+/// Lo que muestra el inicio de la TUI además de las sesiones.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overview {
+    /// Agentes trabajando a la vez como mucho (`max-agents`).
+    pub max_agents: u32,
+    /// Turnos terminados en las últimas 24 h, en todas las sesiones.
+    pub turns: u32,
+    /// Tokens de esos turnos: entrada (con caché) y salida.
+    pub input: u64,
+    pub output: u64,
 }
 
 impl ClientMsg {
@@ -523,6 +539,12 @@ mod tests {
                         branch: None,
                     },
                 ],
+                overview: Some(Overview {
+                    max_agents: 3,
+                    turns: 12,
+                    input: 1_200_000,
+                    output: 40_000,
+                }),
             },
             ServerMsg::ProjectAdded {
                 project: Project {

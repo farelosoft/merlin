@@ -638,7 +638,7 @@ fn cerrar_la_tui_no_cancela_y_la_pregunta_espera_a_la_siguiente() {
 /// guardó el store.
 fn assert_complete(app: &App, d: &Daemon) {
     let mut c = d.client();
-    let ServerMsg::Sessions { sessions } = c.request(&ClientMsg::ListSessions).expect("list")
+    let ServerMsg::Sessions { sessions, .. } = c.request(&ClientMsg::ListSessions).expect("list")
     else {
         panic!("esperaba Sessions")
     };
@@ -895,7 +895,7 @@ fn el_selector_muestra_las_sesiones_por_proyecto_y_cambia_de_una_a_otra() {
     let mut s = String::new();
     for _ in 0..50 {
         s = text_of(&screen(&mut app, 120, 20));
-        if s.contains("◆ usa la tool") {
+        if s.contains("◆ pagos · usa la tool") {
             break;
         }
         if let Ok(m) = inbox.recv_timeout(Duration::from_millis(200)) {
@@ -904,9 +904,11 @@ fn el_selector_muestra_las_sesiones_por_proyecto_y_cambia_de_una_a_otra() {
     }
     assert!(s.contains("api"), "{s}");
     assert!(s.contains("pagos"), "{s}");
-    assert!(s.contains("◆ usa la tool"), "{s}");
-    assert!(s.contains("esperando aprobación"), "{s}");
-    assert!(s.contains("› ○ sesión"), "la actual, marcada: {s}");
+    assert!(s.contains("◆ pagos · usa la tool — pide permiso"), "{s}");
+    assert!(s.contains(" te espera  pide permiso"), "{s}");
+    assert!(s.contains("› sesión"), "la actual, marcada: {s}");
+    // La cabecera avisa que otra sesión te espera.
+    assert!(s.contains("4 Sesiones  1 te espera"), "{s}");
 
     // ↓ va a B y Enter cambia.
     app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));

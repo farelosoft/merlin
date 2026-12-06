@@ -1,16 +1,16 @@
-//! El selector de sesiones (`ctrl-s`): proyectos y, bajo cada uno, sus
-//! sesiones con su estado. Todo sale de lo que manda el daemon
-//! (`WatchSessions` y `ListProjects`); aquí solo se ordena y se dibuja.
+//! El inicio (`ctrl-s` o la pestaña 4): agentes trabajando, lo que te
+//! espera, el consumo reciente y los proyectos con sus sesiones. Todo sale
+//! de lo que manda el daemon (`WatchSessions` y `ListProjects`); aquí solo
+//! se ordena y se dibuja.
 
+use super::render::tokens;
 use super::theme::{Role, Theme};
 use merlin_domain::{Project, SessionId};
-use merlin_protocol::wire::SessionInfo;
+use merlin_protocol::wire::{Overview, SessionInfo};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-/// Ancho del selector, con su borde.
-pub const WIDTH: u16 = 36;
 const LOOSE: &str = "sin proyecto";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,98 +59,195 @@ pub fn session_ids(rows: &[Row<'_>]) -> Vec<SessionId> {
         .collect()
 }
 
-/// Ícono, texto y estilo del estado de una sesión.
-pub fn state(s: &SessionInfo, th: &Theme) -> (&'static str, &'static str, Style) {
+/// En qué anda una sesión, en una etiqueta de color: «trabajando», «te
+/// espera»… y un detalle simple.
+pub fn tag(s: &SessionInfo, th: &Theme) -> (&'static str, &'static str, Style) {
+    let soft = |r: Role| th.tint(r).patch(th.text(r));
     if !s.live {
-        return ("·", "sin agente", th.muted());
+        return ("quieta", "sin agente: escribe para seguir", th.muted());
     }
     if s.paused {
-        return (
-            "◇",
-            "pausada: decide si sigue",
-            th.text(Role::You).add_modifier(Modifier::BOLD),
-        );
+        return ("pausada", "decide si amplía o termina", th.fill(Role::You));
     }
     if s.approval {
-        return (
-            "◆",
-            "esperando aprobación",
-            th.text(Role::You).add_modifier(Modifier::BOLD),
-        );
+        return ("te espera", "pide permiso", th.fill(Role::You));
     }
     if s.queued {
-        return ("⏸", "en espera", th.text(Role::Paused));
+        return ("en fila", "espera un lugar libre", soft(Role::Paused));
     }
     if s.running {
-        return ("●", "en curso", th.text(Role::Tool));
+        return ("trabajando", "Merlin está en ello", soft(Role::Tool));
     }
-    ("○", "lista", th.text(Role::Done))
+    ("quieta", "lista para un mensaje", th.muted())
 }
 
-/// Las líneas del selector para `height` filas, con el cursor a la vista.
-pub fn lines(
-    rows: &[Row<'_>],
+/// La rama de un proyecto: la de la sesión más reciente que la conoce.
+fn branch<'a>(sessions: &'a [SessionInfo], project: &str) -> Option<&'a str> {
+    sessions
+        .iter()
+        .filter(|s| s.project.as_deref() == Some(project))
+        .find_map(|s| s.branch.as_deref())
+}
+
+/// El inicio para `height` filas de `width` columnas, con el cursor a la
+/// vista.
+#[allow(clippy::too_many_arguments)]
+pub fn home(
+    sessions: &[SessionInfo],
+    projects: &[Project],
+    overview: Option<&Overview>,
     cursor: Option<SessionId>,
     current: SessionId,
     width: u16,
     height: usize,
     th: &Theme,
 ) -> Vec<Line<'static>> {
-    let w = usize::from(width.saturating_sub(1));
+    let w = usize::from(width);
     let dim = th.muted();
-    let mut out: Vec<Line<'static>> = Vec::with_capacity(rows.len());
-    let mut at = 0;
-    for r in rows {
+    let mut out: Vec<Line<'static>> = Vec::new();
+
+    // Agentes trabajando: lugares ocupados y en fila.
+    let working = sessions
+        .iter()
+        .filter(|s| s.live && s.running && !s.queued)
+        .count();
+    let queued = sessions.iter().filter(|s| s.live && s.queued).count();
+    let max = overview.map_or(working, |o| o.max_agents as usize);
+    let mut seats = vec![Span::styled(" Agentes trabajando  ", th.strong())];
+    for i in 0..max.max(working) {
+        let (dot, st) = if i < working {
+            ("● ", th.text(Role::Tool))
+        } else {
+            ("○ ", dim)
+        };
+        seats.push(Span::styled(dot, st));
+    }
+    seats.push(Span::styled(
+        format!(" {working} de {max}"),
+        th.text(Role::Tool),
+    ));
+    if queued > 0 {
+        seats.push(Span::styled(
+            format!(" · {queued} en fila"),
+            th.text(Role::Paused),
+        ));
+    }
+    out.push(Line::from(seats));
+
+    // Lo que te espera: permisos y pausas.
+    let waiting: Vec<&SessionInfo> = sessions
+        .iter()
+        .filter(|s| s.live && (s.approval || s.paused))
+        .collect();
+    if waiting.is_empty() {
+        out.push(Line::from(vec![
+            Span::styled(" Te esperan  ", th.strong()),
+            Span::styled("✓ nada por ahora", th.text(Role::Done)),
+        ]));
+    } else {
+        out.push(Line::from(vec![
+            Span::styled(" Te esperan  ", th.strong()),
+            Span::styled(format!(" {} ", waiting.len()), th.fill(Role::You)),
+        ]));
+        for s in &waiting {
+            let (icon, what) = if s.paused {
+                ("◇", "pausa: decide si sigue")
+            } else {
+                ("◆", "pide permiso")
+            };
+            let title = s.title.clone().unwrap_or_else(|| short(s.session));
+            let project = s
+                .project
+                .clone()
+                .map_or(String::new(), |p| format!("{p} · "));
+            out.push(Line::from(vec![
+                Span::styled(format!("   {icon} "), th.text(Role::You)),
+                Span::raw(clip(&format!("{project}{title}"), w.saturating_sub(30))),
+                Span::styled(format!(" — {what}"), th.text(Role::You)),
+            ]));
+        }
+    }
+
+    // Consumo reciente.
+    if let Some(o) = overview {
+        out.push(Line::from(vec![
+            Span::styled(" Últimas 24 h  ", th.strong()),
+            Span::styled(
+                format!(
+                    "{} {} · {} entrada · {} salida",
+                    o.turns,
+                    if o.turns == 1 { "turno" } else { "turnos" },
+                    tokens(o.input),
+                    tokens(o.output)
+                ),
+                th.text(Role::Files),
+            ),
+        ]));
+    }
+    let top = out.len();
+
+    // Proyectos y sus sesiones.
+    let rows = rows(sessions, projects);
+    let mut at = None;
+    for r in &rows {
         match r {
             Row::Project(name) => {
-                if !out.is_empty() {
-                    out.push(Line::default());
+                out.push(Line::default());
+                let mut spans = vec![
+                    Span::raw(" "),
+                    Span::styled(format!(" {name} "), th.fill(Role::Files)),
+                ];
+                if let Some(p) = projects.iter().find(|p| p.name == *name) {
+                    spans.push(Span::styled(format!("  {}", clip(&p.root, w / 2)), dim));
                 }
-                out.push(Line::styled(clip(name, w), th.strong()));
+                if let Some(b) = branch(sessions, name) {
+                    spans.push(Span::styled(format!("  ⎇ {b}"), th.text(Role::Read)));
+                }
+                out.push(Line::from(spans));
             }
             Row::Session(s) => {
-                let (icon, what, st) = state(s, th);
+                let (label, detail, st) = tag(s, th);
                 let here = s.session == current;
-                let mark = if here { "›" } else { " " };
-                let id = s.session.to_string();
-                let short = id.get(id.len().saturating_sub(6)..).unwrap_or(&id);
-                let title = s.title.clone().unwrap_or_else(|| format!("sesión {short}"));
-                let room = w.saturating_sub(4);
-                let mut name_st = if here {
-                    Style::new().add_modifier(Modifier::BOLD)
-                } else {
-                    Style::new()
-                };
+                let title = s.title.clone().unwrap_or_else(|| short(s.session));
+                let room = w.saturating_sub(20 + detail.width());
+                let mut name_st = if here { th.strong() } else { Style::new() };
                 if !s.live {
                     name_st = name_st.patch(dim);
                 }
+                let mark = if here { " › " } else { "   " };
+                let title = clip(&title, room);
+                let pad = room.saturating_sub(title.width());
                 let mut line = Line::from(vec![
                     Span::styled(mark, th.text(Role::You)),
-                    Span::raw(" "),
-                    Span::styled(icon, st),
-                    Span::raw(" "),
-                    Span::styled(clip(&title, room), name_st),
+                    Span::styled(title, name_st),
+                    Span::raw(" ".repeat(pad + 1)),
+                    Span::styled(format!(" {label} "), st),
+                    Span::styled(format!(" {detail}"), dim),
                 ]);
                 if cursor == Some(s.session) {
                     line = line.patch_style(Style::new().add_modifier(Modifier::REVERSED));
-                    at = out.len();
+                    at = Some(out.len());
                 }
                 out.push(line);
-                // El estado, en palabras, debajo de las que piden algo.
-                if s.approval || s.queued || s.paused {
-                    out.push(Line::styled(format!("      {what}"), st));
-                } else if !s.live && here {
-                    out.push(Line::styled(format!("      {what}"), dim));
-                }
             }
         }
     }
-    if out.is_empty() {
-        out.push(Line::styled("no hay sesiones todavía", dim));
+    if rows.is_empty() {
+        out.push(Line::default());
+        out.push(Line::styled(" no hay sesiones todavía", dim));
     }
-    // Que el cursor quede a la vista.
-    let skip = (at + 1).saturating_sub(height);
+    // Que el cursor quede a la vista (el resumen de arriba puede irse).
+    let skip = at.map_or(0, |a| (a + 1).saturating_sub(height));
+    let skip = if skip > 0 { skip.max(top) } else { 0 };
     out.into_iter().skip(skip).take(height).collect()
+}
+
+fn short(s: SessionId) -> String {
+    let id = s.to_string();
+    format!(
+        "sesión {}",
+        id.get(id.len().saturating_sub(6)..).unwrap_or(&id)
+    )
 }
 
 fn clip(s: &str, room: usize) -> String {
@@ -234,17 +331,69 @@ mod tests {
     fn el_estado_se_distingue_a_simple_vista() {
         let th = Theme::default();
         let mut s = info(1, None, None);
-        assert_eq!(state(&s, &th).0, "○");
+        assert_eq!(tag(&s, &th).0, "quieta");
         s.running = true;
-        assert_eq!(state(&s, &th).0, "●");
+        assert_eq!(tag(&s, &th).0, "trabajando");
         s.queued = true;
-        assert_eq!(state(&s, &th).0, "⏸");
+        assert_eq!(tag(&s, &th).0, "en fila");
         s.approval = true;
-        assert_eq!(state(&s, &th).1, "esperando aprobación");
+        assert_eq!(tag(&s, &th).0, "te espera");
+        assert_eq!(tag(&s, &th).2, th.fill(Role::You), "destacada");
         s.paused = true;
-        assert_eq!(state(&s, &th).0, "◇");
+        assert_eq!(tag(&s, &th).0, "pausada");
         s.live = false;
-        assert_eq!(state(&s, &th).1, "sin agente");
+        assert_eq!(tag(&s, &th).1, "sin agente: escribe para seguir");
+    }
+
+    #[test]
+    fn el_inicio_cuenta_agentes_lo_que_espera_y_el_consumo() {
+        let mut a = info(1, Some("pagos"), Some("arregla el test"));
+        a.running = true;
+        a.approval = true;
+        a.branch = Some("feat/12".into());
+        let mut b = info(2, Some("pagos"), Some("migra la base"));
+        b.running = true;
+        let mut c = info(3, None, Some("en cola"));
+        c.queued = true;
+        let o = Overview {
+            max_agents: 3,
+            turns: 12,
+            input: 1_200_000,
+            output: 40_000,
+        };
+        let projects = [Project {
+            name: "pagos".into(),
+            root: "/repos/pagos".into(),
+        }];
+        let l = home(
+            &[a, b, c],
+            &projects,
+            Some(&o),
+            None,
+            SessionId::from_u128(9),
+            100,
+            30,
+            &Theme::default(),
+        );
+        let s: Vec<String> = l.iter().map(|l| l.to_string()).collect();
+        let all = s.join("\n");
+        assert!(
+            all.contains("Agentes trabajando  ● ● ○  2 de 3 · 1 en fila"),
+            "{all}"
+        );
+        assert!(all.contains("Te esperan   1"), "{all}");
+        assert!(
+            all.contains("◆ pagos · arregla el test — pide permiso"),
+            "{all}"
+        );
+        assert!(
+            all.contains("Últimas 24 h  12 turnos · 1,2M entrada · 40,0k salida"),
+            "{all}"
+        );
+        assert!(all.contains(" pagos   /repos/pagos  ⎇ feat/12"), "{all}");
+        assert!(all.contains(" te espera  pide permiso"), "{all}");
+        assert!(all.contains(" trabajando  Merlin está en ello"), "{all}");
+        assert!(all.contains(" en fila  espera un lugar libre"), "{all}");
     }
 
     #[test]
@@ -252,13 +401,14 @@ mod tests {
         let sessions: Vec<SessionInfo> = (1..=30)
             .map(|n| info(n, Some("p"), Some(&format!("s{n}"))))
             .collect();
-        let r = rows(&sessions, &[]);
         let cur = SessionId::from_u128(30);
-        let l = lines(
-            &r,
+        let l = home(
+            &sessions,
+            &[],
+            None,
             Some(cur),
             SessionId::from_u128(1),
-            36,
+            60,
             10,
             &Theme::default(),
         );

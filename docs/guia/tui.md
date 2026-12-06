@@ -232,48 +232,51 @@ la barra va entera.
   sesiones aparece como `◇ pausada`.
 - La línea de estado dice `◇ pausado: decide`.
 
-## Proyectos y sesiones (`ctrl-s`)
+## Inicio: proyectos, agentes y lo que te espera (`ctrl-s`)
 
-`ctrl-s` abre a la izquierda la lista de tus proyectos y, bajo cada uno, sus
-sesiones (la más reciente arriba), con su estado:
+`ctrl-s` abre el **Inicio** en lugar de la conversación (en la cabecera se
+marca la pestaña 4 Sesiones). Sirve para ver de un vistazo qué pasa en todos
+tus proyectos y atender lo urgente sin entrar sesión por sesión:
 
 ```text
-api
-› ○ agrega el endpoint de reembolsos
-  ● refactor del cliente http
-
-pagos
-  ◆ arregla el test de pagos
-      esperando aprobación
-  ⏸ sube la cobertura
-      en espera
-
-sin proyecto
-  · sesión 4F2K9Q
+╭ Inicio ─────────────────────────────────────────────────────────────────╮
+│ Agentes trabajando  ● ● ○  2 de 3 · 1 en fila                           │
+│ Te esperan   1                                                          │
+│   ◆ pagos · arregla el test de pagos — pide permiso                     │
+│ Últimas 24 h  12 turnos · 1,2M entrada · 40,0k salida                   │
+│                                                                         │
+│  api   /repos/api  ⎇ main                                               │
+│ › agrega el endpoint de reembolsos           quieta  lista para un mensaje │
+│   refactor del cliente http              trabajando  Merlin está en ello │
+│                                                                         │
+│  pagos   /repos/pagos  ⎇ feat/12                                        │
+│   arregla el test de pagos                te espera  pide permiso       │
+│   sube la cobertura                         en fila  espera un lugar libre │
+╰ ↑↓ elige · Enter abre · n sesión nueva · Esc vuelve ────────────────────╯
 ```
 
-| Marca | Estado |
-| --- | --- |
-| `●` | En curso: el agente está trabajando. |
-| `◆` | Espera que apruebes una tool (en amarillo, con el aviso debajo). |
-| `◇` | Pausada por la ventana de trabajo: espera que decidas si amplía o termina. |
-| `⏸` | En espera de lugar: ya trabajan todos los agentes permitidos ([configuracion.md](configuracion.md)). |
-| `○` | Lista para tu próximo mensaje. |
-| `·` | Sin agente: es de antes de reiniciar el daemon; se puede ver, no continuar. |
-
+- **Agentes trabajando:** cuántos lugares están ocupados de los que permite
+  `max-agents` ([configuracion.md](configuracion.md)) y cuántos turnos esperan
+  en fila.
+- **Te esperan:** las sesiones con un permiso o una pausa sin responder, en
+  ámbar. La cabecera también lo avisa («4 Sesiones 1 te espera») aunque
+  estés en otra sesión.
+- **Últimas 24 h:** turnos terminados y tokens en todas tus sesiones. Son las
+  últimas 24 horas, no el día del calendario.
+- **Cada proyecto** con su carpeta y su rama de git, y sus sesiones (la más
+  reciente arriba) con una etiqueta: `trabajando`, `te espera`, `pausada`,
+  `en fila` o `quieta`. Una sesión de antes de reiniciar el daemon queda
+  `quieta` y atenuada: se puede ver, no continuar.
 - `›` marca la sesión que estás viendo.
-- `↑` / `↓` mueven el cursor y `Enter` pasa a esa sesión: ves su historia
-  y lo que llega en vivo, y puedes aprobar, cancelar o escribirle. Lo que
-  tenías escrito en la caja se queda.
-- `Esc` o `ctrl-s` cierran la lista. Las letras siguen escribiendo en la
-  caja.
-- La lista se actualiza sola cuando una sesión empieza, termina, pregunta o
-  entra en espera. No guarda nada propio: al reabrir la TUI se arma de
-  nuevo con lo que dice el daemon.
-- Aparecen también los proyectos registrados que aún no tienen sesiones
-  ([proyectos.md](proyectos.md)).
-- Con la terminal de menos de 100 columnas, la lista se dibuja encima de la
-  conversación en vez de al lado.
+- `↑` / `↓` eligen y `Enter` abre esa sesión: ves su historia y lo que llega
+  en vivo, y puedes aprobar, cancelar o escribirle. Lo que tenías escrito en
+  la caja se queda.
+- `n` (con la caja vacía) abre una **sesión nueva** en el proyecto de la
+  sesión elegida y pasa a ella.
+- `Esc` o `ctrl-s` vuelven a la conversación.
+- Se actualiza sola cuando una sesión empieza, termina, pregunta o entra en
+  espera, sin gastar CPU mientras nada cambia. Aparecen también los
+  proyectos registrados que aún no tienen sesiones ([proyectos.md](proyectos.md)).
 
 ## El panel (`ctrl-p`)
 
@@ -361,7 +364,7 @@ la TUI te lo recuerda, y la ayuda (`?`) también.
 | `?` | Ayuda con todas las teclas (con la caja vacía). |
 | `ctrl-t` | Despliega o pliega el pensamiento. |
 | `ctrl-p` | Abre o cierra el panel de tiempos, tokens y archivos. |
-| `ctrl-s` | Abre o cierra la lista de proyectos y sesiones; con ella abierta, `↑`/`↓` eligen y `Enter` cambia de sesión. |
+| `ctrl-s` | Abre o cierra el Inicio; con él abierto, `↑`/`↓` eligen, `Enter` cambia de sesión y `n` abre una nueva. |
 | `PgUp` / `PgDn`, `shift-↑` / `shift-↓` | Sube o baja por la conversación. |
 | `End` | Con la caja vacía, vuelve al final y sigue lo que va llegando. |
 | `ctrl-d` | Cambia entre frases simples y detalle técnico; queda guardado. |

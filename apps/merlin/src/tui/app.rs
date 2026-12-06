@@ -15,7 +15,7 @@ use merlin_domain::Project;
 use merlin_domain::SessionId;
 use merlin_domain::settings::{self, Detail};
 use merlin_ports::Offset;
-use merlin_protocol::wire::{ClientMsg, ServerMsg, SessionInfo};
+use merlin_protocol::wire::{ClientMsg, Overview, ServerMsg, SessionInfo};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout as Split, Position, Rect};
@@ -66,6 +66,12 @@ pub struct App {
     panel: bool,
     /// Las sesiones y los proyectos, como los manda el daemon.
     sessions: Vec<SessionInfo>,
+    /// Agentes y consumo reciente (inicio).
+    overview: Option<Overview>,
+    /// Se pidió una sesión nueva desde el inicio: al llegar, se abre.
+    awaiting_new: bool,
+    /// La sesión a la que hay que pasar (la toma el bucle).
+    switch: Option<SessionId>,
     projects: Vec<Project>,
     /// El selector de sesiones (`ctrl-s`) está abierto, con su cursor.
     picker: Option<Option<SessionId>>,
@@ -105,6 +111,9 @@ impl App {
             help: false,
             panel: false,
             sessions: Vec::new(),
+            overview: None,
+            awaiting_new: false,
+            switch: None,
             projects: Vec::new(),
             picker: None,
             scroll: 0,
@@ -150,9 +159,21 @@ impl App {
                 self.conn = Conn::Lagged;
                 return Some(ClientMsg::Subscribe { session, from });
             }
-            ServerMsg::Sessions { sessions } => self.sessions = sessions,
+            ServerMsg::Sessions { sessions, overview } => {
+                self.sessions = sessions;
+                if overview.is_some() {
+                    self.overview = overview;
+                }
+            }
             ServerMsg::Projects { projects } => self.projects = projects,
-            ServerMsg::Error { message } => self.notice = Some(message),
+            ServerMsg::SessionCreated { session } if self.awaiting_new => {
+                self.awaiting_new = false;
+                self.switch = Some(session);
+            }
+            ServerMsg::Error { message } => {
+                self.awaiting_new = false;
+                self.notice = Some(message);
+            }
             _ => {}
         }
         None
@@ -346,6 +367,30 @@ impl App {
             ids.get(i.min(ids.len().saturating_sub(1))).copied()
         };
         match code {
+            KeyCode::Char('n') if self.input.is_empty() => {
+                // En el proyecto de la sesión elegida; si no, en el de ahora.
+                let project = cursor
+                    .and_then(|c| self.sessions.iter().find(|s| s.session == c))
+                    .and_then(|s| s.project.as_deref());
+                let workspace = project
+                    .and_then(|p| self.projects.iter().find(|x| x.name == p))
+                    .map_or_else(
+                        || self.transcript.header.workspace.clone(),
+                        |p| p.root.clone(),
+                    );
+                if workspace.is_empty() {
+                    self.notice = Some("no sé en qué carpeta abrir la sesión".into());
+                    return Some(None);
+                }
+                self.picker = None;
+                self.awaiting_new = true;
+                return Some(Some(Action::Send(ClientMsg::NewSession {
+                    workspace,
+                    model: None,
+                    project: None,
+                    task: None,
+                })));
+            }
             KeyCode::Up => self.picker = Some(moved(-1)),
             KeyCode::Down => self.picker = Some(moved(1)),
             KeyCode::Esc => self.picker = None,
@@ -435,6 +480,11 @@ impl App {
         }
     }
 
+    /// La sesión a la que hay que pasar, si hay una (una nueva que pediste).
+    pub fn take_switch(&mut self) -> Option<SessionId> {
+        self.switch.take()
+    }
+
     pub fn notify(&mut self, msg: String) {
         self.notice = Some(msg);
     }
@@ -486,20 +536,8 @@ impl App {
         f.render_widget(Paragraph::new(self.strip(strip.width)), strip);
         f.render_widget(Paragraph::new(self.status()), foot);
 
-        // El selector: a la izquierda si hay ancho; si no, encima.
-        let (body, picker_area) = match self.picker {
-            None => (body, None),
-            Some(_) if body.width >= WIDE => {
-                let [side, conv] =
-                    Split::horizontal([Constraint::Length(picker::WIDTH), Constraint::Min(1)])
-                        .areas(body);
-                (conv, Some(side))
-            }
-            Some(_) => {
-                let w = picker::WIDTH.min(body.width);
-                (body, Some(Rect::new(body.x, body.y, w, body.height)))
-            }
-        };
+        // El inicio ocupa todo el cuerpo, encima de la conversación.
+        let home_area = self.picker.map(|_| body);
         // El panel: con ancho, al lado y abierto salvo que lo cierres; sin
         // ancho, encima y solo si lo abres.
         let wide = area.width >= WIDE;
@@ -575,31 +613,7 @@ impl App {
         let y = input.y + 1 + u16::try_from(crow - first).unwrap_or(0);
         f.set_cursor_position(Position::new(x, y));
 
-        if let Some(r) = picker_area {
-            let rows = picker::rows(&self.sessions, &self.projects);
-            let inner = usize::from(r.height.saturating_sub(2));
-            clear(f, r, &th);
-            f.render_widget(
-                Paragraph::new(picker::lines(
-                    &rows,
-                    self.picker.flatten(),
-                    self.session,
-                    r.width.saturating_sub(1),
-                    inner,
-                    &th,
-                ))
-                .block(
-                    rounded(&th)
-                        .title(Span::styled(" Sesiones ", th.fill(Role::Files)))
-                        .title_bottom(Line::styled(
-                            format!(" ↑↓ elige · {} abre · {} ", keys::ENTER, keys::ESC),
-                            th.muted(),
-                        )),
-                ),
-                r,
-            );
-        }
-        if let Some(r) = panel_area {
+        if let Some(r) = panel_area.filter(|_| home_area.is_none()) {
             clear(f, r, &th);
             f.render_widget(
                 Paragraph::new(panel::lines(&self.transcript, r.width, &th)).block(
@@ -629,6 +643,35 @@ impl App {
         {
             pause(f, body, p, &th);
         }
+        if let Some(r) = home_area {
+            clear(f, r, &th);
+            let inner = usize::from(r.height.saturating_sub(2));
+            f.render_widget(
+                Paragraph::new(picker::home(
+                    &self.sessions,
+                    &self.projects,
+                    self.overview.as_ref(),
+                    self.picker.flatten(),
+                    self.session,
+                    r.width.saturating_sub(2),
+                    inner,
+                    &th,
+                ))
+                .block(
+                    rounded(&th)
+                        .title(Span::styled(" Inicio ", th.fill(Role::Files)))
+                        .title_bottom(Line::styled(
+                            format!(
+                                " ↑↓ elige · {} abre · n sesión nueva · {} vuelve ",
+                                keys::ENTER,
+                                keys::ESC
+                            ),
+                            th.muted(),
+                        )),
+                ),
+                r,
+            );
+        }
         if self.help {
             help(f, body, &th);
         }
@@ -650,7 +693,8 @@ impl App {
             .iter()
             .enumerate()
         {
-            let st = if i == 0 {
+            let active = if self.picker.is_some() { 3 } else { 0 };
+            let st = if i == active {
                 th.strong().add_modifier(Modifier::UNDERLINED)
             } else {
                 th.muted()
@@ -2804,6 +2848,7 @@ pub(crate) mod tests {
             app.theme = Theme::new(dark, crate::tui::theme::Depth::True);
             app.on_server(ServerMsg::Sessions {
                 sessions: vec![info(1, true), info(2, true), info(3, false)],
+                overview: None,
             });
             let buf = screen(&mut app, 140, 30);
             let s = text_of(&buf);
@@ -3092,5 +3137,47 @@ pub(crate) mod tests {
             "{s}"
         );
         assert!(s.contains("Le dijiste: Explícame"), "{s}");
+    }
+
+    #[test]
+    fn n_abre_una_sesion_nueva_en_el_proyecto_elegido_y_pasa_a_ella() {
+        let mut app = detailed();
+        app.on_server(ServerMsg::Sessions {
+            sessions: vec![info(1, false), info(2, true)],
+            overview: Some(Overview {
+                max_agents: 3,
+                ..Overview::default()
+            }),
+        });
+        app.on_server(ServerMsg::Projects {
+            projects: vec![Project {
+                name: "pagos".into(),
+                root: "/repos/pagos".into(),
+            }],
+        });
+        app.on_key(ctrl('s'));
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(s.contains("╭ Inicio"), "{s}");
+        assert!(
+            s.lines().next().is_some_and(|h| h.contains("4 Sesiones")),
+            "{s}"
+        );
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('n'))),
+            Some(Action::Send(ClientMsg::NewSession {
+                workspace: "/repos/pagos".into(),
+                model: None,
+                project: None,
+                task: None,
+            }))
+        );
+        assert!(app.picker.is_none(), "el inicio se cierra");
+        // Una respuesta que no es la nuestra no cambia nada.
+        assert_eq!(app.take_switch(), None);
+        app.on_server(ServerMsg::SessionCreated {
+            session: SessionId::from_u128(9),
+        });
+        assert_eq!(app.take_switch(), Some(SessionId::from_u128(9)));
+        assert_eq!(app.take_switch(), None);
     }
 }

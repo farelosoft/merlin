@@ -72,6 +72,10 @@ enum ReadJob {
     Config {
         reply: Reply<Vec<(String, String)>>,
     },
+    TurnsSince {
+        since: i64,
+        reply: Reply<Vec<Vec<u8>>>,
+    },
     GetArtifact {
         id: i64,
         offset: usize,
@@ -91,6 +95,16 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    /// Los `TurnFinished` guardados desde `since` (ms Unix), en todas las
+    /// sesiones, tal como están en el store. Usa un índice parcial: cuesta
+    /// lo que haya en ese rato, no el largo de la historia.
+    pub async fn turns_since(&self, since: UnixMillis) -> Result<Vec<Vec<u8>>, PortError> {
+        let (reply, rx) = oneshot::channel();
+        let since = i64::try_from(since.0).unwrap_or(i64::MAX);
+        submit(self.reads.as_ref(), ReadJob::TurnsSince { since, reply })?;
+        answer(rx).await
+    }
+
     /// Abre (o crea) la base en `path` y aplica las migraciones pendientes.
     ///
     /// Falla con `Invalid` si la base tiene un esquema más nuevo que el binario
@@ -453,6 +467,15 @@ fn reader_loop(conn: Connection, jobs: Arc<Mutex<Receiver<ReadJob>>>) {
             }
             ReadJob::Projects { reply } => {
                 let _ = reply.send(projects(&conn));
+            }
+            ReadJob::TurnsSince { since, reply } => {
+                let _ = reply.send(
+                    conn.prepare_cached(
+                        "SELECT payload FROM events WHERE kind = 'TurnFinished' AND ts >= ?1",
+                    )
+                    .and_then(|mut st| st.query_map([since], |r| r.get(0))?.collect())
+                    .map_err(db),
+                );
             }
             ReadJob::Config { reply } => {
                 let _ = reply.send(
