@@ -93,6 +93,13 @@ pub struct PauseOffer {
 pub trait Approver: Send {
     fn approve(&mut self, req: &ApprovalRequest<'_>) -> impl Future<Output = bool> + Send;
 
+    /// La nota que acompañó la última respuesta, si la persona dejó una
+    /// para el modelo (p. ej. «explica por qué antes de pedirlo otra vez»).
+    /// Se pide una vez, justo después de `approve`.
+    fn note(&mut self) -> Option<String> {
+        None
+    }
+
     /// Turno en pausa por la ventana de trabajo: `true` amplía y sigue (si
     /// `offer.extend_to` lo permite), `false` termina. Por defecto termina:
     /// sin un humano que decida, nunca se amplía solo.
@@ -553,6 +560,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 obs,
             )
             .await?;
+            let mut denial_note = None;
             let approved = match decision {
                 Decision::Allow => true,
                 Decision::Deny => false,
@@ -578,17 +586,30 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                         break;
                     };
                     self.session.open_turn_mut()?.resolve_approval(call, ok)?;
-                    self.emit(Event::ApprovalResolved { call, approved: ok }, obs)
-                        .await?;
+                    let note = approver.note().filter(|n| !n.trim().is_empty());
+                    self.emit(
+                        Event::ApprovalResolved {
+                            call,
+                            approved: ok,
+                            note: note.clone(),
+                        },
+                        obs,
+                    )
+                    .await?;
+                    denial_note = note;
                     ok
                 }
             };
             if !approved {
                 let why = if decision == Decision::Deny {
-                    "denegada por la política del repositorio (merlin.toml)"
+                    "denegada por la política del repositorio (merlin.toml)".to_owned()
                 } else {
-                    "el usuario no aprobó esta llamada"
+                    match denial_note.take() {
+                        Some(n) => format!("el usuario no aprobó esta llamada. Te dice: {n}"),
+                        None => "el usuario no aprobó esta llamada".to_owned(),
+                    }
                 };
+                let why = why.as_str();
                 let out = ToolOutput {
                     head: why.to_owned(),
                     artifact: None,

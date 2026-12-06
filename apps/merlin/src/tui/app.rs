@@ -10,7 +10,7 @@ use super::picker;
 use super::render::{Group, Layout, Opts, View, group_at};
 use super::render::{activity_line, duration, tokens, usage};
 use super::theme::{Role, Theme};
-use super::transcript::{Block as Item, Phase, Transcript, Who};
+use super::transcript::{Block as Item, Phase, ToolCard, Transcript, Who};
 use merlin_domain::Project;
 use merlin_domain::SessionId;
 use merlin_domain::settings::{self, Detail};
@@ -19,13 +19,16 @@ use merlin_protocol::wire::{ClientMsg, ServerMsg, SessionInfo};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout as Split, Position, Rect};
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use std::collections::HashSet;
 
 /// Desde este ancho el panel va al lado de la conversación; con menos, encima.
 const WIDE: u16 = 100;
+
+/// La nota que manda «explícame más» al negar.
+pub const EXPLAIN: &str = "Explícame en palabras simples qué quieres hacer y por qué hace falta, antes de pedirlo otra vez.";
 
 /// Desde este ancho la franja del turno dice «¿Quién tiene el turno?».
 const STRIP_LABEL: u16 = 140;
@@ -215,16 +218,25 @@ impl App {
                     return Some(Action::Send(ClientMsg::ListProjects));
                 }
             }
-            KeyCode::Char(c @ ('y' | 'n'))
+            KeyCode::Char(c @ ('s' | 'y' | 'n' | 'e'))
                 if !ctrl && !alt && empty && self.transcript.pending_approval().is_some() =>
             {
                 let call = self.transcript.pending_approval().map(|p| p.call)?;
                 self.notice = None;
                 let session = self.session;
-                return Some(Action::Send(if c == 'y' {
-                    ClientMsg::Approve { session, call }
-                } else {
-                    ClientMsg::Deny { session, call }
+                return Some(Action::Send(match c {
+                    's' | 'y' => ClientMsg::Approve { session, call },
+                    'n' => ClientMsg::Deny {
+                        session,
+                        call,
+                        note: None,
+                    },
+                    // Explícame más: niega y le pide al modelo que explique.
+                    _ => ClientMsg::Deny {
+                        session,
+                        call,
+                        note: Some(EXPLAIN.into()),
+                    },
                 }));
             }
             KeyCode::Char(c @ ('a' | 't'))
@@ -599,6 +611,18 @@ impl App {
                 r,
             );
         }
+        // El permiso, en una ventana encima de la conversación (no tapa la
+        // franja del turno). Con texto en la caja se esconde: las letras
+        // siguen escribiendo.
+        if !self.help
+            && self.picker.is_none()
+            && self.input.is_empty()
+            && let Some(i) = self.transcript.pending_index()
+            && let Some(Item::Tool(card)) = self.transcript.blocks().get(i)
+        {
+            let why = self.transcript.reason_before(i);
+            permission(f, body, card, why, &th);
+        }
         if self.help {
             help(f, body, &th);
         }
@@ -748,10 +772,10 @@ impl App {
             ]
         } else if self.transcript.pending_approval().is_some() && empty {
             vec![
-                (k("y"), "aprueba", Role::Done),
-                (k("n"), "niega", Role::Danger),
+                (k("s"), "sí, esta vez", Role::Done),
+                (k("n"), "no", Role::Danger),
+                (k("e"), "explícame más", Role::Read),
                 (k(ESC), "cancela el turno", Role::Danger),
-                help,
             ]
         } else if self.selected.is_some() {
             vec![
@@ -895,7 +919,10 @@ fn help_rows() -> Vec<(String, String)> {
             format!("{ENTER} (en una tarjeta)"),
             "la despliega o la pliega".into(),
         ),
-        ("y · n".into(), "aprueba o niega (con la caja vacía)".into()),
+        (
+            "s · n · e".into(),
+            "permiso: sí, no o explícame más (caja vacía)".into(),
+        ),
         (ESC.into(), "suelta la tarjeta · cancela el turno".into()),
         (
             format!("PgUp PgDn · {SHIFT_UP_DOWN}"),
@@ -924,6 +951,97 @@ fn help_rows() -> Vec<(String, String)> {
             "sale (el agente sigue en el daemon)".into(),
         ),
     ]
+}
+
+/// La ventana de permiso: qué quiere hacer, el riesgo, por qué y lo
+/// técnico aparte, con tres respuestas grandes.
+fn permission(f: &mut Frame<'_>, area: Rect, c: &ToolCard, why: Option<&str>, th: &Theme) {
+    use super::phrases::{Form, phrase};
+    use super::render::wrap;
+    use merlin_domain::PermissionClass;
+    let w = area.width.saturating_sub(4).clamp(20, 76);
+    let inner = usize::from(w.saturating_sub(4));
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let what = phrase(c, Form::Want).map_or_else(
+        || format!("Quiere usar {}", c.tool),
+        |p| format!("Quiere {p}"),
+    );
+    lines.extend(wrap(&what, inner, th.strong()));
+    // Etiquetas de riesgo: la clase y hasta dónde llega.
+    let mut tags = Vec::new();
+    let mut tag = |text: &str, st: ratatui::style::Style| {
+        tags.push(Span::styled(format!(" {text} "), st));
+        tags.push(Span::raw(" "));
+    };
+    match c.class {
+        PermissionClass::Read => tag("◦ solo lee", th.tint(Role::Read).patch(th.text(Role::Read))),
+        PermissionClass::Write => {
+            tag(
+                "✎ cambia archivos",
+                th.tint(Role::Files).patch(th.text(Role::Files)),
+            );
+        }
+        PermissionClass::Destructive => tag("⚠ Peligroso", th.fill(Role::Danger)),
+    }
+    if c.tool == "shell.net" {
+        tag(
+            "con internet",
+            th.tint(Role::Danger).patch(th.text(Role::Danger)),
+        );
+    } else {
+        tag(
+            "solo dentro del proyecto",
+            th.tint(Role::Done).patch(th.text(Role::Done)),
+        );
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(tags));
+    if let Some(why) = why.map(str::trim).filter(|w| !w.is_empty()) {
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            "Por qué",
+            th.muted().add_modifier(Modifier::BOLD),
+        ));
+        let mut said = wrap(why, inner, Style::default());
+        if said.len() > 4 {
+            said.truncate(4);
+            said.push(Line::styled("…", th.muted()));
+        }
+        lines.extend(said);
+    }
+    lines.push(Line::default());
+    lines.push(Line::styled(
+        "Lo técnico",
+        th.muted().add_modifier(Modifier::BOLD),
+    ));
+    lines.extend(wrap(&format!("{} {}", c.tool, c.target), inner, th.muted()));
+    lines.push(Line::default());
+    lines.push(Line::from(vec![
+        Span::styled(" s  Sí, esta vez ", th.fill(Role::Done)),
+        Span::raw("  "),
+        Span::styled(" n  No ", th.fill(Role::Danger)),
+        Span::raw("  "),
+        Span::styled(" e  Explícame más ", th.fill(Role::Read)),
+    ]));
+    let h = u16::try_from(lines.len() + 2)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let r = Rect::new(
+        area.x + (area.width.saturating_sub(w)) / 2,
+        area.y + area.height.saturating_sub(h),
+        w.min(area.width),
+        h,
+    );
+    clear(f, r, th);
+    f.render_widget(
+        Paragraph::new(lines).block(
+            rounded(th)
+                .border_style(th.text(Role::You))
+                .padding(ratatui::widgets::Padding::horizontal(1))
+                .title(Span::styled(" Merlin te pide permiso ", th.fill(Role::You))),
+        ),
+        r,
+    );
 }
 
 /// Un bloque con borde redondeado.
@@ -1201,7 +1319,11 @@ pub(crate) mod tests {
         );
         assert_eq!(
             app.on_key(key(KeyCode::Char('n'))),
-            Some(Action::Send(ClientMsg::Deny { session: s, call }))
+            Some(Action::Send(ClientMsg::Deny {
+                session: s,
+                call,
+                note: None
+            }))
         );
         // Escribiendo un mensaje, la y es una letra más.
         app.on_key(key(KeyCode::Char('h')));
@@ -1351,6 +1473,7 @@ pub(crate) mod tests {
                 Event::ApprovalResolved {
                     call,
                     approved: true,
+                    note: None,
                 },
             )],
         );
@@ -1493,6 +1616,7 @@ pub(crate) mod tests {
                     Event::ApprovalResolved {
                         call,
                         approved: true,
+                        note: None,
                     },
                 ),
                 (
@@ -1593,7 +1717,7 @@ pub(crate) mod tests {
         );
         let l = now_line(&mut app, 35_000);
         assert!(
-            l.ends_with("esperando tu aprobación · fs.read (y/n) · 5,0 s"),
+            l.ends_with("esperando tu aprobación · fs.read (s/n/e) · 5,0 s"),
             "{l}"
         );
 
@@ -1606,6 +1730,7 @@ pub(crate) mod tests {
                     Event::ApprovalResolved {
                         call: b,
                         approved: true,
+                        note: None,
                     },
                 ),
                 (36_200, finished(b)),
@@ -1669,6 +1794,7 @@ pub(crate) mod tests {
                     Event::ApprovalResolved {
                         call: a,
                         approved: false,
+                        note: None,
                     },
                 ),
                 (9, finished(a)),
@@ -2016,7 +2142,7 @@ pub(crate) mod tests {
             s.lines().rev().nth(1).unwrap_or_default().to_owned()
         };
         let mut app = pidiendo_aprobacion();
-        assert!(hint(&mut app).contains("y aprueba · n niega · Esc cancela"));
+        assert!(hint(&mut app).contains("s sí, esta vez · n no · e explícame más · Esc cancela"));
         typed(&mut app, "h");
         assert!(hint(&mut app).contains(&format!("{} nueva línea", keys::ALT_ENTER)));
         let mut app = con_tres_tools();
@@ -2748,5 +2874,122 @@ pub(crate) mod tests {
         }
         let s = text_of(&screen(&mut app, 99, 20));
         assert!(s.contains("✓ jira.crear"), "{s}");
+    }
+
+    fn asking(class: PermissionClass, tool: &str, args: &str) -> App {
+        let mut app = App::new(SessionId::from_u128(1));
+        let events = vec![
+            Event::TurnStarted {
+                turn: TurnId::new(1),
+                prompt: "limpia".into(),
+            },
+            Event::ModelResponded {
+                turn: TurnId::new(1),
+                step: 1,
+                content: vec![text("Hay archivos viejos en target que ocupan 3 GB.")],
+                stop: StopReason::ToolUse,
+                usage: Usage::default(),
+            },
+            Event::ToolCallProposed {
+                turn: TurnId::new(1),
+                call: ToolCallId::new(1),
+                tool_use_id: "u".into(),
+                tool: tool.into(),
+                class,
+                args_json: args.into(),
+                paths: vec![],
+                decision: Decision::Ask,
+            },
+        ];
+        for f in frames(events) {
+            app.on_server(ServerMsg::Event(f));
+        }
+        app
+    }
+
+    #[test]
+    fn la_ventana_de_permiso_dice_que_por_que_y_el_riesgo() {
+        let mut app = asking(
+            PermissionClass::Destructive,
+            "shell.net",
+            r#"{"command":"rm -rf target"}"#,
+        );
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(s.contains("Merlin te pide permiso"), "{s}");
+        assert!(
+            s.contains("Quiere correr con internet: rm -rf target"),
+            "{s}"
+        );
+        assert!(
+            s.contains("⚠ Peligroso") && s.contains("con internet"),
+            "{s}"
+        );
+        assert!(s.contains("Por qué"), "{s}");
+        assert!(s.contains("Hay archivos viejos en target"), "{s}");
+        assert!(
+            s.contains("Lo técnico") && s.contains("shell.net $ rm -rf target"),
+            "{s}"
+        );
+        assert!(
+            s.contains("s  Sí, esta vez") && s.contains("e  Explícame más"),
+            "{s}"
+        );
+        // La franja del turno sigue a la vista.
+        assert!(s.lines().nth(1).is_some_and(|l| l.contains("Tú")), "{s}");
+        // Escribiendo, la ventana se aparta.
+        typed(&mut app, "x");
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(!s.contains("Merlin te pide permiso"), "{s}");
+    }
+
+    #[test]
+    fn s_aprueba_n_niega_y_e_pide_que_explique() {
+        let session = SessionId::from_u128(1);
+        let call = ToolCallId::new(1);
+        let mut app = asking(
+            PermissionClass::Write,
+            "shell",
+            r#"{"command":"cargo test"}"#,
+        );
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('s'))),
+            Some(Action::Send(ClientMsg::Approve { session, call }))
+        );
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('n'))),
+            Some(Action::Send(ClientMsg::Deny {
+                session,
+                call,
+                note: None
+            }))
+        );
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('e'))),
+            Some(Action::Send(ClientMsg::Deny {
+                session,
+                call,
+                note: Some(EXPLAIN.into())
+            }))
+        );
+        // La negación con nota queda en la tarjeta.
+        app.on_server(ServerMsg::Event(EventFrame {
+            session,
+            offset: Offset(10),
+            ts: UnixMillis(10),
+            kind: "ApprovalResolved".into(),
+            payload: Event::ApprovalResolved {
+                call,
+                approved: false,
+                note: Some(EXPLAIN.into()),
+            }
+            .encode()
+            .expect("encode"),
+        }));
+        let s = text_of(&screen(&mut app, 99, 30));
+        assert!(
+            s.contains("No le diste permiso para correr: cargo test"),
+            "{s}"
+        );
+        assert!(s.contains("Le dijiste: Explícame"), "{s}");
     }
 }

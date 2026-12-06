@@ -44,7 +44,11 @@ const NOT_LIVE: &str = "sesión sin agente vivo en este daemon";
 
 /// La aprobación que espera respuesta en una sesión (como mucho una: el
 /// agente pregunta de a una llamada).
-type Waiting = Arc<Mutex<Option<(ToolCallId, oneshot::Sender<bool>)>>>;
+/// La respuesta a una aprobación: si se aprueba y, al negar, una nota
+/// opcional para el modelo.
+type Reply = (bool, Option<String>);
+
+type Waiting = Arc<Mutex<Option<(ToolCallId, oneshot::Sender<Reply>)>>>;
 
 /// El botón de cancelar del turno en curso; `None` entre turnos.
 type CancelSlot = Arc<Mutex<Option<oneshot::Sender<()>>>>;
@@ -151,7 +155,13 @@ impl Sessions {
 
     /// Responde la aprobación pendiente de `call`. Solo la primera respuesta
     /// cuenta: después ya no está pendiente y es un error.
-    pub fn resolve(&self, s: SessionId, call: ToolCallId, approved: bool) -> Result<(), String> {
+    pub fn resolve(
+        &self,
+        s: SessionId,
+        call: ToolCallId,
+        approved: bool,
+        note: Option<String>,
+    ) -> Result<(), String> {
         let waiting = self
             .lock()
             .get(&s)
@@ -160,7 +170,7 @@ impl Sessions {
         let mut slot = waiting.lock().unwrap_or_else(PoisonError::into_inner);
         match slot.take() {
             Some((pending, tx)) if pending == call => tx
-                .send(approved)
+                .send((approved, note))
                 .map_err(|_| "la sesión ya terminó".to_owned()),
             other => {
                 *slot = other;
@@ -290,7 +300,7 @@ async fn run<B: Backend>(
         busy,
     } = parts;
     let id = agent.session_id();
-    let mut approver = RemoteApprover(Arc::clone(&obs.answer), Arc::clone(&obs.pause_answer));
+    let mut approver = RemoteApprover(Arc::clone(&obs.answer), Arc::clone(&obs.pause_answer), None);
     while let Some(text) = rx.recv().await {
         let (button, mut pressed) = oneshot::channel();
         *cancel.lock().unwrap_or_else(PoisonError::into_inner) = Some(button);
@@ -364,11 +374,11 @@ fn set_queued(queued: &Queue, obs: &HubObserver, waiting: Option<wire::Waiting>)
 }
 
 /// Donde el observer deja, para el approver, la respuesta por llegar.
-type Answer = Arc<Mutex<Option<(ToolCallId, oneshot::Receiver<bool>)>>>;
+type Answer = Arc<Mutex<Option<(ToolCallId, oneshot::Receiver<Reply>)>>>;
 
 /// Espera la respuesta de un cliente a la pregunta (o a la pausa) que
 /// registró el observer.
-struct RemoteApprover(Answer, PauseAnswer);
+struct RemoteApprover(Answer, PauseAnswer, Option<String>);
 
 impl Approver for RemoteApprover {
     async fn approve(&mut self, req: &ApprovalRequest<'_>) -> bool {
@@ -386,7 +396,13 @@ impl Approver for RemoteApprover {
         };
         // Sin plazo: espera a que alguien responda. Solo falla si la sesión
         // se desarma, y entonces nadie aprobó.
-        rx.await.unwrap_or(false)
+        let (approved, note) = rx.await.unwrap_or((false, None));
+        self.2 = note;
+        approved
+    }
+
+    fn note(&mut self) -> Option<String> {
+        self.2.take()
     }
 
     /// Sin plazo, como las aprobaciones: el turno espera al humano y nunca

@@ -156,12 +156,16 @@ async fn command<B: Backend>(
         }
         ClientMsg::Approve { session, call } => state
             .sessions
-            .resolve(session, call, true)
+            .resolve(session, call, true, None)
             .err()
             .map(|e| error(&e)),
-        ClientMsg::Deny { session, call } => state
+        ClientMsg::Deny {
+            session,
+            call,
+            note,
+        } => state
             .sessions
-            .resolve(session, call, false)
+            .resolve(session, call, false, note)
             .err()
             .map(|e| error(&e)),
         ClientMsg::Cancel { session } => state.sessions.cancel(session).err().map(|e| error(&e)),

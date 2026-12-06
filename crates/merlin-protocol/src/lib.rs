@@ -78,6 +78,9 @@ pub enum Event {
     ApprovalResolved {
         call: ToolCallId,
         approved: bool,
+        /// Lo que la persona le dice al modelo al negar («explícame más»).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     ToolCallFinished {
         call: ToolCallId,
@@ -219,7 +222,8 @@ mod tests {
             ev,
             Event::ApprovalResolved {
                 call: ToolCallId::new(3),
-                approved: true
+                approved: true,
+                note: None,
             }
         );
         assert!(Event::decode(b"{}").is_err());
