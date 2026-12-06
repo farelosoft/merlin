@@ -102,6 +102,30 @@ correr comandos), su tarjeta muestra la tool, su clase (`write`,
 - Si el daemon rechaza algo (por ejemplo, responder una pregunta que ya se
   respondió), el aviso aparece arriba en rojo y la TUI sigue igual.
 
+## Pausa por la ventana de trabajo
+
+Cuando el contexto llega al 85 % de la ventana de trabajo
+([configuracion.md](configuracion.md)), el turno **se pausa** antes de
+seguir y te pregunta:
+
+```text
+⏸ pausa: el contexto llegó al 90 % de la ventana de trabajo (180,0k de 200,0k tokens)
+  a amplía a 400,0k: cada paso más reenvía 180,0k tokens o más · t termina el turno (sigue en una sesión nueva)
+```
+
+- `a` **amplía**: la ventana se duplica (sin pasar la del modelo) y el turno
+  sigue desde donde estaba. Cada paso de ahí en adelante reenvía al menos
+  esos tokens: es una excepción consciente, no la regla.
+- `t` **termina** el turno sin error. Lo que el agente había pedido hacer no
+  corre. Para seguir con la tarea, abre una sesión nueva (`merlin`).
+- `Esc` cancela el turno, como siempre.
+- `a` y `t` solo deciden con la caja de texto vacía; escribiendo, son letras.
+- Si la ventana ya es la del modelo, no hay a dónde ampliar: solo queda `t`.
+- Nadie amplía solo: si cierras la TUI, la pausa espera. Al volver (o desde
+  otra terminal) la ves igual y la puedes resolver. En el selector de
+  sesiones aparece como `◇ pausada`.
+- La línea de estado dice `◇ pausado: decide`.
+
 ## Proyectos y sesiones (`ctrl-s`)
 
 `ctrl-s` abre a la izquierda la lista de tus proyectos y, bajo cada uno, sus
@@ -126,6 +150,7 @@ sin proyecto
 | --- | --- |
 | `●` | En curso: el agente está trabajando. |
 | `◆` | Espera que apruebes una tool (en amarillo, con el aviso debajo). |
+| `◇` | Pausada por la ventana de trabajo: espera que decidas si amplía o termina. |
 | `⏸` | En espera de lugar: ya trabajan todos los agentes permitidos ([configuracion.md](configuracion.md)). |
 | `○` | Lista para tu próximo mensaje. |
 | `·` | Sin agente: es de antes de reiniciar el daemon; se puede ver, no continuar. |
@@ -207,6 +232,7 @@ derecha, sin reacomodar el texto de debajo: ciérralo con `ctrl-p` para leer.
 | `↑` / `↓` | Con la caja vacía, recorren los mensajes que enviaste en la sesión. Con varias líneas, mueven el cursor entre ellas. |
 | `Tab` / `shift-Tab` | Recorren las tarjetas de tools. |
 | `y` / `n` | Aprueba o niega la tool que espera permiso (con la caja de texto vacía). |
+| `a` / `t` | En una pausa por la ventana de trabajo, amplía o termina (con la caja vacía). |
 | `Esc` | Suelta la tarjeta elegida; si no hay, cancela el turno en curso o saca de la cola el que espera lugar. |
 | `?` | Ayuda con todas las teclas (con la caja vacía). |
 | `ctrl-t` | Despliega o pliega el pensamiento. |

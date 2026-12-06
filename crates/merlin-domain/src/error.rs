@@ -21,6 +21,8 @@ pub enum DomainError {
     },
     #[error("el turno tiene {0} tool calls sin terminar")]
     PendingToolCalls(usize),
+    #[error("el turno {0} está en pausa: primero hay que decidir si sigue")]
+    TurnPaused(TurnId),
     #[error("presupuesto de contexto inválido: {0}")]
     InvalidBudget(&'static str),
 }

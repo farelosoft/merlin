@@ -245,8 +245,32 @@ pub const TOOL: &str = "escribir";
 
 /// Paso del modelo cuando el turno es de tool: pedirla o, con su resultado,
 /// responder lo que vio. `None` para el camino con compuerta.
+/// Mensaje que hace que el modelo pida la tool de escritura con un
+/// contexto de 180k tokens: pasa el 85 % de la ventana de trabajo por
+/// defecto (200k) y el turno se pausa.
+pub const LLENA: &str = "llena el contexto";
+
 fn tool_step(req: &ModelRequest) -> Option<ModelResponse> {
     let last = req.messages.last()?;
+    let full = last
+        .content
+        .iter()
+        .any(|c| matches!(c, Content::Text { text, .. } if text == LLENA));
+    if full {
+        return Some(ModelResponse {
+            content: vec![Content::ToolUse {
+                id: "u1".into(),
+                name: TOOL.into(),
+                input_json: "{}".into(),
+                signature: None,
+            }],
+            stop: StopReason::ToolUse,
+            usage: Usage {
+                input: 180_000,
+                ..Usage::default()
+            },
+        });
+    }
     let (content, stop) = last.content.iter().find_map(|c| match c {
         Content::ToolResult { content, .. } => Some((
             Content::Text {

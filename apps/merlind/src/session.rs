@@ -52,6 +52,11 @@ type CancelSlot = Arc<Mutex<Option<oneshot::Sender<()>>>>;
 /// El turno que espera lugar, si hay uno.
 type Queue = Arc<Mutex<Option<wire::Waiting>>>;
 
+/// La pausa por la ventana de trabajo que espera respuesta (como mucho una).
+type PauseWait = Arc<Mutex<Option<oneshot::Sender<bool>>>>;
+/// Donde el observer deja, para el approver, la respuesta a la pausa.
+type PauseAnswer = Arc<Mutex<Option<oneshot::Receiver<bool>>>>;
+
 /// Lo que el daemon guarda de cada sesión viva.
 #[derive(Debug)]
 struct Handle {
@@ -61,6 +66,7 @@ struct Handle {
     queued: Queue,
     /// Tiene un turno corriendo.
     busy: Arc<AtomicBool>,
+    pause: PauseWait,
 }
 
 /// Cómo está una sesión viva, para la lista de sesiones.
@@ -69,6 +75,7 @@ pub struct Status {
     pub running: bool,
     pub approval: bool,
     pub queued: bool,
+    pub paused: bool,
 }
 
 /// Sesiones con agente vivo en este daemon.
@@ -96,7 +103,28 @@ impl Sessions {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .is_some(),
+            paused: h
+                .pause
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some(),
         })
+    }
+
+    /// Responde la pausa del turno: la primera respuesta cuenta.
+    pub fn resolve_pause(&self, s: SessionId, extend: bool) -> Result<(), String> {
+        let wait = self
+            .lock()
+            .get(&s)
+            .map(|h| Arc::clone(&h.pause))
+            .ok_or(NOT_LIVE)?;
+        let tx = wait
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or("la sesión no tiene un turno en pausa")?;
+        tx.send(extend)
+            .map_err(|_| "la sesión no tiene un turno en pausa".to_owned())
     }
 
     /// El turno de la sesión que espera lugar, si hay uno.
@@ -196,6 +224,8 @@ pub async fn create<B: Backend>(
         turn: None,
         approval: Arc::clone(&approval),
         answer: Answer::default(),
+        pause: PauseWait::default(),
+        pause_answer: PauseAnswer::default(),
         changes: state.changes.clone(),
     };
     // Ventana de trabajo (ADR-0008): la del repo o la global.
@@ -234,6 +264,7 @@ pub async fn create<B: Backend>(
             cancel: Arc::clone(&cancel),
             queued: Arc::clone(&queued),
             busy: Arc::clone(&busy),
+            pause: Arc::clone(&obs.pause),
         },
     );
     state.touch();
@@ -259,7 +290,7 @@ async fn run<B: Backend>(
         busy,
     } = parts;
     let id = agent.session_id();
-    let mut approver = RemoteApprover(Arc::clone(&obs.answer));
+    let mut approver = RemoteApprover(Arc::clone(&obs.answer), Arc::clone(&obs.pause_answer));
     while let Some(text) = rx.recv().await {
         let (button, mut pressed) = oneshot::channel();
         *cancel.lock().unwrap_or_else(PoisonError::into_inner) = Some(button);
@@ -335,8 +366,9 @@ fn set_queued(queued: &Queue, obs: &HubObserver, waiting: Option<wire::Waiting>)
 /// Donde el observer deja, para el approver, la respuesta por llegar.
 type Answer = Arc<Mutex<Option<(ToolCallId, oneshot::Receiver<bool>)>>>;
 
-/// Espera la respuesta de un cliente a la pregunta que registró el observer.
-struct RemoteApprover(Answer);
+/// Espera la respuesta de un cliente a la pregunta (o a la pausa) que
+/// registró el observer.
+struct RemoteApprover(Answer, PauseAnswer);
 
 impl Approver for RemoteApprover {
     async fn approve(&mut self, req: &ApprovalRequest<'_>) -> bool {
@@ -356,6 +388,19 @@ impl Approver for RemoteApprover {
         // se desarma, y entonces nadie aprobó.
         rx.await.unwrap_or(false)
     }
+
+    /// Sin plazo, como las aprobaciones: el turno espera al humano y nunca
+    /// amplía solo (ADR-0008).
+    async fn extend(&mut self, _: &merlin_core::PauseOffer) -> bool {
+        let rx = self.1.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match rx {
+            Some(rx) => rx.await.unwrap_or(false),
+            None => {
+                log("pausa sin registrar");
+                false
+            }
+        }
+    }
 }
 
 /// Publica en el canal de la sesión cada evento guardado y cada delta, y
@@ -366,6 +411,8 @@ struct HubObserver {
     turn: Option<TurnId>,
     approval: Waiting,
     answer: Answer,
+    pause: PauseWait,
+    pause_answer: PauseAnswer,
     changes: tokio::sync::watch::Sender<u64>,
 }
 
@@ -386,6 +433,14 @@ impl HubObserver {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         self.answer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.pause
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.pause_answer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
@@ -412,7 +467,19 @@ impl Observer for HubObserver {
                 self.await_answer(*call);
                 crate::touch(&self.changes);
             }
-            Event::ApprovalResolved { .. } | Event::TurnFinished { .. } => {
+            Event::TurnPaused { .. } => {
+                // La espera existe antes de que nadie vea la pregunta.
+                let (tx, rx) = oneshot::channel();
+                *self.pause.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+                *self
+                    .pause_answer
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(rx);
+                crate::touch(&self.changes);
+            }
+            Event::ApprovalResolved { .. }
+            | Event::TurnFinished { .. }
+            | Event::PauseResolved { .. } => {
                 crate::touch(&self.changes);
             }
             _ => {}

@@ -63,6 +63,13 @@ pub fn state(s: &SessionInfo) -> (&'static str, &'static str, Style) {
     if !s.live {
         return ("·", "sin agente", Style::new().add_modifier(Modifier::DIM));
     }
+    if s.paused {
+        return (
+            "◇",
+            "pausada: decide si sigue",
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        );
+    }
     if s.approval {
         return (
             "◆",
@@ -131,7 +138,7 @@ pub fn lines(
                 }
                 out.push(line);
                 // El estado, en palabras, debajo de las que piden algo.
-                if s.approval || s.queued {
+                if s.approval || s.queued || s.paused {
                     out.push(Line::styled(format!("      {what}"), st));
                 } else if !s.live && here {
                     out.push(Line::styled(format!("      {what}"), dim));
@@ -178,6 +185,7 @@ mod tests {
             queued: false,
             running: false,
             approval: false,
+            paused: false,
             title: title.map(Into::into),
             project: project.map(Into::into),
             task: None,
@@ -232,6 +240,8 @@ mod tests {
         assert_eq!(state(&s).0, "⏸");
         s.approval = true;
         assert_eq!(state(&s).1, "esperando aprobación");
+        s.paused = true;
+        assert_eq!(state(&s).0, "◇");
         s.live = false;
         assert_eq!(state(&s).1, "sin agente");
     }

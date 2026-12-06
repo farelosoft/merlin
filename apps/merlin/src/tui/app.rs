@@ -198,6 +198,23 @@ impl App {
                     ClientMsg::Deny { session, call }
                 }));
             }
+            KeyCode::Char(c @ ('a' | 't'))
+                if !ctrl && !alt && empty && self.transcript.pending_pause().is_some() =>
+            {
+                let can_extend = self
+                    .transcript
+                    .pending_pause()
+                    .is_some_and(|p| p.extend_to.is_some());
+                if c == 'a' && !can_extend {
+                    self.notice = Some("ya es la ventana del modelo: solo queda t".into());
+                    return None;
+                }
+                self.notice = None;
+                return Some(Action::Send(ClientMsg::ResolvePause {
+                    session: self.session,
+                    extend: c == 'a',
+                }));
+            }
             KeyCode::Char('?') if !ctrl && !alt && empty => self.help = true,
             // Salto de línea sin enviar: alt-Enter, o ctrl-j (lo que mandan
             // muchas terminales con shift-Enter).
@@ -561,7 +578,9 @@ impl App {
     /// Las 2–3 teclas que sirven ahora, en el borde de la caja.
     fn hint(&self) -> &'static str {
         let empty = self.input.is_empty();
-        if self.transcript.pending_approval().is_some() && empty {
+        if self.transcript.pending_pause().is_some() && empty {
+            " a amplía · t termina · Esc cancela el turno · ? ayuda "
+        } else if self.transcript.pending_approval().is_some() && empty {
             " y aprueba · n niega · Esc cancela el turno · ? ayuda "
         } else if self.selected.is_some() {
             " Enter despliega o pliega · Tab/shift-Tab otra tool · Esc vuelve "
@@ -598,6 +617,13 @@ impl App {
             Phase::Failed => ("✗ falló", Style::new().fg(Color::Red)),
             Phase::Interrupted => ("⚠ interrumpido", Style::new().fg(Color::Red)),
             Phase::Queued => ("⏸ en espera", Style::new().fg(Color::Cyan)),
+            Phase::Paused => (
+                "◇ pausado: decide",
+                Style::new()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
         };
         let mut spans = vec![Span::styled(label, style)];
         if let Some(start) = st.turn_started.filter(|_| t.phase() != Phase::Interrupted) {
@@ -697,6 +723,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "ctrl-p",
         "abre o cierra el panel de tiempos, tokens y archivos",
+    ),
+    (
+        "a · t",
+        "en pausa por la ventana: amplía o termina (caja vacía)",
     ),
     (
         "ctrl-s",
@@ -2101,6 +2131,106 @@ pub(crate) mod tests {
             s.contains("⚠ la ventana de trabajo pedida (2000000 tokens) supera la del modelo"),
             "{s}"
         );
+    }
+
+    fn paused_app(extend_to: Option<u32>) -> App {
+        let mut app = App::new(SessionId::from_u128(1));
+        timed(
+            &mut app,
+            vec![
+                (1, started(Some(200_000), None)),
+                (
+                    2,
+                    Event::TurnStarted {
+                        turn: TurnId::new(1),
+                        prompt: "p".into(),
+                    },
+                ),
+                (3, responded(1, 180_000, 0, 10)),
+                (
+                    3,
+                    Event::TurnPaused {
+                        turn: TurnId::new(1),
+                        used: 180_000,
+                        window: 200_000,
+                        extend_to,
+                    },
+                ),
+            ],
+        );
+        app
+    }
+
+    #[test]
+    fn la_pausa_se_ve_y_a_amplia_o_t_termina() {
+        let s = SessionId::from_u128(1);
+        let mut app = paused_app(Some(400_000));
+        assert!(status_of(&mut app).starts_with("◇ pausado: decide"));
+        let all = text_of(&screen(&mut app, 120, 16));
+        assert!(
+            all.contains("⏸ pausa: el contexto llegó al 90 % de la ventana de trabajo (180,0k de 200,0k tokens)"),
+            "{all}"
+        );
+        assert!(
+            all.contains("a amplía a 400,0k: cada paso más reenvía 180,0k tokens o más"),
+            "{all}"
+        );
+        assert!(all.contains("a amplía · t termina · Esc cancela"), "{all}");
+        assert!(
+            now_line(&mut app, 5)
+                .contains("ventana de trabajo al 90 %: a amplía a 400,0k · t termina")
+        );
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('a'))),
+            Some(Action::Send(ClientMsg::ResolvePause {
+                session: s,
+                extend: true
+            }))
+        );
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('t'))),
+            Some(Action::Send(ClientMsg::ResolvePause {
+                session: s,
+                extend: false
+            }))
+        );
+        // Escribiendo, son letras.
+        typed(&mut app, "esta");
+        assert_eq!(app.input.text(), "esta");
+    }
+
+    #[test]
+    fn la_decision_cierra_la_pausa_y_sube_la_ventana() {
+        let mut app = paused_app(Some(400_000));
+        timed(
+            &mut app,
+            vec![(
+                9,
+                Event::PauseResolved {
+                    turn: TurnId::new(1),
+                    extend_to: Some(400_000),
+                },
+            )],
+        );
+        assert!(app.transcript.pending_pause().is_none());
+        let s = status_of(&mut app);
+        assert!(s.starts_with("● "), "{s}");
+        assert!(s.contains("ventana 45 % de 400,0k"), "{s}");
+        let all = text_of(&screen(&mut app, 120, 16));
+        assert!(all.contains("└ ampliada a 400,0k"), "{all}");
+        assert_eq!(app.on_key(key(KeyCode::Char('a'))), None);
+        assert_eq!(app.input.text(), "a", "sin pausa, a es una letra");
+    }
+
+    #[test]
+    fn con_la_ventana_del_modelo_a_no_amplia() {
+        let mut app = paused_app(None);
+        let all = text_of(&screen(&mut app, 120, 16));
+        assert!(all.contains("ya es la ventana del modelo"), "{all}");
+        assert_eq!(app.on_key(key(KeyCode::Char('a'))), None);
+        assert!(app.input.is_empty());
+        let all = text_of(&screen(&mut app, 120, 16));
+        assert!(all.contains("solo queda t"), "{all}");
     }
 
     /// `cargo test --release -p merlin bench_ -- --ignored --nocapture`

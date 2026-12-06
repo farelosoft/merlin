@@ -94,6 +94,26 @@ pub enum Event {
         state: TurnState,
         usage: Usage,
     },
+    /// El contexto llegó al 85 % de la ventana de trabajo (ADR-0008): el
+    /// turno se detiene y ofrece seguir o terminar. Sin su
+    /// `PauseResolved`, la oferta sigue pendiente (un cliente que llega
+    /// tarde la ve en el replay).
+    TurnPaused {
+        turn: TurnId,
+        /// Tokens de entrada del último paso.
+        used: u64,
+        /// La ventana de trabajo en ese momento.
+        window: u32,
+        /// A cuánto subiría con Ampliar; `None` si ya es la del modelo y
+        /// solo queda Terminar.
+        extend_to: Option<u32>,
+    },
+    /// La decisión: con `extend_to` el turno sigue con esa ventana; sin él,
+    /// termina (sin error) y conviene abrir una sesión nueva.
+    PauseResolved {
+        turn: TurnId,
+        extend_to: Option<u32>,
+    },
 }
 
 impl Event {
@@ -109,6 +129,8 @@ impl Event {
             Event::ApprovalResolved { .. } => "ApprovalResolved",
             Event::ToolCallFinished { .. } => "ToolCallFinished",
             Event::TurnFinished { .. } => "TurnFinished",
+            Event::TurnPaused { .. } => "TurnPaused",
+            Event::PauseResolved { .. } => "PauseResolved",
         }
     }
 
@@ -166,6 +188,16 @@ mod tests {
                 turn: TurnId::new(1),
                 state: TurnState::Finished,
                 usage: Usage::default(),
+            },
+            Event::TurnPaused {
+                turn: TurnId::new(1),
+                used: 171_000,
+                window: 200_000,
+                extend_to: Some(400_000),
+            },
+            Event::PauseResolved {
+                turn: TurnId::new(1),
+                extend_to: None,
             },
         ];
         for ev in events {
