@@ -634,3 +634,31 @@ fn si_el_daemon_se_cae_reconecta_y_el_turno_abierto_queda_interrumpido() {
     until(&mut fresh, &inbox_f, |f| f.transcript.last_offset() == last);
     assert_eq!(screen(&mut fresh, 80, 20), screen(&mut a, 80, 20));
 }
+
+#[test]
+fn tras_el_turno_se_recorre_la_tarjeta_y_el_historial_sale_de_la_sesion() {
+    let d = Daemon::start();
+    let (mut a, mut tx, inbox) = d.open(None);
+    type_and_send(&mut a, &mut tx, USA_LA_TOOL);
+    until(&mut a, &inbox, |a| {
+        a.transcript.pending_approval().is_some()
+    });
+    press(&mut a, &mut tx, KeyCode::Char('y'));
+    until_turns(&mut a, &inbox, 1);
+
+    a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        None
+    );
+    let s = text_of(&screen(&mut a, 80, 20));
+    assert!(s.contains("◂ Enter pliega"), "{s}");
+    assert!(s.contains(r#"· {"path":"src/a.rs"}"#), "{s}");
+
+    // Otra TUI sobre la misma sesión tiene el mismo historial.
+    let (mut b, _tx, inbox_b) = d.open(Some(a.session));
+    until_turns(&mut b, &inbox_b, 1);
+    b.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    let s = text_of(&screen(&mut b, 80, 20));
+    assert!(s.contains(&format!("│{USA_LA_TOOL}")), "{s}");
+}

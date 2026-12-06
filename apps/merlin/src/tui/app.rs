@@ -3,20 +3,24 @@
 //! del daemon entran aquí; lo que hay que mandar al daemon sale como
 //! [`ClientMsg`]. Nada de esto toca la terminal: se prueba con `TestBackend`.
 
-use super::render::{Layout, Opts};
+use super::editor::Editor;
+use super::render::{Layout, Opts, View};
 use super::render::{activity_line, duration};
-use super::transcript::{Phase, Transcript};
+use super::transcript::{Block as Item, Phase, Transcript};
 use merlin_domain::SessionId;
 use merlin_domain::Usage;
 use merlin_ports::Offset;
 use merlin_protocol::wire::{ClientMsg, ServerMsg};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout as Split, Position};
+use ratatui::layout::{Constraint, Layout as Split, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
-use unicode_width::UnicodeWidthStr;
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use std::collections::HashSet;
+
+/// Filas de texto que la caja muestra como mucho; más, y se desplaza.
+const INPUT_ROWS: usize = 6;
 
 /// Qué tiene que hacer el bucle tras una tecla.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +34,18 @@ pub struct App {
     pub session: SessionId,
     pub transcript: Transcript,
     layout: Layout,
-    input: String,
+    input: Editor,
+    /// Recorriendo el historial con ↑/↓: cuántos mensajes atrás (0 = el
+    /// último). Se suelta al editar.
+    history: Option<usize>,
+    /// Bloque de tool con el cursor de tarjetas (`Tab` / `shift-Tab`).
+    selected: Option<usize>,
+    /// Tarjetas desplegadas con `Enter`.
+    expanded: HashSet<usize>,
+    /// Hay que llevar la vista a este bloque en el próximo cuadro.
+    reveal: Option<usize>,
+    /// La ayuda (`?`) está abierta.
+    help: bool,
     /// Líneas por encima del final; 0 sigue lo que va llegando.
     scroll: usize,
     max_scroll: Option<usize>,
@@ -52,7 +67,12 @@ impl App {
             session,
             transcript: Transcript::new(),
             layout: Layout::default(),
-            input: String::new(),
+            input: Editor::default(),
+            history: None,
+            selected: None,
+            expanded: HashSet::new(),
+            reveal: None,
+            help: false,
             scroll: 0,
             max_scroll: None,
             page: 10,
@@ -97,8 +117,10 @@ impl App {
     }
 
     pub fn on_paste(&mut self, text: &str) {
-        // Un pegado con saltos de línea no envía: se aplana en espacios.
-        self.input.push_str(&text.replace(['\r', '\n'], " "));
+        // Un pegado no envía: sus saltos de línea quedan en la caja.
+        self.edited();
+        self.input
+            .insert_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
     }
 
     pub fn on_key(&mut self, k: KeyEvent) -> Option<Action> {
@@ -106,7 +128,14 @@ impl App {
             return None;
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let armed = std::mem::take(&mut self.quit_armed);
+        // Con la ayuda abierta, cualquier tecla la cierra (y nada más).
+        if std::mem::take(&mut self.help) && !(ctrl && k.code == KeyCode::Char('c')) {
+            return None;
+        }
+        let empty = self.input.is_empty();
         match k.code {
             KeyCode::Char('c') if ctrl => {
                 if armed {
@@ -116,12 +145,10 @@ impl App {
                 self.notice =
                     Some("ctrl-c otra vez para salir (el agente sigue en el daemon)".into());
             }
-            KeyCode::Char('d') if ctrl && self.input.is_empty() => return Some(Action::Quit),
+            KeyCode::Char('d') if ctrl && empty => return Some(Action::Quit),
             KeyCode::Char('t') if ctrl => self.fold_thinking = !self.fold_thinking,
             KeyCode::Char(c @ ('y' | 'n'))
-                if !ctrl
-                    && self.input.is_empty()
-                    && self.transcript.pending_approval().is_some() =>
+                if !ctrl && !alt && empty && self.transcript.pending_approval().is_some() =>
             {
                 let call = self.transcript.pending_approval().map(|p| p.call)?;
                 self.notice = None;
@@ -132,38 +159,130 @@ impl App {
                     ClientMsg::Deny { session, call }
                 }));
             }
+            KeyCode::Char('?') if !ctrl && !alt && empty => self.help = true,
+            // Salto de línea sin enviar: alt-Enter, o ctrl-j (lo que mandan
+            // muchas terminales con shift-Enter).
+            KeyCode::Enter if alt || shift => self.edit(|e| e.insert('\n')),
+            KeyCode::Char('j') if ctrl => self.edit(|e| e.insert('\n')),
+            KeyCode::Char('u') if ctrl => self.edit(Editor::kill_line),
+            KeyCode::Char('w') if ctrl => self.edit(Editor::kill_word),
+            KeyCode::Backspace if alt => self.edit(Editor::kill_word),
+            KeyCode::Char('a') if ctrl => self.input.home(),
+            KeyCode::Char('e') if ctrl => self.input.end(),
+            KeyCode::Char(c) if !ctrl => {
+                self.notice = None;
+                self.edit(|e| e.insert(c));
+            }
+            KeyCode::Backspace => self.edit(Editor::backspace),
+            KeyCode::Delete => self.edit(Editor::delete),
+            KeyCode::Left => self.input.left(),
+            KeyCode::Right => self.input.right(),
+            KeyCode::Home => self.input.home(),
+            KeyCode::End if empty => self.scroll = 0,
+            KeyCode::End => self.input.end(),
+            KeyCode::Tab => self.select(true),
+            KeyCode::BackTab => self.select(false),
+            KeyCode::Esc if self.selected.is_some() => self.selected = None,
             KeyCode::Esc if self.transcript.running && self.transcript.agent_live => {
                 return Some(Action::Send(ClientMsg::Cancel {
                     session: self.session,
                 }));
             }
-            KeyCode::Char(c) if !ctrl => {
-                self.notice = None;
-                self.input.push(c);
-            }
-            KeyCode::Backspace => {
-                self.input.pop();
+            KeyCode::Enter if empty => {
+                if let Some(i) = self.selected
+                    && !self.expanded.remove(&i)
+                {
+                    self.expanded.insert(i);
+                    self.reveal = Some(i);
+                }
             }
             KeyCode::Enter => {
-                let text = self.input.trim().to_owned();
+                let text = self.input.text().trim().to_owned();
                 if text.is_empty() {
                     return None;
                 }
-                self.input.clear();
+                self.input.take();
+                self.history = None;
+                self.selected = None;
                 self.scroll = 0;
                 return Some(Action::Send(ClientMsg::SendMessage {
                     session: self.session,
                     text,
                 }));
             }
+            KeyCode::Up if shift => self.scroll_by(1),
+            KeyCode::Down if shift => self.scroll_by(-1),
+            KeyCode::Up => {
+                if (empty || self.history.is_some()) && self.input.lines() == 1 {
+                    self.browse(1);
+                } else {
+                    self.input.up();
+                }
+            }
+            KeyCode::Down => {
+                if self.history.is_some() && self.input.lines() == 1 {
+                    self.browse(-1);
+                } else {
+                    self.input.down();
+                }
+            }
             KeyCode::PageUp => self.scroll_by(self.page as isize / 2),
             KeyCode::PageDown => self.scroll_by(-(self.page as isize / 2)),
-            KeyCode::Up => self.scroll_by(1),
-            KeyCode::Down => self.scroll_by(-1),
-            KeyCode::End => self.scroll = 0,
             _ => {}
         }
         None
+    }
+
+    /// Un cambio del texto: deja de recorrer el historial.
+    fn edit(&mut self, f: impl FnOnce(&mut Editor)) {
+        self.edited();
+        f(&mut self.input);
+    }
+
+    fn edited(&mut self) {
+        self.history = None;
+    }
+
+    /// ↑ (`1`) o ↓ (`-1`) por los mensajes que se enviaron en la sesión.
+    fn browse(&mut self, dir: isize) {
+        let next = match (self.history, dir) {
+            (None, d) if d > 0 => 0,
+            (None, _) => return,
+            (Some(0), d) if d < 0 => {
+                self.history = None;
+                self.input.take();
+                return;
+            }
+            (Some(n), d) => n.saturating_add_signed(d),
+        };
+        if let Some(p) = self.transcript.prompt(next) {
+            self.input.set(p);
+            self.history = Some(next);
+        }
+    }
+
+    /// Mueve el cursor de tarjetas a la tool siguiente (`Tab`) o anterior
+    /// (`shift-Tab`). Sin cursor, cualquiera de las dos va a la última;
+    /// pasada la última, vuelve a la caja de texto.
+    fn select(&mut self, forward: bool) {
+        let tool = |b: &Item| matches!(b, Item::Tool(_));
+        let blocks = self.transcript.blocks();
+        let found = match self.selected {
+            None => blocks.iter().rposition(tool),
+            Some(i) if forward => blocks
+                .get(i + 1..)
+                .and_then(|r| r.iter().position(tool))
+                .map(|j| i + 1 + j),
+            Some(i) => blocks
+                .get(..i)
+                .and_then(|r| r.iter().rposition(tool))
+                .or(Some(i)),
+        };
+        self.selected = found;
+        self.reveal = found;
+        if found.is_none() {
+            self.scroll = 0;
+        }
     }
 
     pub fn notify(&mut self, msg: String) {
@@ -199,10 +318,13 @@ impl App {
     }
 
     pub fn draw(&mut self, f: &mut Frame<'_>) {
+        let width = usize::from(f.area().width.saturating_sub(2));
+        let (rows, (crow, ccol)) = self.input.rows(width);
+        let shown_rows = rows.len().clamp(1, INPUT_ROWS);
         let [head, body, input] = Split::vertical([
             Constraint::Length(1),
             Constraint::Min(1),
-            Constraint::Length(3),
+            Constraint::Length(u16::try_from(shown_rows + 2).unwrap_or(3)),
         ])
         .areas(f.area());
         // Con un turno en curso, la última línea dice quién lo tiene.
@@ -221,16 +343,30 @@ impl App {
         };
 
         self.page = usize::from(body.height);
-        let opts = Opts {
-            width: body.width,
-            fold_thinking: self.fold_thinking,
+        // Una tarjeta que ya no existe (la conversación se rehízo) suelta
+        // el cursor.
+        let n = self.transcript.blocks().len();
+        if self.selected.is_some_and(|i| i >= n) {
+            self.selected = None;
+        }
+        self.expanded.retain(|&i| i < n);
+        let view = View {
+            opts: Opts {
+                width: body.width,
+                fold_thinking: self.fold_thinking,
+            },
+            selected: self.selected,
+            expanded: &self.expanded,
         };
-        let (lines, max) = self.layout.visible(
-            &self.transcript,
-            opts,
-            usize::from(body.height),
-            self.scroll,
-        );
+        let height = usize::from(body.height);
+        if let Some(i) = self.reveal.take() {
+            self.scroll = self
+                .layout
+                .reveal(&self.transcript, &view, height, self.scroll, i);
+        }
+        let (lines, max) = self
+            .layout
+            .visible(&self.transcript, &view, height, self.scroll);
         self.max_scroll = max;
         if let Some(m) = max {
             self.scroll = self.scroll.min(m);
@@ -238,33 +374,48 @@ impl App {
         f.render_widget(Paragraph::new(lines), body);
         f.render_widget(Paragraph::new(self.status()), head);
 
-        let hint = if self.transcript.pending_approval().is_some() && self.input.is_empty() {
-            " y aprueba · n niega · Esc cancela el turno · ctrl-c ctrl-c sale "
-        } else if self.transcript.running {
-            " Enter encola · Esc cancela el turno · ctrl-t pensamiento · ctrl-c ctrl-c sale "
-        } else {
-            " Enter envía · ctrl-t pensamiento · PgUp/PgDn · ctrl-d sale "
-        };
-        let width = usize::from(input.width.saturating_sub(2));
-        // Se ve el final de lo que se escribe.
-        let mut shown = self.input.as_str();
-        while shown.width() >= width && !shown.is_empty() {
-            let mut cs = shown.chars();
-            cs.next();
-            shown = cs.as_str();
-        }
-        let cursor_x = input.x + 1 + u16::try_from(shown.width()).unwrap_or(0);
+        // Se ven las filas alrededor del cursor.
+        let first = (crow + 1).saturating_sub(shown_rows);
+        let text: Vec<Line<'static>> = rows
+            .into_iter()
+            .skip(first)
+            .take(shown_rows)
+            .map(Line::from)
+            .collect();
         let mut boxed = Block::new().borders(Borders::ALL);
         if let Some(n) = &self.notice {
             boxed = boxed.title(Line::styled(format!(" {n} "), Style::new().fg(Color::Red)));
         }
         f.render_widget(
-            Paragraph::new(shown.to_owned()).block(
-                boxed.title_bottom(Line::styled(hint, Style::new().add_modifier(Modifier::DIM))),
-            ),
+            Paragraph::new(text).block(boxed.title_bottom(Line::styled(
+                self.hint(),
+                Style::new().add_modifier(Modifier::DIM),
+            ))),
             input,
         );
-        f.set_cursor_position(Position::new(cursor_x, input.y + 1));
+        let x = input.x + 1 + u16::try_from(ccol).unwrap_or(0);
+        let y = input.y + 1 + u16::try_from(crow - first).unwrap_or(0);
+        f.set_cursor_position(Position::new(x, y));
+
+        if self.help {
+            help(f, body);
+        }
+    }
+
+    /// Las 2–3 teclas que sirven ahora, en el borde de la caja.
+    fn hint(&self) -> &'static str {
+        let empty = self.input.is_empty();
+        if self.transcript.pending_approval().is_some() && empty {
+            " y aprueba · n niega · Esc cancela el turno · ? ayuda "
+        } else if self.selected.is_some() {
+            " Enter despliega o pliega · Tab/shift-Tab otra tool · Esc vuelve "
+        } else if !empty {
+            " Enter envía · alt-Enter nueva línea · ctrl-u borra la línea "
+        } else if self.transcript.running {
+            " Enter encola · Esc cancela el turno · ? ayuda "
+        } else {
+            " Enter envía · Tab recorre las tools · ↑ historial · ? ayuda "
+        }
     }
 
     /// La línea de estado: qué hace el turno, cuánto lleva y gasta, la
@@ -347,6 +498,77 @@ impl App {
         }
         Line::from(spans)
     }
+}
+
+/// Todas las teclas, en una caja sobre la conversación.
+const HELP: &[(&str, &str)] = &[
+    ("Enter", "envía (con el agente trabajando, queda en cola)"),
+    ("alt-Enter · ctrl-j", "nueva línea sin enviar"),
+    (
+        "← → · Home End",
+        "mueve el cursor (ctrl-a / ctrl-e también)",
+    ),
+    (
+        "ctrl-u · ctrl-w",
+        "borra hasta el principio de la línea · la palabra",
+    ),
+    ("↑ ↓", "historial de mensajes (con la caja vacía)"),
+    ("Tab · shift-Tab", "recorre las tarjetas de tools"),
+    ("Enter (en una tarjeta)", "la despliega o la pliega"),
+    ("y · n", "aprueba o niega (con la caja vacía)"),
+    ("Esc", "suelta la tarjeta · cancela el turno"),
+    ("PgUp PgDn · shift-↑ ↓", "sube o baja por la conversación"),
+    ("End", "vuelve al final (con la caja vacía)"),
+    ("ctrl-t", "despliega o pliega el pensamiento"),
+    (
+        "ctrl-c ctrl-c · ctrl-d",
+        "sale (el agente sigue en el daemon)",
+    ),
+];
+
+fn help(f: &mut Frame<'_>, area: Rect) {
+    let key_w = HELP
+        .iter()
+        .map(|(k, _)| k.chars().count())
+        .max()
+        .unwrap_or(0);
+    let lines: Vec<Line<'static>> = HELP
+        .iter()
+        .map(|(k, what)| {
+            Line::from(vec![
+                Span::styled(
+                    format!(" {k:<key_w$}  "),
+                    Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(*what),
+            ])
+        })
+        .collect();
+    let w = u16::try_from(key_w + 60)
+        .unwrap_or(u16::MAX)
+        .min(area.width);
+    let h = u16::try_from(lines.len() + 2)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let r = Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    );
+    f.render_widget(Clear, r);
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::new()
+                .borders(Borders::ALL)
+                .title(" teclas ")
+                .title_bottom(Line::styled(
+                    " cualquier tecla cierra ",
+                    Style::new().add_modifier(Modifier::DIM),
+                )),
+        ),
+        r,
+    );
 }
 
 /// Tokens en corto: `12,3k entrada (45 % caché) · 310 salida`.
@@ -521,8 +743,9 @@ pub(crate) mod tests {
             }))
         );
         assert!(app.input.is_empty());
-        app.on_paste("a\nb");
-        assert_eq!(app.input, "a b");
+        // Un pegado con saltos de línea no envía: quedan en la caja.
+        app.on_paste("a\r\nb");
+        assert_eq!(app.input.text(), "a\nb");
     }
 
     fn pidiendo_aprobacion() -> App {
@@ -560,11 +783,11 @@ pub(crate) mod tests {
         // Escribiendo un mensaje, la y es una letra más.
         app.on_key(key(KeyCode::Char('h')));
         assert_eq!(app.on_key(key(KeyCode::Char('y'))), None);
-        assert_eq!(app.input, "hy");
+        assert_eq!(app.input.text(), "hy");
         // Sin pregunta pendiente, también.
         let mut app = App::new(s);
         assert_eq!(app.on_key(key(KeyCode::Char('y'))), None);
-        assert_eq!(app.input, "y");
+        assert_eq!(app.input.text(), "y");
     }
 
     #[test]
@@ -1098,6 +1321,282 @@ pub(crate) mod tests {
         app.on_key(key(KeyCode::PageUp));
         screen(&mut app, 120, 40);
         assert!(app.laid_out() < 20, "{}", app.laid_out());
+    }
+
+    fn mods(c: KeyCode, m: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(c, m)
+    }
+
+    fn typed(app: &mut App, s: &str) {
+        for c in s.chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+    }
+
+    fn tool(call: u32, tool: &str, args: &str, head: &str) -> [Event; 2] {
+        let call = ToolCallId::new(call);
+        [
+            Event::ToolCallProposed {
+                turn: TurnId::new(1),
+                call,
+                tool_use_id: "u".into(),
+                tool: tool.into(),
+                class: PermissionClass::Write,
+                args_json: args.into(),
+                paths: vec!["src/a.rs".into()],
+                decision: Decision::Allow,
+            },
+            Event::ToolCallFinished {
+                call,
+                tool_use_id: "u".into(),
+                head: head.into(),
+                artifact: None,
+                total_bytes: head.len() as u64,
+                is_error: false,
+            },
+        ]
+    }
+
+    /// Un turno con una edición, una escritura y un comando largo.
+    fn con_tres_tools() -> App {
+        let mut evs = vec![Event::TurnStarted {
+            turn: TurnId::new(1),
+            prompt: "arregla".into(),
+        }];
+        evs.extend(tool(
+            1,
+            "fs.edit",
+            r#"{"path":"src/a.rs","old_string":"let x = 1;","new_string":"let x = 2;"}"#,
+            "editado",
+        ));
+        evs.extend(tool(
+            2,
+            "fs.write",
+            r#"{"path":"src/b.rs","content":"fn b() {}\nfn c() {}"}"#,
+            "escrito",
+        ));
+        let salida: String = (1..=10).map(|i| format!("test {i} ok\n")).collect();
+        evs.extend(tool(3, "shell", r#"{"command":"cargo test"}"#, &salida));
+        evs.push(Event::TurnFinished {
+            turn: TurnId::new(1),
+            state: TurnState::Finished,
+            usage: Usage::default(),
+        });
+        app_with(evs)
+    }
+
+    #[test]
+    fn tab_recorre_las_tarjetas_y_enter_las_despliega() {
+        let mut app = con_tres_tools();
+        let s = text_of(&screen(&mut app, 80, 40));
+        assert!(!s.contains("test 10 ok"), "plegada: {s}");
+        assert!(!s.contains("Enter despliega"), "{s}");
+
+        // Sin cursor, Tab va a la última.
+        app.on_key(key(KeyCode::Tab));
+        let s = text_of(&screen(&mut app, 80, 40));
+        assert!(s.contains("✓ shell $ cargo test"), "{s}");
+        assert!(s.contains("◂ Enter despliega"), "{s}");
+        assert!(
+            s.contains("Enter despliega o pliega · Tab/shift-Tab"),
+            "{s}"
+        );
+        app.on_key(key(KeyCode::Enter));
+        let s = text_of(&screen(&mut app, 80, 40));
+        assert!(s.contains("test 10 ok"), "resultado completo: {s}");
+        assert!(s.contains("$ cargo test"), "{s}");
+
+        // shift-Tab va a la anterior: la escritura muestra lo que escribió.
+        app.on_key(key(KeyCode::BackTab));
+        app.on_key(key(KeyCode::Enter));
+        let s = text_of(&screen(&mut app, 80, 40));
+        assert!(s.contains("+ fn b() {}"), "{s}");
+        assert!(s.contains("+ fn c() {}"), "{s}");
+        // La edición, su diff.
+        app.on_key(key(KeyCode::BackTab));
+        app.on_key(key(KeyCode::Enter));
+        let buf = screen(&mut app, 80, 40);
+        let s = text_of(&buf);
+        assert!(s.contains("- let x = 1;"), "{s}");
+        assert!(s.contains("+ let x = 2;"), "{s}");
+        let row = s.lines().position(|l| l.contains("- let x")).expect("fila");
+        assert_eq!(buf.cell((2, row as u16)).map(|c| c.fg), Some(Color::Red));
+        // Ya en la primera, shift-Tab se queda; Enter otra vez pliega.
+        app.on_key(key(KeyCode::BackTab));
+        app.on_key(key(KeyCode::Enter));
+        let s = text_of(&screen(&mut app, 80, 40));
+        assert!(!s.contains("- let x = 1;"), "{s}");
+        // Esc suelta la tarjeta y no cancela nada.
+        assert_eq!(app.on_key(key(KeyCode::Esc)), None);
+        let s = text_of(&screen(&mut app, 80, 40));
+        assert!(!s.contains("◂ Enter"), "{s}");
+        assert!(s.contains("test 10 ok"), "lo desplegado sigue: {s}");
+    }
+
+    #[test]
+    fn tab_lleva_la_vista_a_la_tarjeta() {
+        let mut app = con_tres_tools();
+        // Mucha conversación después: la tarjeta queda fuera de la vista.
+        let mut evs = Vec::new();
+        for _ in 0..20 {
+            evs.extend(turn("otra cosa", vec![text("respuesta")]));
+        }
+        let from = app.transcript.last_offset();
+        for (i, f) in frames(evs).into_iter().enumerate() {
+            app.on_server(ServerMsg::Event(EventFrame {
+                offset: Offset(from + i as u64 + 1),
+                ..f
+            }));
+        }
+        let s = text_of(&screen(&mut app, 80, 20));
+        assert!(!s.contains("cargo test"), "{s}");
+        app.on_key(key(KeyCode::Tab));
+        let s = text_of(&screen(&mut app, 80, 20));
+        assert!(s.contains("✓ shell $ cargo test"), "{s}");
+        // Pasada la última, vuelve a la caja y al final.
+        app.on_key(key(KeyCode::Tab));
+        let s = text_of(&screen(&mut app, 80, 20));
+        assert!(!s.contains("cargo test"), "{s}");
+    }
+
+    #[test]
+    fn la_caja_edita_con_las_teclas_de_siempre() {
+        let s = SessionId::from_u128(1);
+        let mut app = App::new(s);
+        typed(&mut app, "cargo tst");
+        app.on_key(key(KeyCode::Left));
+        app.on_key(key(KeyCode::Left));
+        typed(&mut app, "e");
+        assert_eq!(app.input.text(), "cargo test");
+        app.on_key(key(KeyCode::Home));
+        typed(&mut app, "> ");
+        app.on_key(key(KeyCode::End));
+        typed(&mut app, " --all");
+        assert_eq!(app.input.text(), "> cargo test --all");
+        let ctrl = |c| mods(KeyCode::Char(c), KeyModifiers::CONTROL);
+        app.on_key(ctrl('w'));
+        assert_eq!(app.input.text(), "> cargo test ");
+        // Varias líneas con alt-Enter (o ctrl-j); se envían juntas.
+        app.on_key(mods(KeyCode::Enter, KeyModifiers::ALT));
+        typed(&mut app, "y después");
+        app.on_key(ctrl('j'));
+        typed(&mut app, "basura");
+        app.on_key(ctrl('u'));
+        app.on_key(key(KeyCode::Backspace));
+        let s2 = text_of(&screen(&mut app, 60, 12));
+        assert!(s2.contains("│> cargo test"), "{s2}");
+        assert!(s2.contains("│y después"), "{s2}");
+        assert_eq!(
+            app.on_key(key(KeyCode::Enter)),
+            Some(Action::Send(ClientMsg::SendMessage {
+                session: s,
+                text: "> cargo test \ny después".into()
+            }))
+        );
+    }
+
+    #[test]
+    fn la_caja_crece_y_sigue_al_cursor() {
+        let mut app = App::new(SessionId::from_u128(1));
+        for i in 0..10 {
+            typed(&mut app, &format!("línea {i}"));
+            app.on_key(mods(KeyCode::Enter, KeyModifiers::ALT));
+        }
+        typed(&mut app, "última");
+        let s = text_of(&screen(&mut app, 40, 20));
+        assert!(s.contains("│última"), "{s}");
+        assert!(s.contains("│línea 9"), "{s}");
+        assert!(!s.contains("línea 4"), "solo caben {INPUT_ROWS}: {s}");
+    }
+
+    #[test]
+    fn flechas_recorren_los_mensajes_enviados_con_la_caja_vacia() {
+        let mut evs = turn("primero", vec![text("a")]);
+        evs.extend(turn("segundo", vec![text("b")]));
+        let mut app = app_with(evs);
+        app.on_key(key(KeyCode::Up));
+        assert_eq!(app.input.text(), "segundo");
+        app.on_key(key(KeyCode::Up));
+        assert_eq!(app.input.text(), "primero");
+        app.on_key(key(KeyCode::Up));
+        assert_eq!(app.input.text(), "primero", "no hay más atrás");
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(app.input.text(), "segundo");
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(app.input.text(), "", "pasado el último, vacía");
+        // Con texto propio, ↑ no lo pisa.
+        typed(&mut app, "mío");
+        app.on_key(key(KeyCode::Up));
+        assert_eq!(app.input.text(), "mío");
+        // Editar un mensaje del historial lo vuelve propio.
+        app.on_key(mods(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        app.on_key(key(KeyCode::Up));
+        typed(&mut app, "!");
+        app.on_key(key(KeyCode::Up));
+        assert_eq!(app.input.text(), "segundo!");
+    }
+
+    #[test]
+    fn interrogacion_abre_la_ayuda_y_cualquier_tecla_la_cierra() {
+        let mut app = App::new(SessionId::from_u128(1));
+        app.on_key(key(KeyCode::Char('?')));
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(s.contains("teclas"), "{s}");
+        assert!(s.contains("ctrl-u · ctrl-w"), "{s}");
+        assert!(s.contains("Tab · shift-Tab"), "{s}");
+        // La tecla que cierra no escribe.
+        app.on_key(key(KeyCode::Char('x')));
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(!s.contains("ctrl-u · ctrl-w"), "{s}");
+        assert!(app.input.is_empty());
+        // Con texto, `?` es una letra más.
+        typed(&mut app, "¿qué?");
+        assert_eq!(app.input.text(), "¿qué?");
+        assert!(!app.help);
+    }
+
+    #[test]
+    fn las_letras_sueltas_siempre_escriben() {
+        let mut app = con_tres_tools();
+        app.on_key(key(KeyCode::Tab));
+        typed(&mut app, "y n ? q");
+        assert_eq!(app.input.text(), "y n ? q");
+    }
+
+    #[test]
+    fn el_borde_cambia_segun_el_momento() {
+        let hint = |app: &mut App| {
+            let s = text_of(&screen(app, 120, 10));
+            s.lines().last().unwrap_or_default().to_owned()
+        };
+        let mut app = pidiendo_aprobacion();
+        assert!(hint(&mut app).contains("y aprueba · n niega · Esc cancela"));
+        typed(&mut app, "h");
+        assert!(hint(&mut app).contains("alt-Enter nueva línea"));
+        let mut app = con_tres_tools();
+        assert!(hint(&mut app).contains("Tab recorre las tools · ↑ historial"));
+    }
+
+    #[test]
+    fn con_10k_eventos_y_una_tarjeta_abierta_solo_se_ajusta_lo_visible() {
+        let mut app = sesion_larga(10_000);
+        let mut evs = vec![Event::TurnStarted {
+            turn: TurnId::new(1),
+            prompt: "p".into(),
+        }];
+        evs.extend(tool(1, "shell", r#"{"command":"ls"}"#, "a\nb\nc\nd\ne\nf"));
+        let from = app.transcript.last_offset();
+        for (i, f) in frames(evs).into_iter().enumerate() {
+            app.on_server(ServerMsg::Event(EventFrame {
+                offset: Offset(from + i as u64 + 1),
+                ..f
+            }));
+        }
+        screen(&mut app, 120, 40);
+        app.on_key(key(KeyCode::Tab));
+        app.on_key(key(KeyCode::Enter));
+        screen(&mut app, 120, 40);
+        assert!(app.laid_out() <= 2, "{}", app.laid_out());
     }
 
     /// `cargo test --release -p merlin bench_ -- --ignored --nocapture`

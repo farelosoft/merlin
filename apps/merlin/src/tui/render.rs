@@ -8,6 +8,7 @@ use super::transcript::{Activity, Block, ToolCard, Transcript, Who};
 use merlin_domain::{Decision, PermissionClass, TurnFailure, TurnState};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use std::collections::HashSet;
 use unicode_width::UnicodeWidthChar;
 
 /// Líneas del resultado de una tool que se muestran.
@@ -20,10 +21,38 @@ pub struct Opts {
     pub fold_thinking: bool,
 }
 
+/// Cómo se ve una tarjeta: con el cursor encima y/o desplegada.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Card {
+    pub selected: bool,
+    pub expanded: bool,
+}
+
+/// Lo que cambia el dibujo además de los bloques: las opciones y, por
+/// bloque, cómo se ve su tarjeta.
+#[derive(Debug, Clone, Copy)]
+pub struct View<'a> {
+    pub opts: Opts,
+    /// Índice del bloque con el cursor de tarjetas.
+    pub selected: Option<usize>,
+    /// Índices de bloques desplegados (pocos: los que abrió la persona).
+    pub expanded: &'a HashSet<usize>,
+}
+
+impl View<'_> {
+    fn card(&self, i: usize) -> Card {
+        Card {
+            selected: self.selected == Some(i),
+            expanded: self.expanded.contains(&i),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Cached {
     version: u64,
     opts: Opts,
+    card: Card,
     lines: Vec<Line<'static>>,
 }
 
@@ -36,44 +65,53 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// Las líneas del bloque `i`, ajustándolo solo si cambió.
+    fn lines(&mut self, t: &Transcript, v: &View<'_>, i: usize) -> usize {
+        let (Some(b), Some(slot)) = (t.blocks().get(i), self.cache.get_mut(i)) else {
+            return 0;
+        };
+        let version = t.version(i);
+        let card = v.card(i);
+        match slot {
+            Some(c) if c.version == version && c.opts == v.opts && c.card == card => c.lines.len(),
+            _ => {
+                self.laid_out += 1;
+                let mut lines = block_lines(b, v.opts, card);
+                lines.push(Line::default()); // separador entre bloques
+                let n = lines.len();
+                *slot = Some(Cached {
+                    version,
+                    opts: v.opts,
+                    card,
+                    lines,
+                });
+                n
+            }
+        }
+    }
+
     /// Las `height` líneas visibles cuando se está `scroll` líneas por encima
     /// del final. Devuelve también cuánto se puede subir como mucho, si se
     /// conoce (solo cuando se llegó al principio de la conversación).
     pub fn visible(
         &mut self,
         t: &Transcript,
-        opts: Opts,
+        v: &View<'_>,
         height: usize,
         scroll: usize,
     ) -> (Vec<Line<'static>>, Option<usize>) {
-        let blocks = t.blocks();
-        self.cache.resize_with(blocks.len(), || None);
+        let n = t.blocks().len();
+        self.cache.resize_with(n, || None);
         self.laid_out = 0;
         let want = height + scroll;
         let mut total = 0;
-        let mut first = blocks.len();
-        for (i, (b, slot)) in blocks.iter().zip(self.cache.iter_mut()).enumerate().rev() {
+        let mut first = n;
+        for i in (0..n).rev() {
             if total >= want {
                 break;
             }
             first = i;
-            let version = t.version(i);
-            let lines = match slot {
-                Some(c) if c.version == version && c.opts == opts => &c.lines,
-                _ => {
-                    self.laid_out += 1;
-                    let mut lines = block_lines(b, opts);
-                    lines.push(Line::default()); // separador entre bloques
-                    &slot
-                        .insert(Cached {
-                            version,
-                            opts,
-                            lines,
-                        })
-                        .lines
-                }
-            };
-            total += lines.len();
+            total += self.lines(t, v, i);
         }
         let all: Vec<&Line<'static>> = self
             .cache
@@ -96,9 +134,36 @@ impl Layout {
             .collect();
         (lines, max_scroll)
     }
+
+    /// El `scroll` más cercano al actual con el que el principio del bloque
+    /// `block` queda a la vista. Ajusta solo los bloques desde `block` hasta
+    /// el final.
+    pub fn reveal(
+        &mut self,
+        t: &Transcript,
+        v: &View<'_>,
+        height: usize,
+        scroll: usize,
+        block: usize,
+    ) -> usize {
+        let n = t.blocks().len();
+        self.cache.resize_with(n, || None);
+        let below: usize = (block + 1..n).map(|i| self.lines(t, v, i)).sum();
+        let len = self.lines(t, v, block);
+        // Se mide en líneas contadas desde el final: se ve lo que está en
+        // (scroll, scroll + height]; la primera línea del bloque está en `top`.
+        let top = below + len;
+        if top > scroll + height || top <= scroll {
+            // Fuera de la vista: lo más abajo posible con su principio a la
+            // vista (el bloque entero, si cabe).
+            below.max(top.saturating_sub(height))
+        } else {
+            scroll
+        }
+    }
 }
 
-fn block_lines(b: &Block, o: Opts) -> Vec<Line<'static>> {
+fn block_lines(b: &Block, o: Opts, card: Card) -> Vec<Line<'static>> {
     let w = usize::from(o.width.max(8));
     match b {
         Block::User(text) => {
@@ -126,7 +191,7 @@ fn block_lines(b: &Block, o: Opts) -> Vec<Line<'static>> {
             ));
             out
         }
-        Block::Tool(card) => tool_lines(card, w),
+        Block::Tool(c) => tool_lines(c, w, card),
         Block::Retry {
             attempt,
             error,
@@ -186,7 +251,7 @@ fn block_lines(b: &Block, o: Opts) -> Vec<Line<'static>> {
     }
 }
 
-fn tool_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
+fn tool_lines(c: &ToolCard, w: usize, card: Card) -> Vec<Line<'static>> {
     let (verdict, vst) = match (c.decision, c.approved) {
         (Decision::Allow, _) => ("permitido", Style::new().fg(Color::Green)),
         (Decision::Deny, _) => ("bloqueado por la política", Style::new().fg(Color::Red)),
@@ -210,7 +275,14 @@ fn tool_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
     };
     let mut head = vec![
         Span::styled(mark, mst),
-        Span::styled(c.tool.clone(), Style::new().add_modifier(Modifier::BOLD)),
+        Span::styled(c.tool.clone(), {
+            let st = Style::new().add_modifier(Modifier::BOLD);
+            if card.selected {
+                st.add_modifier(Modifier::REVERSED)
+            } else {
+                st
+            }
+        }),
         Span::raw(" "),
         Span::raw(c.target.clone()),
     ];
@@ -233,7 +305,20 @@ fn tool_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
         Span::styled(verdict, vst),
         Span::styled("]", Style::new().add_modifier(Modifier::DIM)),
     ]);
+    if card.selected {
+        head.push(Span::styled(
+            if card.expanded {
+                "  ◂ Enter pliega"
+            } else {
+                "  ◂ Enter despliega"
+            },
+            Style::new().fg(Color::Cyan),
+        ));
+    }
     let mut out = vec![Line::from(head)];
+    if card.expanded {
+        out.extend(detail_lines(c, w));
+    }
     if c.waiting() {
         out.push(Line::from(vec![
             Span::raw("  "),
@@ -253,13 +338,54 @@ fn tool_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
             Style::new().add_modifier(Modifier::DIM)
         };
         let lines: Vec<&str> = r.head.lines().collect();
-        let shown = lines.len().min(RESULT_LINES);
+        let limit = if card.expanded {
+            usize::MAX
+        } else {
+            RESULT_LINES
+        };
+        let shown = lines.len().min(limit);
         let mut head = lines.get(..shown).unwrap_or_default().join("\n");
         if lines.len() > shown {
             head.push_str(&format!("\n… {} líneas más", lines.len() - shown));
         }
-        head.push_str(&format!(" ({} B)", r.total_bytes));
+        let seen = r.head.len() as u64;
+        if card.expanded && r.total_bytes > seen {
+            head.push_str(&format!(
+                " ({seen} de {} B: el resto no llegó a la sesión)",
+                r.total_bytes
+            ));
+        } else {
+            head.push_str(&format!(" ({} B)", r.total_bytes));
+        }
         out.extend(prefixed("  └ ", "    ", &head, w, st, st));
+    }
+    out
+}
+
+/// Lo que pidió la tool, desplegado: el diff de lo que escribe o edita,
+/// el comando entero o los argumentos.
+fn detail_lines(c: &ToolCard, w: usize) -> Vec<Line<'static>> {
+    let args: serde_json::Value = serde_json::from_str(&c.args_json).unwrap_or_default();
+    let field = |k: &str| args.get(k).and_then(|v| v.as_str());
+    let del = Style::new().fg(Color::Red);
+    let add = Style::new().fg(Color::Green);
+    let dim = Style::new().add_modifier(Modifier::DIM);
+    let mut out = Vec::new();
+    let mut diff = |sign: &str, text: &str, st: Style| {
+        for l in text.lines() {
+            out.extend(prefixed(&format!("  {sign} "), "    ", l, w, st, st));
+        }
+    };
+    match c.tool.as_str() {
+        "fs.write" => diff("+", field("content").unwrap_or_default(), add),
+        "fs.edit" => {
+            diff("-", field("old_string").unwrap_or_default(), del);
+            diff("+", field("new_string").unwrap_or_default(), add);
+        }
+        t if t.starts_with("shell") => {
+            diff("$", field("command").unwrap_or_default(), Style::new());
+        }
+        _ => diff("·", &c.args_json, dim),
     }
     out
 }

@@ -27,7 +27,7 @@ Voy a leer el test primero.
 ⠹ el modelo está pensando · 12,4 s
 ┌────────────────────────────────────────────────────────┐
 │ escribe aquí                                           │
-└ Enter envía · ctrl-t pensamiento · PgUp/PgDn · ctrl-d sale
+└ Enter envía · Tab recorre las tools · ↑ historial · ? ayuda
 ```
 
 - **Tu mensaje** empieza con `›`.
@@ -87,21 +87,50 @@ correr comandos), su tarjeta muestra la tool, su clase (`write`,
 - Si el daemon rechaza algo (por ejemplo, responder una pregunta que ya se
   respondió), el aviso aparece arriba en rojo y la TUI sigue igual.
 
+## Recorrer la conversación
+
+- `Tab` pone un cursor sobre la última tarjeta de tool; `Tab` y `shift-Tab`
+  lo mueven a la siguiente o la anterior, y la vista sube sola hasta ella.
+  Pasada la última, `Tab` vuelve a la caja de texto. `Esc` suelta el cursor.
+- `Enter` (con la caja vacía) despliega o pliega la tarjeta con el cursor:
+  - `fs.edit` muestra el cambio, en rojo lo que quita (`-`) y en verde lo que
+    pone (`+`).
+  - `fs.write` muestra en verde lo que escribió.
+  - `shell` muestra el comando entero; las demás, sus argumentos.
+  - Debajo va el resultado completo, no solo las primeras 4 líneas. Si la
+    tool devolvió más de lo que se guardó en la sesión, lo dice.
+- `?` (con la caja vacía) abre la ayuda con todas las teclas; cualquier
+  tecla la cierra.
+- El borde inferior de la caja muestra las 2–3 teclas que sirven en ese
+  momento: con una pregunta pendiente, `y aprueba · n niega`; con una
+  tarjeta elegida, cómo desplegarla; escribiendo, cómo hacer otra línea.
+
 ## Teclas
 
 | Tecla | Hace |
 | --- | --- |
-| `Enter` | Envía el mensaje. Si el agente está trabajando, queda en cola y corre al terminar el turno. |
+| `Enter` | Envía el mensaje. Si el agente está trabajando, queda en cola y corre al terminar el turno. Con la caja vacía y una tarjeta elegida, la despliega o pliega. |
+| `alt-Enter` · `ctrl-j` | Nueva línea sin enviar. |
+| `←` `→` · `Home` `End` | Mueven el cursor en la caja (`ctrl-a` / `ctrl-e` también). |
+| `ctrl-u` · `ctrl-w` | Borran hasta el principio de la línea · la palabra anterior. |
+| `↑` / `↓` | Con la caja vacía, recorren los mensajes que enviaste en la sesión. Con varias líneas, mueven el cursor entre ellas. |
+| `Tab` / `shift-Tab` | Recorren las tarjetas de tools. |
 | `y` / `n` | Aprueba o niega la tool que espera permiso (con la caja de texto vacía). |
-| `Esc` | Cancela el turno en curso. |
+| `Esc` | Suelta la tarjeta elegida; si no hay, cancela el turno en curso. |
+| `?` | Ayuda con todas las teclas (con la caja vacía). |
 | `ctrl-t` | Despliega o pliega el pensamiento. |
-| `PgUp` / `PgDn`, `↑` / `↓` | Sube o baja por la conversación. |
-| `End` | Vuelve al final y sigue lo que va llegando. |
+| `PgUp` / `PgDn`, `shift-↑` / `shift-↓` | Sube o baja por la conversación. |
+| `End` | Con la caja vacía, vuelve al final y sigue lo que va llegando. |
 | `ctrl-c` dos veces | Sale de la TUI. El agente **no** se detiene: sigue en el daemon. |
 | `ctrl-d` | Sale de la TUI si la caja de texto está vacía. |
 
-Pegar texto con saltos de línea no lo envía: los saltos se vuelven espacios y
-decides tú cuándo pulsar `Enter`.
+Las letras siempre escriben: `y`, `n` y `?` solo hacen otra cosa con la caja
+vacía. Pegar texto con saltos de línea no lo envía: el texto queda en la caja,
+con sus líneas, y decides tú cuándo pulsar `Enter`. La caja crece hasta 6
+líneas; con más, se desplaza siguiendo el cursor.
+
+El historial sale de la sesión, no de la TUI: al reabrir una sesión (o desde
+otra terminal), `↑` trae los mismos mensajes.
 
 ## Cerrar y volver
 
