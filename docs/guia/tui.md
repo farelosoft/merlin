@@ -43,6 +43,17 @@ merlin config set theme claro
   usan los colores exactos; si no, los más parecidos de la paleta de 256.
 - Con `NO_COLOR=1` no hay colores: solo negrita, video inverso y símbolos.
 
+## Simple o detallado
+
+Por defecto, merlin cuenta lo que hace con frases en español, sin comandos:
+«Leyó 4 archivos», «Creó src/auth.rs (+48 líneas)», «Está corriendo: cargo
+test». Las lecturas seguidas van en una sola tarjeta; con `Tab` la eliges y
+`Enter` muestra cada archivo.
+
+`ctrl-d` cambia al modo **detallado**, con el nombre de cada tool, sus
+argumentos, el diff y el comando, y vuelve al simple. La preferencia queda
+guardada (`merlin config set tui-detail simple|detallado`).
+
 ## Qué se ve
 
 ```text
@@ -307,8 +318,8 @@ la TUI te lo recuerda, y la ayuda (`?`) también.
 | `ctrl-s` | Abre o cierra la lista de proyectos y sesiones; con ella abierta, `↑`/`↓` eligen y `Enter` cambia de sesión. |
 | `PgUp` / `PgDn`, `shift-↑` / `shift-↓` | Sube o baja por la conversación. |
 | `End` | Con la caja vacía, vuelve al final y sigue lo que va llegando. |
+| `ctrl-d` | Cambia entre frases simples y detalle técnico; queda guardado. |
 | `ctrl-c` dos veces | Sale de la TUI. El agente **no** se detiene: sigue en el daemon. |
-| `ctrl-d` | Sale de la TUI si la caja de texto está vacía. |
 
 Las letras siempre escriben: `y`, `n` y `?` solo hacen otra cosa con la caja
 vacía. Pegar texto con saltos de línea no lo envía: el texto queda en la caja,

@@ -19,6 +19,7 @@ mod app;
 mod editor;
 mod keys;
 mod panel;
+mod phrases;
 mod picker;
 mod render;
 mod theme;
@@ -103,6 +104,7 @@ pub fn tui(opts: TuiOpts) -> Result<ExitCode> {
     let attached = attach(client, session, Offset(0))?;
     let mut app = App::new(session);
     app.theme = theme::Theme::new(dark, depth);
+    app.detail = settings.detail;
     app.tip = first_time(&config::merlin_dir()?);
     run(app, attached, connector)?;
     Ok(ExitCode::SUCCESS)
