@@ -1,6 +1,6 @@
 # ADR-0016: La TUI habla en lenguaje simple, con una paleta de colores con significado, tema claro u oscuro y teclas según el sistema
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-06)
 - **Fecha:** 2026-12-06
 - **Decide:** Fabio
 - **Relacionado:** Feature #91, Feature #77, épica #45, ADR-0003 (la TUI no tiene estado propio), ADR-0004 (permisos), ADR-0008 (ventana de trabajo), ADR-0015 (configuración sin editar archivos)
@@ -111,8 +111,10 @@ Por ADR-0003, si falta un dato se agrega al protocolo (campos opcionales, v1), n
   - Test de ancho de los símbolos.
   - Prueba manual en Terminal.app, iTerm2, Ghostty y una terminal de Linux.
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-1. **¿El modo simple es el de todos por defecto, también para devs?** Recomendación: sí, porque `⌃D` está a un paso y la preferencia queda guardada.
-2. **¿`auto` es el tema por defecto, o mejor oscuro fijo?** Recomendación: `auto`, con respaldo a oscuro.
-3. **¿«Explícame más» en la ventana de permiso es parte de esta Feature?** Hoy se resolvería negando el permiso con una nota para el modelo («explica por qué antes de pedirlo otra vez»). Eso agrega un campo opcional `note` a la respuesta de aprobación y a `ApprovalResolved`. Recomendación: sí, dentro de la HU de la ventana de permiso.
+Respuestas de Fabio a las preguntas abiertas (2026-12-06). Mandan sobre el resto del documento si algo choca.
+
+- **Modo por defecto:** el simple, para todas las personas, también para los devs. `⌃D` cambia al detallado y `tui-detail` guarda la preferencia.
+- **Tema por defecto:** `auto`, con oscuro si la terminal no informa su fondo.
+- **«Explícame más»:** entra en esta Feature, en la HU de la ventana de permiso (#96). Niega el permiso con una nota para el modelo (campo opcional `note`).
