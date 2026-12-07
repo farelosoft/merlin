@@ -8,6 +8,7 @@ pub const USAGE: &str = "uso:
   merlin --session <id>            abre la TUI en una sesión existente
   merlin run [opciones] <tarea…>   resuelve una tarea en el directorio actual, sin TUI
   merlin sessions                  lista las sesiones (levanta el daemon si no corre)
+  merlin melba [opciones]          Melba revisa el cambio de la rama del directorio actual
   merlin project add <ruta>        registra el repo git que contiene <ruta>
   merlin project list              lista los proyectos registrados
   merlin project rm <nombre>       quita un proyecto del registro (sus sesiones quedan)
@@ -22,6 +23,13 @@ opciones de run:
   --max-steps <n>     llamadas al modelo por turno (por defecto 40)
   --yes, -y           aprueba sin preguntar lo de clase write (editar, shell sin red);
                       lo destructive (shell.net) siempre pregunta
+
+opciones de melba:
+  --base <ref>        compara contra <ref> (por defecto la rama base: main o master)
+  --focus <texto>     qué debía lograr el cambio (si no, la tarea de --session)
+  --session <id>      sesión de origen: recibe el veredicto
+  --json              hallazgos en JSON
+  sale con 0 sin hallazgos, 1 si rechaza, 2 con observaciones y 3 si no pudo revisar
 ";
 
 pub const DEFAULT_MODEL: &str = "gemini-4-hydrogen";
@@ -35,6 +43,16 @@ pub enum Command {
     Sessions,
     Project(ProjectCmd),
     Config(Option<(String, String)>),
+    Melba(MelbaOpts),
+}
+
+/// `merlin melba …`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MelbaOpts {
+    pub base: Option<String>,
+    pub focus: Option<String>,
+    pub session: Option<SessionId>,
+    pub json: bool,
 }
 
 /// `merlin project …`.
@@ -73,6 +91,7 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
             Some(a) => Err(format!("sessions no lleva argumentos: {a}")),
         },
         Some("project") => parse_project(it).map(Command::Project),
+        Some("melba") => parse_melba(it).map(Command::Melba),
         Some("config") => {
             let rest: Vec<&String> = it.collect();
             match rest.as_slice() {
@@ -104,6 +123,31 @@ fn parse_project<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Project
         Some(extra) => Err(format!("argumento de más: {extra}")),
         None => Ok(cmd),
     }
+}
+
+fn parse_melba<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<MelbaOpts, String> {
+    let mut opts = MelbaOpts::default();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{name} necesita un valor"))
+        };
+        match a.as_str() {
+            "--base" => opts.base = Some(value("--base")?),
+            "--focus" => opts.focus = Some(value("--focus")?),
+            "--json" => opts.json = true,
+            "--session" => {
+                let v = value("--session")?;
+                let id = v
+                    .parse()
+                    .map_err(|_| format!("--session espera un id de sesión, no {v:?}"))?;
+                opts.session = Some(id);
+            }
+            other => return Err(format!("melba: opción desconocida: {other}")),
+        }
+    }
+    Ok(opts)
 }
 
 fn parse_tui<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Command, String> {
@@ -285,6 +329,33 @@ mod tests {
         assert!(p(&["--session"]).is_err());
         assert!(p(&["--session", "no-es-un-id"]).is_err());
         assert!(p(&["--session", id, "--model", "m"]).is_err());
+    }
+
+    #[test]
+    fn melba_con_y_sin_opciones() {
+        assert_eq!(p(&["melba"]), Ok(Command::Melba(MelbaOpts::default())));
+        let id = "01JF0000000000000000000000";
+        assert_eq!(
+            p(&[
+                "melba",
+                "--base",
+                "dev",
+                "--focus",
+                "no cobrar dos veces",
+                "--json",
+                "--session",
+                id
+            ]),
+            Ok(Command::Melba(MelbaOpts {
+                base: Some("dev".into()),
+                focus: Some("no cobrar dos veces".into()),
+                session: Some(id.parse().expect("id")),
+                json: true,
+            }))
+        );
+        assert!(p(&["melba", "--base"]).is_err());
+        assert!(p(&["melba", "--session", "x"]).is_err());
+        assert!(p(&["melba", "algo"]).is_err());
     }
 
     #[test]

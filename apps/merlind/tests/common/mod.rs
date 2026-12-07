@@ -19,6 +19,7 @@ use merlin_ports::{
 use merlin_protocol::wire::{ClientMsg, SOCKET_FILE, ServerMsg};
 use merlin_sandbox::{NativeSandbox, SandboxConfig};
 use merlin_store::SqliteStore;
+use merlin_tools::{Builtin, BuiltinTool};
 use merlind::{Backend, Limits, Parts};
 use std::path::Path;
 use std::sync::Arc;
@@ -53,6 +54,16 @@ impl ModelPort for Gated {
         req: &ModelRequest,
         sink: &mut S,
     ) -> Result<ModelResponse, PortError> {
+        if let Some(resp) = melba_step(req) {
+            if melba_waits(req) {
+                self.gate
+                    .acquire()
+                    .await
+                    .map_err(|_| PortError::Other("compuerta cerrada".into()))?
+                    .forget();
+            }
+            return resp;
+        }
         if let Some(resp) = tool_step(req) {
             return Ok(resp);
         }
@@ -86,6 +97,7 @@ pub struct GatedBackend {
 impl Backend for GatedBackend {
     type Model = Gated;
     type Tool = FakeTool;
+    type Sandbox = NativeSandbox;
 
     fn default_model(&self) -> String {
         "falso".into()
@@ -107,6 +119,28 @@ impl Backend for GatedBackend {
             ],
             policy: Default::default(),
         })
+    }
+
+    /// Las de siempre más `fs.read` y `fs.write` de verdad, sobre el
+    /// sandbox de solo lectura. El daemon debe quedarse solo con las de
+    /// lectura.
+    fn build_review(
+        &self,
+        workspace: &Path,
+        store: &Arc<SqliteStore>,
+    ) -> Result<merlind::Review<Self>, String> {
+        let mut config = SandboxConfig::new(workspace, None);
+        config.read_only = true;
+        let sb = Arc::new(NativeSandbox::new(config, None).map_err(|e| e.to_string())?);
+        let mut parts = self.build(workspace, store)?;
+        for k in [Builtin::FsRead, Builtin::FsWrite] {
+            parts.tools.push(FakeTool::Builtin(BuiltinTool::new(
+                k,
+                Arc::clone(&sb),
+                Arc::clone(store),
+            )));
+        }
+        Ok((parts, sb))
     }
 }
 
@@ -345,6 +379,7 @@ pub const SLEEP_MARK: &str = "sleep 43.19";
 pub enum FakeTool {
     Escribir(Escribir),
     Lanza(Lanza),
+    Builtin(BuiltinTool<NativeSandbox, SqliteStore>),
 }
 
 impl ToolPort for FakeTool {
@@ -352,6 +387,7 @@ impl ToolPort for FakeTool {
         match self {
             Self::Escribir(t) => t.spec(),
             Self::Lanza(t) => t.spec(),
+            Self::Builtin(t) => t.spec(),
         }
     }
 
@@ -359,6 +395,7 @@ impl ToolPort for FakeTool {
         match self {
             Self::Escribir(t) => t.paths(args),
             Self::Lanza(t) => t.paths(args),
+            Self::Builtin(t) => t.paths(args),
         }
     }
 
@@ -366,6 +403,7 @@ impl ToolPort for FakeTool {
         match self {
             Self::Escribir(t) => t.run(ctx, args).await,
             Self::Lanza(t) => t.run(ctx, args).await,
+            Self::Builtin(t) => t.run(ctx, args).await,
         }
     }
 }
@@ -426,4 +464,82 @@ pub fn sleeps_alive() -> usize {
         .output()
         .expect("pgrep");
     String::from_utf8_lossy(&out.stdout).lines().count()
+}
+
+/// Guion de Melba: el modelo falso lo sigue cuando sus instrucciones son
+/// las de Melba. Paso a paso (por respuestas ya dadas):
+/// 0. lee `src/div.rs` e intenta escribirlo con `fs.write`;
+/// 1. un hallazgo en una línea que no existe y otro válido en la 2;
+/// 2. `melba.done`;
+/// 3. texto final.
+///
+/// Si el diff trae [`MELBA_ESPERA`], antes del paso 0 espera la compuerta.
+pub const MELBA_ARCHIVO: &str = "src/div.rs";
+pub const MELBA_ESPERA: &str = "MELBA_ESPERA";
+
+/// Primer paso de una revisión cuyo diff trae [`MELBA_ESPERA`].
+fn melba_waits(req: &ModelRequest) -> bool {
+    req.messages.len() == 1
+        && req.messages[0]
+            .content
+            .iter()
+            .any(|c| matches!(c, Content::Text { text, .. } if text.contains(MELBA_ESPERA)))
+}
+
+fn melba_step(req: &ModelRequest) -> Option<Result<ModelResponse, PortError>> {
+    if !req.system.first()?.text.starts_with("Eres Melba") {
+        return None;
+    }
+    let done = req
+        .messages
+        .iter()
+        .filter(|m| matches!(m.role, merlin_ports::Role::Assistant))
+        .count();
+    let uses = |calls: &[(&str, &str, String)]| {
+        Ok(ModelResponse {
+            content: calls
+                .iter()
+                .map(|(id, name, args)| Content::ToolUse {
+                    id: (*id).into(),
+                    name: (*name).into(),
+                    input_json: args.clone(),
+                    signature: None,
+                })
+                .collect(),
+            stop: StopReason::ToolUse,
+            usage: Usage::default(),
+        })
+    };
+    let report = |line: u32| {
+        format!(
+            r#"{{"file":"{MELBA_ARCHIVO}","line":{line},"severity":"high","trigger":"b = 0","failure":"pánico por división por cero"}}"#
+        )
+    };
+    Some(match done {
+        0 => uses(&[
+            ("r", "fs.read", format!(r#"{{"path":"{MELBA_ARCHIVO}"}}"#)),
+            (
+                "w",
+                "fs.write",
+                format!(r#"{{"path":"{MELBA_ARCHIVO}","content":"borrado"}}"#),
+            ),
+        ]),
+        1 => uses(&[
+            ("b1", "melba.report", report(99)),
+            ("ok", "melba.report", report(2)),
+        ]),
+        2 => uses(&[(
+            "d",
+            "melba.done",
+            r#"{"summary":"división sin validar"}"#.into(),
+        )]),
+        _ => Ok(ModelResponse {
+            content: vec![Content::Text {
+                text: "listo".into(),
+                signature: None,
+            }],
+            stop: StopReason::EndTurn,
+            usage: Usage::default(),
+        }),
+    })
 }

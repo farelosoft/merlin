@@ -1791,6 +1791,8 @@ pub(crate) mod tests {
                     task: Some("HU-12".into()),
                     work_window: None,
                     window_clamped_from: None,
+                    role: None,
+                    parent: None,
                 },
             )],
         );
@@ -2944,6 +2946,8 @@ pub(crate) mod tests {
             task: None,
             work_window,
             window_clamped_from: clamped,
+            role: None,
+            parent: None,
         }
     }
 
@@ -3241,6 +3245,8 @@ pub(crate) mod tests {
             task: None,
             work_window: Some(200_000),
             window_clamped_from: None,
+            role: None,
+            parent: None,
         }]);
         let s = text_of(&screen(&mut app, 120, 30));
         assert!(s.contains("0 de 200,0k tokens"), "{s}");

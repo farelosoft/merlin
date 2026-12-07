@@ -323,7 +323,7 @@ impl Review {
     }
 }
 
-fn omit_reason(r: OmitReason) -> &'static str {
+pub(crate) fn omit_reason(r: OmitReason) -> &'static str {
     match r {
         OmitReason::Binary => "binary",
         OmitReason::Lockfile => "lockfile",

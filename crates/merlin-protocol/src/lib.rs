@@ -50,6 +50,17 @@ pub enum Verdict {
     Superficial,
 }
 
+/// Para qué es una sesión.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SessionRole {
+    /// El agente que trabaja en el repo.
+    Agent,
+    /// Melba: revisión aislada y de solo lectura (ADR-0018).
+    Melba,
+}
+
 /// Marcas de un hallazgo aceptado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -95,6 +106,12 @@ pub enum Event {
         /// Lo que se pidió, si superaba la ventana del modelo y se recortó.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window_clamped_from: Option<u32>,
+        /// Para qué es la sesión (ADR-0018 §6). Sin él, la del agente.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<SessionRole>,
+        /// Sesión de origen: la que pidió esta revisión, si la hay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     TurnStarted {
         turn: TurnId,
@@ -276,6 +293,8 @@ mod tests {
                 task: None,
                 work_window: None,
                 window_clamped_from: None,
+                role: None,
+                parent: None,
             },
             Event::SessionStarted {
                 protocol: PROTOCOL_VERSION,
@@ -286,6 +305,8 @@ mod tests {
                 task: Some("HU-12".into()),
                 work_window: Some(200_000),
                 window_clamped_from: Some(2_000_000),
+                role: Some(SessionRole::Melba),
+                parent: Some("01J0000000000000000000000".into()),
             },
             Event::ToolCallProposed {
                 turn: TurnId::new(1),
@@ -392,6 +413,8 @@ mod tests {
                 task: None,
                 work_window: None,
                 window_clamped_from: None,
+                role: None,
+                parent: None,
             }
         );
         assert_eq!(ev.encode().expect("encode"), viejo.to_vec());

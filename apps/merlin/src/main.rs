@@ -1,11 +1,12 @@
 //! `merlin`: CLI. Sin argumentos abre la TUI (cliente del daemon);
 //! `merlin run "<tarea>"` resuelve una tarea sin TUI y deja la sesión en
-//! `~/.merlin/merlin.db`.
+//! `~/.merlin/merlin.db`; `merlin melba` pide una revisión de Melba.
 //!
 //! `--version` no inicializa nada: el CI mide con él el tiempo de arranque.
 
 mod args;
 mod config;
+mod melba;
 mod projects;
 mod run;
 mod sessions;
@@ -60,6 +61,13 @@ fn main() -> ExitCode {
             Err(e) => {
                 let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
                 ExitCode::FAILURE
+            }
+        },
+        Ok(args::Command::Melba(opts)) => match melba::melba(opts) {
+            Ok(code) => code,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::from(melba::EXIT_ERROR)
             }
         },
         Ok(args::Command::Sessions) => match sessions::sessions() {

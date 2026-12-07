@@ -10,7 +10,7 @@ use merlin_ports::{
     Clock, Content, EventStore, Message, ModelPort, ModelRequest, ModelResponse, ModelSink, Offset,
     PortError, Role, StopReason, ToolContext, ToolOutput, ToolPort, UnixMillis,
 };
-use merlin_protocol::{ContextParts, Event, PROTOCOL_VERSION, ProtocolError};
+use merlin_protocol::{ContextParts, Event, PROTOCOL_VERSION, ProtocolError, SessionRole};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
@@ -47,6 +47,12 @@ pub struct AgentConfig {
     /// `SessionStarted`. `None` en una sesión suelta.
     pub project: Option<String>,
     pub task: Option<String>,
+    /// Instrucciones base en lugar de las de merlin (p. ej. las de Melba).
+    /// La guía del repo (`AGENTS.md`) se agrega igual.
+    pub instructions: Option<String>,
+    /// Rol y sesión de origen; van en `SessionStarted` (ADR-0018 §6).
+    pub role: Option<SessionRole>,
+    pub parent: Option<String>,
 }
 
 impl Default for AgentConfig {
@@ -63,6 +69,9 @@ impl Default for AgentConfig {
             work_window: merlin_domain::settings::DEFAULT_WORK_WINDOW,
             project: None,
             task: None,
+            instructions: None,
+            role: None,
+            parent: None,
         }
     }
 }
@@ -124,6 +133,13 @@ pub struct Stored<'a> {
 /// guardado en el store.
 pub trait Observer: ModelSink {
     fn on_stored(&mut self, ev: &Event, stored: Stored<'_>);
+
+    /// Eventos propios que el observador quiere guardar en la sesión, en
+    /// orden, justo después del que acaba de ver (p. ej. los hallazgos que
+    /// validó una tool de Melba). Se pide después de cada `on_stored`.
+    fn take_extra(&mut self) -> Vec<Event> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -195,7 +211,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
     ) -> Result<Self, CoreError> {
         let req = ModelRequest {
             model: config.model.clone(),
-            system: system_blocks(&workspace),
+            system: system_blocks(&workspace, config.instructions.as_deref()),
             tools: deps.tools.iter().map(|t| t.spec().clone()).collect(),
             messages: Vec::new(),
             max_tokens: config.max_tokens,
@@ -226,6 +242,8 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     task: agent.config.task.clone(),
                     work_window: Some(agent.window.tokens),
                     window_clamped_from: agent.window.clamped_from,
+                    role: agent.config.role,
+                    parent: agent.config.parent.clone(),
                 },
                 obs,
             )
@@ -745,7 +763,22 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
     }
 
     /// Guarda el evento y solo después lo muestra.
+    /// Guarda los extras pendientes del observador fuera de un turno (p. ej.
+    /// el fin de una revisión).
+    pub async fn flush<O: Observer>(&self, obs: &mut O) -> Result<(), CoreError> {
+        for extra in obs.take_extra() {
+            self.emit_one(extra, obs).await?;
+        }
+        Ok(())
+    }
+
     async fn emit<O: Observer>(&self, ev: Event, obs: &mut O) -> Result<(), CoreError> {
+        self.emit_one(ev, obs).await?;
+        // Los extras no traen extras: el observador los entrega todos juntos.
+        self.flush(obs).await
+    }
+
+    async fn emit_one<O: Observer>(&self, ev: Event, obs: &mut O) -> Result<(), CoreError> {
         let bytes = ev.encode()?;
         let ts = self.clock.now();
         let offset = self

@@ -155,6 +155,16 @@ async fn command<B: Backend>(
                 Err(e) => error(&e),
             },
         ),
+        ClientMsg::StartReview {
+            workspace,
+            parent,
+            base,
+            focus,
+        } => Some(
+            crate::review::start(state, &workspace, parent, base, focus)
+                .await
+                .unwrap_or_else(|e| error(&e)),
+        ),
         ClientMsg::SendMessage { session, text } => {
             state.sessions.send(session, text).err().map(|e| error(&e))
         }

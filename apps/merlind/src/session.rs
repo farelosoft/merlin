@@ -27,6 +27,7 @@ use merlin_core::{
 };
 use merlin_domain::Settings;
 use merlin_domain::{Decision, SessionId, ToolCallId, TurnId};
+use merlin_melba::{Review, SessionTool};
 use merlin_ports::Clock;
 use merlin_ports::{ConfigStore, IdGen, ModelEvent, ModelSink};
 use merlin_protocol::Event;
@@ -205,6 +206,48 @@ impl Sessions {
     }
 }
 
+/// El agente de una sesión del daemon.
+type SessionAgent<B> = Agent<
+    <B as Backend>::Model,
+    SessionTool<<B as Backend>::Tool, <B as Backend>::Sandbox>,
+    merlin_store::SqliteStore,
+    SystemClock,
+>;
+
+/// Las partes de una sesión, con sus tools ya envueltas.
+pub type SessionParts<B> =
+    Parts<<B as Backend>::Model, SessionTool<<B as Backend>::Tool, <B as Backend>::Sandbox>>;
+
+/// Una sesión que es una revisión de Melba: corre un solo turno con
+/// `prompt` y, al terminar, cierra la revisión (ADR-0018 §6).
+#[derive(Debug)]
+pub struct ReviewRun {
+    pub review: Arc<Mutex<Review>>,
+    pub parent: Option<SessionId>,
+    pub prompt: String,
+}
+
+/// Canonicaliza la ruta que manda un cliente.
+pub fn canonical(workspace: &str) -> Result<PathBuf, String> {
+    PathBuf::from(workspace)
+        .canonicalize()
+        .map_err(|e| format!("workspace {workspace}: {e}"))
+}
+
+/// Ventana de trabajo (ADR-0008): la del repo o la global.
+pub async fn work_window<B>(state: &State<B>, workspace: &std::path::Path) -> Result<u32, String> {
+    match merlin_core::repo_work_window(workspace).map_err(|e| e.to_string())? {
+        Some(n) => Ok(n),
+        None => {
+            let pairs = state.store.config().await.map_err(|e| e.to_string())?;
+            Ok(
+                Settings::from_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+                    .work_window,
+            )
+        }
+    }
+}
+
 /// Pide al daemon una sesión nueva: la abre (registra `SessionStarted`) y
 /// deja su tarea esperando mensajes.
 pub async fn create<B: Backend>(
@@ -214,9 +257,7 @@ pub async fn create<B: Backend>(
     project: Option<String>,
     task: Option<String>,
 ) -> Result<SessionId, String> {
-    let workspace = PathBuf::from(&workspace)
-        .canonicalize()
-        .map_err(|e| format!("workspace {workspace}: {e}"))?;
+    let workspace = canonical(&workspace)?;
     // Dentro de un repo, el proyecto queda registrado y la sesión lo lleva
     // (salvo que quien la abre diga otro).
     let registered = crate::project::register(state, &workspace).await;
@@ -226,6 +267,35 @@ pub async fn create<B: Backend>(
         tools,
         policy,
     } = state.backend.build(&workspace, &state.store)?;
+    let config = AgentConfig {
+        work_window: work_window(state, &workspace).await?,
+        model: model.unwrap_or_else(|| state.backend.default_model()),
+        project,
+        task,
+        ..AgentConfig::default()
+    };
+    let parts = Parts {
+        model: port,
+        tools: tools.into_iter().map(SessionTool::Base).collect(),
+        policy,
+    };
+    open(state, workspace, parts, config, None).await
+}
+
+/// Abre la sesión con sus partes y deja su tarea esperando mensajes. Con
+/// `review`, le manda el primer mensaje y la cierra después de ese turno.
+pub async fn open<B: Backend>(
+    state: &Arc<State<B>>,
+    workspace: PathBuf,
+    parts: SessionParts<B>,
+    config: AgentConfig,
+    review: Option<ReviewRun>,
+) -> Result<SessionId, String> {
+    let Parts {
+        model: port,
+        tools,
+        policy,
+    } = parts;
     let id = UlidGen.session_id();
     let approval = Waiting::default();
     let mut obs = HubObserver {
@@ -237,21 +307,7 @@ pub async fn create<B: Backend>(
         pause: PauseWait::default(),
         pause_answer: PauseAnswer::default(),
         changes: state.changes.clone(),
-    };
-    // Ventana de trabajo (ADR-0008): la del repo o la global.
-    let work_window = match merlin_core::repo_work_window(&workspace).map_err(|e| e.to_string())? {
-        Some(n) => n,
-        None => {
-            let pairs = state.store.config().await.map_err(|e| e.to_string())?;
-            Settings::from_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str()))).work_window
-        }
-    };
-    let config = AgentConfig {
-        work_window,
-        model: model.unwrap_or_else(|| state.backend.default_model()),
-        project,
-        task,
-        ..AgentConfig::default()
+        review: review.as_ref().map(|r| Arc::clone(&r.review)),
     };
     let deps = AgentDeps {
         model: port,
@@ -263,6 +319,14 @@ pub async fn create<B: Backend>(
         .await
         .map_err(|e| e.to_string())?;
     let (messages, rx) = mpsc::channel(PENDING_MESSAGES);
+    let mut finish = None;
+    if let Some(r) = review {
+        // El canal está vacío: entra seguro.
+        messages
+            .try_send(r.prompt)
+            .map_err(|_| "no se pudo encolar la revisión".to_owned())?;
+        finish = Some(r.parent);
+    }
     let cancel = CancelSlot::default();
     let queued = Queue::default();
     let busy = Arc::new(AtomicBool::new(false));
@@ -282,13 +346,14 @@ pub async fn create<B: Backend>(
         cancel,
         queued,
         busy,
+        review: finish,
     };
     tokio::spawn(run(agent, rx, obs, parts, Arc::clone(state)));
     Ok(id)
 }
 
 async fn run<B: Backend>(
-    mut agent: Agent<B::Model, B::Tool, merlin_store::SqliteStore, SystemClock>,
+    mut agent: SessionAgent<B>,
     mut rx: mpsc::Receiver<String>,
     mut obs: HubObserver,
     parts: Running,
@@ -298,6 +363,7 @@ async fn run<B: Backend>(
         cancel,
         queued,
         busy,
+        review,
     } = parts;
     let id = agent.session_id();
     let mut approver = RemoteApprover(Arc::clone(&obs.answer), Arc::clone(&obs.pause_answer), None);
@@ -324,6 +390,14 @@ async fn run<B: Backend>(
                     Some(slot) => slot,
                     None => {
                         cancel.lock().unwrap_or_else(PoisonError::into_inner).take();
+                        // Una revisión cancelada antes de empezar se cierra
+                        // igual: incompleta, sin hallazgos.
+                        if let Some(parent) = review {
+                            if let Err(e) = finish_review(&agent, &mut obs, parent, &state).await {
+                                log(&format!("revisión {id}: {e}"));
+                            }
+                            break;
+                        }
                         continue;
                     }
                 }
@@ -352,6 +426,13 @@ async fn run<B: Backend>(
             log(&format!("sesión {id}: {e}"));
             break;
         }
+        // Una revisión es un solo turno: termine como termine, se cierra.
+        if let Some(parent) = review {
+            if let Err(e) = finish_review(&agent, &mut obs, parent, &state).await {
+                log(&format!("revisión {id}: {e}"));
+            }
+            break;
+        }
     }
     state.sessions.lock().remove(&id);
     state.touch();
@@ -362,6 +443,31 @@ struct Running {
     cancel: CancelSlot,
     queued: Queue,
     busy: Arc<AtomicBool>,
+    /// Es una revisión: `Some(parent)`.
+    review: Option<Option<SessionId>>,
+}
+
+/// Cierra la revisión: `ReviewFinished` en la sesión de Melba y, si hay
+/// sesión de origen, un resumen igual en ella (con el id de la revisión),
+/// para que su TUI lo vea sin suscribirse a otra.
+async fn finish_review<B: Backend>(
+    agent: &SessionAgent<B>,
+    obs: &mut HubObserver,
+    parent: Option<SessionId>,
+    state: &State<B>,
+) -> Result<(), String> {
+    let finished = obs
+        .review
+        .as_ref()
+        .and_then(|r| r.lock().unwrap_or_else(PoisonError::into_inner).finish());
+    agent.flush(obs).await.map_err(|e| e.to_string())?;
+    let (Some(parent), Some(mut ev)) = (parent, finished) else {
+        return Ok(());
+    };
+    if let Event::ReviewFinished { review_session, .. } = &mut ev {
+        *review_session = Some(agent.session_id().to_string());
+    }
+    crate::review::notify_parent(state, parent, &ev).await
 }
 
 fn set_queued(queued: &Queue, obs: &HubObserver, waiting: Option<wire::Waiting>) {
@@ -430,6 +536,8 @@ struct HubObserver {
     pause: PauseWait,
     pause_answer: PauseAnswer,
     changes: tokio::sync::watch::Sender<u64>,
+    /// La revisión, si la sesión es de Melba.
+    review: Option<Arc<Mutex<Review>>>,
 }
 
 impl HubObserver {
@@ -469,7 +577,24 @@ impl HubObserver {
 }
 
 impl Observer for HubObserver {
+    fn take_extra(&mut self) -> Vec<Event> {
+        self.review.as_ref().map_or_else(Vec::new, |r| {
+            r.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take_events()
+        })
+    }
+
     fn on_stored(&mut self, ev: &Event, stored: Stored<'_>) {
+        // Melba leyó un archivo: cuenta para «revisión superficial».
+        if let (Some(r), Event::ToolCallProposed { tool, paths, .. }) = (&self.review, ev)
+            && tool == "fs.read"
+        {
+            let mut r = r.lock().unwrap_or_else(PoisonError::into_inner);
+            for p in paths {
+                r.note_read(p);
+            }
+        }
         match ev {
             Event::TurnStarted { turn, .. } => {
                 self.turn = Some(*turn);

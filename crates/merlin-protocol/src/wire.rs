@@ -124,6 +124,18 @@ pub enum ClientMsg {
     },
     /// Responde `Config`.
     GetConfig,
+    /// Lanza una revisión de Melba sobre el cambio de `workspace` (ADR-0018):
+    /// `base` reemplaza a la rama base; `focus`, a la spec de la sesión
+    /// `parent`. Responde `ReviewCreated`.
+    StartReview {
+        workspace: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<String>,
+    },
 }
 
 /// Del daemon al frontend.
@@ -186,6 +198,15 @@ pub enum ServerMsg {
     Queued {
         session: SessionId,
         waiting: Option<Waiting>,
+    },
+    /// Respuesta a `StartReview`. `session` es la sesión de Melba; sin ella
+    /// no había nada que revisar y `note` dice por qué. Con ella, `note` es
+    /// un aviso para antes de empezar (p. ej. sin base, se revisa todo).
+    ReviewCreated {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// Error de un comando (sesión desconocida, aprobación ya resuelta…).
     Error {
@@ -495,6 +516,18 @@ mod tests {
                 value: "5".into(),
             },
             ClientMsg::GetConfig,
+            ClientMsg::StartReview {
+                workspace: "/repos/pagos".into(),
+                parent: Some(sid()),
+                base: Some("main".into()),
+                focus: Some("el cobro no debe duplicarse".into()),
+            },
+            ClientMsg::StartReview {
+                workspace: "/repos/pagos".into(),
+                parent: None,
+                base: None,
+                focus: None,
+            },
         ]
     }
 
@@ -623,6 +656,14 @@ mod tests {
             },
             ServerMsg::Error {
                 message: "sesión desconocida".into(),
+            },
+            ServerMsg::ReviewCreated {
+                session: Some(sid()),
+                note: Some("sin base: se revisa todo".into()),
+            },
+            ServerMsg::ReviewCreated {
+                session: None,
+                note: Some("no hay cambios que revisar".into()),
             },
         ]
     }
