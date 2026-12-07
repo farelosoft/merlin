@@ -3,7 +3,8 @@
 //! valores por defecto y qué es válido.
 
 use crate::melba::{
-    DEFAULT_LONG_TOKENS, DEFAULT_MAX_FILES, DEFAULT_MAX_LINES, ModelRef, RiskRules, Routing,
+    AutoAction, DEFAULT_LONG_TOKENS, DEFAULT_MAX_FILES, DEFAULT_MAX_LINES, ModelRef, Risk,
+    RiskRules, Routing,
 };
 
 /// Agentes trabajando a la vez como mucho (ADR-0012).
@@ -34,6 +35,14 @@ pub const MELBA_ROUTES: [[&str; 2]; 3] = [
     [MELBA_ROUTE_MEDIUM, MELBA_ROUTE_MEDIUM_LONG],
     [MELBA_ROUTE_HIGH, MELBA_ROUTE_HIGH_LONG],
 ];
+/// Qué hace merlin solo al terminar un turno que escribió archivos, por
+/// riesgo (ADR-0018 §8): `nada`, `sugerir` o `lanzar`.
+pub const MELBA_AUTO_LOW: &str = "melba.auto.low";
+pub const MELBA_AUTO_MEDIUM: &str = "melba.auto.medium";
+pub const MELBA_AUTO_HIGH: &str = "melba.auto.high";
+/// En el orden de [`Risk::ALL`].
+pub const MELBA_AUTO: [&str; 3] = [MELBA_AUTO_LOW, MELBA_AUTO_MEDIUM, MELBA_AUTO_HIGH];
+
 /// Tokens a partir de los cuales un diff es largo.
 pub const MELBA_LONG_TOKENS: &str = "melba.long_tokens";
 /// Umbrales y rutas críticas del riesgo del cambio (ADR-0018 §7).
@@ -127,6 +136,21 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         TUI_DETAIL,
         "simple",
         "la TUI cuenta lo que hace en frases simples o en detalle (simple, detallado)",
+    ),
+    (
+        MELBA_AUTO_LOW,
+        "nada",
+        "al terminar un turno que escribió archivos, con riesgo bajo: nada, sugerir revisar con Melba o lanzarla",
+    ),
+    (
+        MELBA_AUTO_MEDIUM,
+        "sugerir",
+        "al terminar un turno que escribió archivos, con riesgo medio: nada, sugerir revisar con Melba o lanzarla",
+    ),
+    (
+        MELBA_AUTO_HIGH,
+        "lanzar",
+        "al terminar un turno que escribió archivos, con riesgo alto: nada, sugerir revisar con Melba o lanzarla",
     ),
     (
         MELBA_ROUTE_LOW,
@@ -224,6 +248,12 @@ pub fn spec(key: &str) -> Option<(&'static str, Kind)> {
         ),
         THEME => ("Tema", Kind::Choice(&["auto", "oscuro", "claro"])),
         TUI_DETAIL => ("Detalle de la TUI", Kind::Choice(&["simple", "detallado"])),
+        MELBA_AUTO_LOW => ("Melba sola · riesgo bajo", Kind::Choice(AutoAction::VALUES)),
+        MELBA_AUTO_MEDIUM => (
+            "Melba sola · riesgo medio",
+            Kind::Choice(AutoAction::VALUES),
+        ),
+        MELBA_AUTO_HIGH => ("Melba sola · riesgo alto", Kind::Choice(AutoAction::VALUES)),
         MELBA_ROUTE_LOW => ("Melba · riesgo bajo", ROUTE),
         MELBA_ROUTE_LOW_LONG => ("Melba · riesgo bajo, diff largo", ROUTE),
         MELBA_ROUTE_MEDIUM => ("Melba · riesgo medio", ROUTE),
@@ -346,6 +376,9 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
                     .map_err(|e| format!("{k}: {e}"))
             }
         }
+        k if MELBA_AUTO.contains(&k) => AutoAction::parse(value)
+            .map(|a| a.as_str().to_owned())
+            .ok_or_else(|| format!("{k} es nada, sugerir o lanzar, no {value:?}")),
         MELBA_LONG_TOKENS => number(MELBA_LONG_TOKENS, value, 1_000, 10_000_000),
         MELBA_RISK_LINES => number(MELBA_RISK_LINES, value, 1, 1_000_000),
         MELBA_RISK_FILES => number(MELBA_RISK_FILES, value, 1, 10_000),
@@ -413,6 +446,12 @@ pub fn melba(pairs: &[(&str, &str)]) -> (Routing, RiskRules) {
         max_files: num(MELBA_RISK_FILES, DEFAULT_MAX_FILES),
     };
     (routing, rules)
+}
+
+/// Qué hacer solo con un cambio de riesgo `risk`.
+pub fn melba_auto(pairs: &[(&str, &str)], risk: Risk) -> AutoAction {
+    AutoAction::parse(&value_of(pairs, MELBA_AUTO[risk as usize]))
+        .unwrap_or_else(|| AutoAction::default_for(risk))
 }
 
 /// La ventana de trabajo de una sesión: la del proyecto si la fija, si no
@@ -586,6 +625,17 @@ mod tests {
             Some("gemini/flash".into())
         );
         assert!(routing.cell(crate::melba::Risk::Medium, false).is_none());
+        // Melba sola: por defecto nada / sugerir / lanzar; configurable.
+        let acts: Vec<_> = Risk::ALL.iter().map(|r| melba_auto(&[], *r)).collect();
+        assert_eq!(
+            acts,
+            [AutoAction::Nothing, AutoAction::Suggest, AutoAction::Launch]
+        );
+        assert_eq!(
+            melba_auto(&[(MELBA_AUTO_LOW, "lanzar")], Risk::Low),
+            AutoAction::Launch
+        );
+        assert!(validate(MELBA_AUTO_HIGH, "siempre").is_err());
         assert_eq!(
             rules,
             RiskRules {

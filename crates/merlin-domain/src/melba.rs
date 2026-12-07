@@ -289,6 +289,71 @@ pub fn route(
     }
 }
 
+/// Qué hacer, sin que nadie lo pida, al terminar un turno que escribió
+/// archivos (ADR-0018 §8): `melba.auto.<riesgo>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoAction {
+    Nothing,
+    Suggest,
+    Launch,
+}
+
+impl AutoAction {
+    pub const VALUES: &[&str] = &["nada", "sugerir", "lanzar"];
+
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_lowercase().as_str() {
+            "nada" => Some(Self::Nothing),
+            "sugerir" => Some(Self::Suggest),
+            "lanzar" => Some(Self::Launch),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Nothing => "nada",
+            Self::Suggest => "sugerir",
+            Self::Launch => "lanzar",
+        }
+    }
+
+    /// Por defecto: bajo → nada, medio → sugerir, alto → lanzar.
+    pub fn default_for(risk: Risk) -> Self {
+        match risk {
+            Risk::Low => Self::Nothing,
+            Risk::Medium => Self::Suggest,
+            Risk::High => Self::Launch,
+        }
+    }
+}
+
+/// Rondas agente ↔ Melba como mucho en modo autónomo antes de escalar.
+pub const MAX_AUTONOMOUS_ROUNDS: u32 = 3;
+
+/// Qué sigue después de un veredicto en modo autónomo (cuando exista, con
+/// Bob). Punto de extensión: el daemon todavía no lo usa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterVerdict {
+    /// Nada que corregir.
+    Done,
+    /// Los hallazgos van al agente para la ronda `round` (desde 1).
+    PassToAgent { round: u32 },
+    /// Pasaron las rondas: decide la persona.
+    Escalate,
+}
+
+/// `rejected`: el veredicto fue «rechaza». `rounds`: rondas ya hechas.
+pub fn after_verdict(rejected: bool, rounds: u32) -> AfterVerdict {
+    if !rejected {
+        AfterVerdict::Done
+    } else if rounds < MAX_AUTONOMOUS_ROUNDS {
+        AfterVerdict::PassToAgent { round: rounds + 1 }
+    } else {
+        AfterVerdict::Escalate
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,5 +511,28 @@ mod tests {
         let r = route(&t, Risk::High, 60_001, "sesion", only_gemini);
         assert_eq!(r.used, "high");
         assert!(r.note.is_some_and(|n| n.starts_with("anthropic/high-long")));
+    }
+
+    #[test]
+    fn acciones_automaticas_y_rondas_autonomas() {
+        assert_eq!(AutoAction::default_for(Risk::Low), AutoAction::Nothing);
+        assert_eq!(AutoAction::default_for(Risk::Medium), AutoAction::Suggest);
+        assert_eq!(AutoAction::default_for(Risk::High), AutoAction::Launch);
+        for v in AutoAction::VALUES {
+            assert_eq!(AutoAction::parse(v).map(AutoAction::as_str), Some(*v));
+        }
+        assert_eq!(AutoAction::parse(" Lanzar "), Some(AutoAction::Launch));
+        assert_eq!(AutoAction::parse("siempre"), None);
+
+        assert_eq!(after_verdict(false, 0), AfterVerdict::Done);
+        assert_eq!(
+            after_verdict(true, 0),
+            AfterVerdict::PassToAgent { round: 1 }
+        );
+        assert_eq!(
+            after_verdict(true, 2),
+            AfterVerdict::PassToAgent { round: 3 }
+        );
+        assert_eq!(after_verdict(true, 3), AfterVerdict::Escalate);
     }
 }

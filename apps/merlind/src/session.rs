@@ -26,13 +26,13 @@ use merlin_core::{
     UlidGen,
 };
 use merlin_domain::Settings;
-use merlin_domain::{Decision, SessionId, ToolCallId, TurnId};
+use merlin_domain::{Decision, PermissionClass, SessionId, ToolCallId, TurnId};
 use merlin_melba::{Review, SessionTool};
 use merlin_ports::Clock;
 use merlin_ports::{ConfigStore, IdGen, ModelEvent, ModelSink};
 use merlin_protocol::Event;
 use merlin_protocol::wire::{self, EventFrame, ServerMsg};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -308,6 +308,8 @@ pub async fn open<B: Backend>(
         pause_answer: PauseAnswer::default(),
         changes: state.changes.clone(),
         review: review.as_ref().map(|r| Arc::clone(&r.review)),
+        writes: HashSet::new(),
+        wrote: false,
     };
     let deps = AgentDeps {
         model: port,
@@ -315,7 +317,7 @@ pub async fn open<B: Backend>(
         store: Arc::clone(&state.store),
         clock: SystemClock,
     };
-    let agent = Agent::start(deps, id, workspace, policy, config, &mut obs)
+    let agent = Agent::start(deps, id, workspace.clone(), policy, config, &mut obs)
         .await
         .map_err(|e| e.to_string())?;
     let (messages, rx) = mpsc::channel(PENDING_MESSAGES);
@@ -347,6 +349,7 @@ pub async fn open<B: Backend>(
         queued,
         busy,
         review: finish,
+        workspace,
     };
     tokio::spawn(run(agent, rx, obs, parts, Arc::clone(state)));
     Ok(id)
@@ -364,6 +367,7 @@ async fn run<B: Backend>(
         queued,
         busy,
         review,
+        workspace,
     } = parts;
     let id = agent.session_id();
     let mut approver = RemoteApprover(Arc::clone(&obs.answer), Arc::clone(&obs.pause_answer), None);
@@ -426,6 +430,10 @@ async fn run<B: Backend>(
             log(&format!("sesión {id}: {e}"));
             break;
         }
+        // Escribió archivos: quizá Melba deba revisar sola (ADR-0018 §8).
+        if review.is_none() && std::mem::take(&mut obs.wrote) {
+            crate::review::after_turn(&state, id, &workspace).await;
+        }
         // Una revisión es un solo turno: termine como termine, se cierra.
         if let Some(parent) = review {
             if let Err(e) = finish_review(&agent, &mut obs, parent, &state).await {
@@ -445,6 +453,7 @@ struct Running {
     busy: Arc<AtomicBool>,
     /// Es una revisión: `Some(parent)`.
     review: Option<Option<SessionId>>,
+    workspace: PathBuf,
 }
 
 /// Cierra la revisión: `ReviewFinished` en la sesión de Melba y, si hay
@@ -538,6 +547,10 @@ struct HubObserver {
     changes: tokio::sync::watch::Sender<u64>,
     /// La revisión, si la sesión es de Melba.
     review: Option<Arc<Mutex<Review>>>,
+    /// Llamadas de clase `write` del turno, hasta que terminan.
+    writes: HashSet<ToolCallId>,
+    /// El turno escribió algo con éxito.
+    wrote: bool,
 }
 
 impl HubObserver {
@@ -596,8 +609,24 @@ impl Observer for HubObserver {
             }
         }
         match ev {
+            Event::ToolCallProposed {
+                call,
+                class: PermissionClass::Write,
+                ..
+            } => {
+                self.writes.insert(*call);
+            }
+            Event::ToolCallFinished { call, is_error, .. } => {
+                let was_write = self.writes.remove(call);
+                self.wrote |= was_write && !is_error;
+            }
+            _ => {}
+        }
+        match ev {
             Event::TurnStarted { turn, .. } => {
                 self.turn = Some(*turn);
+                self.writes.clear();
+                self.wrote = false;
                 crate::touch(&self.changes);
             }
             Event::ToolCallProposed {

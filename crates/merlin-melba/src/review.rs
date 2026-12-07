@@ -97,15 +97,16 @@ pub struct Review {
 impl Review {
     /// Empieza la revisión y deja `ReviewStarted` en la bandeja.
     pub fn new(package: ReviewPackage) -> Self {
-        Self::with(package, None, None)
+        Self::with(package, None, None, false)
     }
 
-    /// Como [`Review::new`], con el riesgo y el modelo elegido en el
-    /// `ReviewStarted`.
+    /// Como [`Review::new`], con el riesgo, el modelo elegido y si la lanzó
+    /// el harness solo, en el `ReviewStarted`.
     pub fn with(
         package: ReviewPackage,
         risk: Option<RiskAssessment>,
         model: Option<Routed>,
+        auto: bool,
     ) -> Self {
         let base = match &package.base {
             ChangeBase::MergeBase { sha, .. } => sha.clone(),
@@ -126,6 +127,7 @@ impl Review {
                 .collect(),
             risk: risk.map(Box::new),
             model: model.map(Box::new),
+            auto,
         };
         Self {
             package,

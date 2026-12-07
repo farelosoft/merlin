@@ -211,6 +211,16 @@ pub enum Event {
         /// Modelo pedido por la tabla de ruteo, el usado y por qué (§9).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<Box<Routed>>,
+        /// La lanzó el harness solo, por el riesgo del cambio (§8): su
+        /// costo se ve aparte en el monitor.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto: bool,
+    },
+    /// El harness sugiere revisar con Melba (`melba.auto.<riesgo>` =
+    /// `sugerir`), en la sesión que hizo el cambio. Una por huella.
+    ReviewSuggested {
+        risk: Box<RiskAssessment>,
+        diff_hash: String,
     },
     /// Un `melba.report` pasó la validación del harness. Con la marca
     /// `merged`, reemplaza al hallazgo con el mismo `id`.
@@ -268,6 +278,7 @@ impl Event {
             Event::ReviewStarted { .. } => "ReviewStarted",
             Event::MelbaFinding { .. } => "MelbaFinding",
             Event::ReviewFinished { .. } => "ReviewFinished",
+            Event::ReviewSuggested { .. } => "ReviewSuggested",
         }
     }
 
@@ -360,6 +371,14 @@ mod tests {
                     used: "gemini-4-hydrogen".into(),
                     note: Some("groq/llama: sin adaptador".into()),
                 })),
+                auto: true,
+            },
+            Event::ReviewSuggested {
+                risk: Box::new(RiskAssessment {
+                    level: Risk::Medium,
+                    reason: "300 líneas cambiadas".into(),
+                }),
+                diff_hash: "0123456789abcdef".into(),
             },
             Event::MelbaFinding {
                 id: 1,
