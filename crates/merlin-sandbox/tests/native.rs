@@ -343,3 +343,34 @@ fn con_red_completa_no_alcanza_sockets_unix_locales() {
     }
     assert!(listener.accept().is_err(), "el socket recibió una conexión");
 }
+
+#[test]
+fn solo_lectura_no_escribe_el_workspace_pero_si_el_temporal() {
+    let dir = tempfile::tempdir().expect("ws");
+    let ws = dir.path().canonicalize().expect("canon");
+    std::fs::write(ws.join("inside.txt"), "hola").expect("inside");
+    let mut config = SandboxConfig::new(&ws, None);
+    config.read_only = true;
+    let sb = NativeSandbox::new(config, None).expect("sandbox");
+    let o = block_on(sb.exec(&sh(
+        "cat inside.txt; echo x > nuevo.txt; echo y >> inside.txt; echo t > \"$TMPDIR/t\" && echo tmp-ok",
+    )))
+    .expect("exec");
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.starts_with("hola"), "lee el workspace: {out}");
+    assert!(
+        out.contains("tmp-ok"),
+        "el temporal sigue escribible: {out} {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(!ws.join("nuevo.txt").exists(), "no crea archivos");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("inside.txt")).expect("inside"),
+        "hola"
+    );
+    assert!(matches!(
+        sb.resolve("inside.txt", Access::Write),
+        Err(PortError::Denied(_))
+    ));
+    assert!(sb.resolve("inside.txt", Access::Read).is_ok());
+}

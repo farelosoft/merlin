@@ -14,7 +14,12 @@ const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 enum Backend {
     /// macOS. Con un temporal privado escribible (el `/tmp` del sistema no lo es).
     #[cfg(target_os = "macos")]
-    Seatbelt { tmp: tempfile::TempDir },
+    /// `_tmp` mantiene vivo el directorio; `tmp_real` es la ruta canónica: Seatbelt compara rutas reales y el
+    /// temporal de macOS vive bajo `/var`, que es un symlink a `/private/var`.
+    Seatbelt {
+        _tmp: tempfile::TempDir,
+        tmp_real: PathBuf,
+    },
     /// Linux. `/tmp` es un tmpfs privado.
     #[cfg(target_os = "linux")]
     Bubblewrap { exe: PathBuf },
@@ -27,6 +32,7 @@ pub struct NativeSandbox {
     home: Option<PathBuf>,
     deny_read: Vec<PathBuf>,
     protected: Vec<String>,
+    read_only: bool,
     backend: Backend,
 }
 
@@ -58,6 +64,7 @@ impl NativeSandbox {
             home,
             deny_read,
             protected: config.protected,
+            read_only: config.read_only,
             backend: detect()?,
         })
     }
@@ -83,17 +90,18 @@ impl NativeSandbox {
             .collect();
         let (mut out, tmpdir) = match &self.backend {
             #[cfg(target_os = "macos")]
-            Backend::Seatbelt { tmp } => {
+            Backend::Seatbelt { tmp_real, .. } => {
                 let mut c = std::process::Command::new(SANDBOX_EXEC);
                 c.args(crate::seatbelt::args(
                     &self.workspace,
-                    tmp.path(),
+                    tmp_real,
                     &self.deny_read,
                     &protected,
                     network,
+                    self.read_only,
                 ));
                 c.arg(&cmd.program);
-                (c, tmp.path().to_path_buf())
+                (c, tmp_real.clone())
             }
             #[cfg(target_os = "linux")]
             Backend::Bubblewrap { exe } => {
@@ -110,6 +118,7 @@ impl NativeSandbox {
                     &deny,
                     &protected,
                     network,
+                    self.read_only,
                 ));
                 c.arg(&cmd.program);
                 (c, PathBuf::from("/tmp"))
@@ -136,7 +145,13 @@ impl NativeSandbox {
 
 impl Sandbox for NativeSandbox {
     fn resolve(&self, rel: &str, access: Access) -> Result<PathBuf, PortError> {
-        paths::resolve(&self.workspace, rel, access, &self.protected)
+        let path = paths::resolve(&self.workspace, rel, access, &self.protected)?;
+        if self.read_only && access == Access::Write {
+            return Err(PortError::Denied(format!(
+                "`{rel}`: el workspace es de solo lectura"
+            )));
+        }
+        Ok(path)
     }
 
     async fn exec(&self, cmd: &Command) -> Result<ExecOutput, PortError> {
@@ -179,7 +194,14 @@ fn detect() -> Result<Backend, PortError> {
         .prefix("merlin-sandbox-")
         .tempdir()
         .map_err(|e| PortError::Other(format!("no se pudo crear el temporal: {e}")))?;
-    Ok(Backend::Seatbelt { tmp })
+    let tmp_real = tmp
+        .path()
+        .canonicalize()
+        .map_err(|e| PortError::Other(format!("temporal inválido: {e}")))?;
+    Ok(Backend::Seatbelt {
+        _tmp: tmp,
+        tmp_real,
+    })
 }
 
 #[cfg(target_os = "linux")]

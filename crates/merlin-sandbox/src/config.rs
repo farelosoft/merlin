@@ -34,6 +34,10 @@ pub struct SandboxConfig {
     pub deny_read: Vec<PathBuf>,
     /// Rutas relativas al workspace de solo lectura.
     pub protected: Vec<String>,
+    /// Workspace entero de solo lectura (revisiones de Melba, ADR-0018):
+    /// `exec` no puede escribir en él y `resolve(…, Write)` lo rechaza.
+    /// Solo el temporal privado sigue escribible.
+    pub read_only: bool,
 }
 
 impl SandboxConfig {
@@ -47,6 +51,7 @@ impl SandboxConfig {
             workspace: workspace.into(),
             deny_read,
             protected: PROTECTED.iter().map(|s| (*s).to_owned()).collect(),
+            read_only: false,
         }
     }
 }
@@ -62,5 +67,6 @@ mod tests {
         assert!(c.deny_read.contains(&PathBuf::from("/home/u/.merlin")));
         assert!(c.protected.iter().any(|p| p == ".git/hooks"));
         assert!(SandboxConfig::new("/ws", None).deny_read.is_empty());
+        assert!(!c.read_only, "por defecto el workspace es escribible");
     }
 }

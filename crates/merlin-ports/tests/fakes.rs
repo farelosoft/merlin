@@ -210,3 +210,28 @@ fn el_registro_en_memoria_cumple_su_contrato() {
 fn la_config_en_memoria_cumple_su_contrato() {
     block_on(contract::config_store(&MemConfigStore::default())).expect("contrato de ConfigStore");
 }
+
+#[test]
+fn fake_change_source_cumple_el_contrato() {
+    let mut src = FakeChangeSource::with_diff("diff --git a/cambiado.txt b/cambiado.txt\n");
+    src.snapshot.untracked.push(UntrackedFile {
+        path: "nuevo.txt".into(),
+        size: 2,
+        bytes: Some(b"hi".to_vec()),
+    });
+    block_on(contract::change_source(&src)).expect("contrato de ChangeSource");
+}
+
+#[test]
+fn fake_change_source_respeta_base_explicita_y_error() {
+    let mut src = FakeChangeSource::with_diff("");
+    src.branches.push("develop".into());
+    let snap = block_on(src.snapshot(&ChangeRequest::new(Some("develop".into()), None)))
+        .expect("develop existe");
+    assert!(matches!(snap.base, ChangeBase::MergeBase { with, .. } if with == "develop"));
+    src.error = Some(PortError::Invalid("no es un repo git".into()));
+    assert!(matches!(
+        block_on(src.snapshot(&ChangeRequest::new(None, None))),
+        Err(PortError::Invalid(_))
+    ));
+}
