@@ -13,6 +13,7 @@
 
 pub mod wire;
 
+use merlin_domain::melba::{RiskAssessment, Routed};
 use merlin_domain::{Decision, Finding, PermissionClass, ToolCallId, TurnId, TurnState, Usage};
 use merlin_ports::{ArtifactId, Content, StopReason};
 use serde::{Deserialize, Serialize};
@@ -204,6 +205,12 @@ pub enum Event {
         files: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         omitted: Vec<OmittedFile>,
+        /// Riesgo del cambio y por qué (ADR-0018 §7).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        risk: Option<Box<RiskAssessment>>,
+        /// Modelo pedido por la tabla de ruteo, el usado y por qué (§9).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<Box<Routed>>,
     },
     /// Un `melba.report` pasó la validación del harness. Con la marca
     /// `merged`, reemplaza al hallazgo con el mismo `id`.
@@ -280,6 +287,7 @@ pub struct ProtocolError(String);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use merlin_domain::melba::Risk;
 
     #[test]
     fn ida_y_vuelta_y_kind_coincide_con_el_tag() {
@@ -343,6 +351,15 @@ mod tests {
                     path: "Cargo.lock".into(),
                     reason: "lockfile".into(),
                 }],
+                risk: Some(Box::new(RiskAssessment {
+                    level: Risk::High,
+                    reason: "toca `src/auth/a.rs`".into(),
+                })),
+                model: Some(Box::new(Routed {
+                    requested: Some("groq/llama".into()),
+                    used: "gemini-4-hydrogen".into(),
+                    note: Some("groq/llama: sin adaptador".into()),
+                })),
             },
             Event::MelbaFinding {
                 id: 1,

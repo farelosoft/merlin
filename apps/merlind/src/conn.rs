@@ -13,11 +13,11 @@
 use crate::backend::Backend;
 use crate::hub::Live;
 use crate::{State, log, project, session};
-use merlin_domain::{SessionId, Settings, settings};
+use merlin_domain::{SessionId, settings};
 use merlin_ports::{ConfigStore, EventStore, Offset, PortError, ProjectStore, UnixMillis};
 use merlin_protocol::wire::{
-    ClientMsg, Codec, ConfigEntry, ConfigKind, EventFrame, MAX_FRAME, Overview, ServerMsg,
-    SessionInfo, frame_len,
+    ClientMsg, Codec, ConfigEntry, EventFrame, MAX_FRAME, Overview, ServerMsg, SessionInfo,
+    frame_len,
 };
 use merlin_protocol::{Event, PROTOCOL_VERSION};
 use merlin_store::SqliteStore;
@@ -533,36 +533,22 @@ async fn get_config<B>(state: &State<B>) -> ServerMsg {
         Ok(p) => p,
         Err(e) => return error(&format!("leyendo la configuración: {e}")),
     };
-    let current = Settings::from_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    let values = current.pairs();
+    let stored: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let entries = settings::KEYS
         .iter()
         .map(|(key, default, about)| ConfigEntry {
             key: (*key).to_owned(),
-            value: values
-                .iter()
-                .find(|(k, _)| k == key)
-                .map_or_else(|| (*default).to_owned(), |(_, v)| v.clone()),
+            value: settings::value_of(&stored, key),
             default: (*default).to_owned(),
             about: (*about).to_owned(),
             label: settings::spec(key).map(|(l, _)| l.to_owned()),
-            kind: settings::spec(key).map(|(_, k)| config_kind(k)),
+            kind: settings::spec(key).map(|(_, k)| k.into()),
         })
         .collect();
     ServerMsg::Config { entries }
-}
-
-fn config_kind(k: settings::Kind) -> ConfigKind {
-    match k {
-        settings::Kind::Choice(values) => ConfigKind::Choice {
-            values: values.iter().map(|v| (*v).to_owned()).collect(),
-        },
-        settings::Kind::Number { min, max, steps } => ConfigKind::Number {
-            min: u64::from(min),
-            max: u64::from(max),
-            steps: steps.iter().map(|n| u64::from(*n)).collect(),
-        },
-    }
 }
 
 /// Lee un frame en `buf`. `Ok(None)` si el cliente cerró entre frames.

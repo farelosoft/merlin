@@ -227,6 +227,10 @@ impl Backend for FakeBackend {
         })
     }
 
+    fn available(&self, _: &str) -> Result<(), String> {
+        Err("la TUI de prueba no revisa".into())
+    }
+
     fn build_review(
         &self,
         _: &Path,

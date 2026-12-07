@@ -864,7 +864,7 @@ impl App {
         }
         if let Some(o) = &self.options {
             let w = options::WIDTH.min(body.width);
-            let lines = o.lines(w, &th);
+            let lines = o.lines(w, body.height.saturating_sub(2), &th);
             let h = u16::try_from(lines.len() + 2)
                 .unwrap_or(u16::MAX)
                 .min(body.height);
@@ -2680,18 +2680,7 @@ pub(crate) mod tests {
                 default: (*default).into(),
                 about: (*about).into(),
                 label: settings::spec(key).map(|(l, _)| l.into()),
-                kind: settings::spec(key).map(|(_, k)| match k {
-                    settings::Kind::Choice(v) => merlin_protocol::wire::ConfigKind::Choice {
-                        values: v.iter().map(|s| (*s).into()).collect(),
-                    },
-                    settings::Kind::Number { min, max, steps } => {
-                        merlin_protocol::wire::ConfigKind::Number {
-                            min: min.into(),
-                            max: max.into(),
-                            steps: steps.iter().map(|n| u64::from(*n)).collect(),
-                        }
-                    }
-                }),
+                kind: settings::spec(key).map(|(_, k)| k.into()),
             })
             .collect();
         ServerMsg::Config { entries }

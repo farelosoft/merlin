@@ -114,7 +114,7 @@ flowchart TB
 | `merlin-sandbox` | Aislamiento de procesos por SO | Sí |
 | `merlin-tools` | `fs.*`, `grep`, `glob`, `shell`, `artifact.read` | Sí, dentro del sandbox |
 | `merlin-model-gemini` | Adaptador de Gemini con streaming | Sí, red |
-| `merlin-melba` *(M3)* | Melba v0: paquete de revisión (#128), tools `melba.*` con validación y veredicto por regla (#129), instrucciones y primer mensaje; el daemon la lanza con `StartReview` y la CLI con `merlin melba` (#130). Riesgo, ruteo y lanzamiento solo son *(objetivo)* (ADR-0018) | Solo por puertos |
+| `merlin-melba` *(M3)* | Melba v0: paquete de revisión (#128), tools `melba.*` con validación y veredicto por regla (#129), instrucciones y primer mensaje; el daemon la lanza con `StartReview` y la CLI con `merlin melba` (#130). riesgo del cambio y ruteo de modelo por configuración (#131); el lanzamiento solo es *(objetivo)* (ADR-0018) | Solo por puertos |
 | `merlin-git` *(M3)* | `ChangeSource`: diff de la rama, base, sin rastrear y `linguist-generated`, con `git` dentro del sandbox en solo lectura | Sí, dentro del sandbox |
 | `merlin-model-openai` *(objetivo)* | Chat Completions con dialectos: Groq, Cerebras, OpenRouter y compatibles (ADR-0020) | Sí, red |
 
@@ -170,7 +170,7 @@ Hay dos invariantes que se cumplen siempre:
 
 Melba revisa el diff de la rama en una sesión aparte, a pedido o sola cuando el riesgo del cambio (que calcula el harness) lo amerita. El modelo sale de una tabla de ruteo por riesgo y tamaño del diff. Trabaja de solo lectura, sin ver la conversación del agente. El harness arma el diff, valida cada hallazgo contra el disco y calcula el veredicto. El modelo solo opina dónde está el bug y por qué.
 
-Hoy existe el lanzamiento a pedido (`StartReview`, `merlin melba`): la sesión de Melba es una sesión normal del daemon (replay, cancelación, pausa, `max_agents`) con `role: melba`, el sandbox en solo lectura y solo las tools de clase `read` más `melba.*`. Corre un turno y cierra con `ReviewFinished`, que también llega a la sesión de origen. Siguen como *objetivo*: el riesgo del cambio, el ruteo de modelo y el lanzamiento solo (#131, #132) y la TUI (#133).
+Hoy existe el lanzamiento a pedido (`StartReview`, `merlin melba`): la sesión de Melba es una sesión normal del daemon (replay, cancelación, pausa, `max_agents`) con `role: melba`, el sandbox en solo lectura y solo las tools de clase `read` más `melba.*`. Corre un turno y cierra con `ReviewFinished`, que también llega a la sesión de origen. El harness calcula el riesgo (rutas críticas, manifiestos, tamaño, tests borrados) y elige el modelo con la tabla `melba.route.*` y su respaldo; los dos quedan en `ReviewStarted`. Siguen como *objetivo*: el lanzamiento solo (#132) y la TUI (#133).
 
 ```mermaid
 sequenceDiagram

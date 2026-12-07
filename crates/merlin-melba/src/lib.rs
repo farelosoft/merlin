@@ -25,7 +25,31 @@ pub use context::{INSTRUCTIONS, prompt};
 pub use review::{Outcome, Report, Review};
 pub use tools::{MelbaTool, MelbaToolKind, SessionTool, review_tools};
 
+use merlin_domain::melba::{Changed, RiskAssessment, RiskRules, classify};
 use merlin_ports::{ArtifactStore, ChangeRequest, ChangeSource, PortError};
+
+/// Riesgo del cambio completo de la rama (ADR-0018 §7): los archivos
+/// revisables con sus líneas y los omitidos (un lockfile o un binario
+/// también cuentan como tocados).
+pub fn risk(package: &ReviewPackage, rules: &RiskRules) -> RiskAssessment {
+    let mut files: Vec<Changed<'_>> = package
+        .files
+        .iter()
+        .map(|f| Changed {
+            path: &f.path,
+            added: f.added,
+            removed: f.removed,
+            deleted: f.status == FileStatus::Deleted,
+        })
+        .collect();
+    files.extend(package.omitted.iter().map(|o| Changed {
+        path: &o.path,
+        added: 0,
+        removed: 0,
+        deleted: false,
+    }));
+    classify(&files, rules)
+}
 
 /// Tipo del artifact con el diff completo de una revisión grande.
 pub const DIFF_ARTIFACT_KIND: &str = "melba.diff";
@@ -86,6 +110,38 @@ mod tests {
         }
         .expect("cambios");
         assert_eq!(p.artifact, None);
+    }
+
+    #[test]
+    fn el_riesgo_cuenta_omitidos_y_borrados() {
+        use merlin_domain::melba::Risk;
+        let pkg = |diff: &str| {
+            match build(
+                &FakeChangeSource::with_diff(diff).snapshot,
+                PackageOptions {
+                    window_tokens: 200_000,
+                },
+            ) {
+                Prepared::Ready(p) => Some(p),
+                Prepared::NoChanges { .. } => None,
+            }
+            .expect("paquete")
+        };
+        let rules = RiskRules::default();
+        let a = pkg(
+            "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,2 @@\n x\n+y\n",
+        );
+        assert_eq!(risk(&a, &rules).level, Risk::Low);
+        // Un lockfile omitido sigue siendo cambio de dependencias si viene
+        // con su manifiesto; solo él no es manifiesto.
+        let b = pkg(
+            "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,2 @@\n x\n+y\ndiff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1 +1 @@\n-a\n+b\n",
+        );
+        assert_eq!(risk(&b, &rules).level, Risk::High);
+        let c = pkg(
+            "diff --git a/tests/t.rs b/tests/t.rs\ndeleted file mode 100644\n--- a/tests/t.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n",
+        );
+        assert_eq!(risk(&c, &rules).level, Risk::Medium);
     }
 
     #[test]

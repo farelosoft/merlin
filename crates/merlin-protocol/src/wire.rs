@@ -257,6 +257,27 @@ pub enum ConfigKind {
     /// Un número entre `min` y `max`; `steps` son los valores redondos por
     /// los que se avanza (vacío: de uno en uno).
     Number { min: u64, max: u64, steps: Vec<u64> },
+    /// Texto libre; vacío vale. `hint` dice qué forma lleva.
+    Text { hint: String },
+}
+
+impl From<merlin_domain::settings::Kind> for ConfigKind {
+    fn from(k: merlin_domain::settings::Kind) -> Self {
+        use merlin_domain::settings::Kind;
+        match k {
+            Kind::Choice(values) => ConfigKind::Choice {
+                values: values.iter().map(|v| (*v).to_owned()).collect(),
+            },
+            Kind::Number { min, max, steps } => ConfigKind::Number {
+                min: min.into(),
+                max: max.into(),
+                steps: steps.iter().map(|n| u64::from(*n)).collect(),
+            },
+            Kind::Text { hint } => ConfigKind::Text {
+                hint: hint.to_owned(),
+            },
+        }
+    }
 }
 
 /// Un turno esperando lugar.

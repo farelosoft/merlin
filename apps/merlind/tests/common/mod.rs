@@ -121,6 +121,15 @@ impl Backend for GatedBackend {
         })
     }
 
+    /// Solo `gemini` (falso): el resto «no tiene adaptador».
+    fn available(&self, provider: &str) -> Result<(), String> {
+        if provider == "gemini" {
+            Ok(())
+        } else {
+            Err(format!("sin adaptador para {provider}"))
+        }
+    }
+
     /// Las de siempre más `fs.read` y `fs.write` de verdad, sobre el
     /// sandbox de solo lectura. El daemon debe quedarse solo con las de
     /// lectura.

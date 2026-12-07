@@ -239,3 +239,77 @@ fn cancelar_la_revision_la_cierra_incompleta() {
         }
     }
 }
+
+fn set(c: &mut Client, key: &str, value: &str) {
+    match c
+        .request(&ClientMsg::SetConfig {
+            key: key.into(),
+            value: value.into(),
+        })
+        .expect("set")
+    {
+        ServerMsg::Config { .. } => {}
+        other => panic!("{key}: {other:?}"),
+    }
+}
+
+/// El `ReviewStarted` y el modelo de la sesión de una revisión.
+fn started(c: &mut Client, ws: &Path) -> (Event, String) {
+    let ServerMsg::ReviewCreated {
+        session: Some(s), ..
+    } = start(c, ws, None)
+    else {
+        panic!("esperaba una revisión");
+    };
+    let evs = read_review(c, s);
+    let Event::SessionStarted { model, .. } = &evs[0] else {
+        panic!("sin SessionStarted");
+    };
+    (evs[1].clone(), model.clone())
+}
+
+#[test]
+fn riesgo_y_ruteo_desde_la_configuracion() {
+    use merlin_domain::melba::Risk;
+    let d = Daemon::start(0, Limits::default());
+    let mut c = d.client();
+    let ws = repo(CAMBIO);
+
+    // Sin configurar: riesgo bajo y el modelo de siempre.
+    let (ev, model) = started(&mut c, ws.path());
+    let Event::ReviewStarted {
+        risk: Some(risk),
+        model: Some(routed),
+        ..
+    } = ev
+    else {
+        panic!("sin riesgo ni modelo: {ev:?}");
+    };
+    assert_eq!(risk.level, Risk::Low);
+    assert_eq!((routed.requested, model.as_str()), (None, "falso"));
+
+    // `src/**` es crítico: riesgo alto. Su celda pide un proveedor sin
+    // adaptador: baja al modelo de siempre y lo dice.
+    set(&mut c, "melba.risk.paths", "src/**");
+    set(&mut c, "melba.route.high", "groq/llama-4");
+    let (ev, model) = started(&mut c, ws.path());
+    let Event::ReviewStarted {
+        risk: Some(risk),
+        model: Some(routed),
+        ..
+    } = ev
+    else {
+        panic!("{ev:?}");
+    };
+    assert_eq!(risk.level, Risk::High);
+    assert!(risk.reason.contains(MELBA_ARCHIVO), "{}", risk.reason);
+    assert_eq!(routed.requested.as_deref(), Some("groq/llama-4"));
+    assert_eq!(model, "falso");
+    let note = routed.note.expect("nota");
+    assert!(note.contains("sin adaptador para groq"), "{note}");
+
+    // Con un proveedor disponible, Melba usa ese modelo.
+    set(&mut c, "melba.route.high", "gemini/gemini-4-neon");
+    let (_, model) = started(&mut c, ws.path());
+    assert_eq!(model, "gemini-4-neon");
+}

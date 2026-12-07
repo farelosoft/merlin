@@ -8,6 +8,7 @@
 use crate::args::MelbaOpts;
 use crate::config;
 use anyhow::{Context, Result, bail};
+use merlin_domain::melba::{RiskAssessment, Routed};
 use merlin_domain::{Finding, Severity};
 use merlin_ports::Offset;
 use merlin_protocol::wire::{ClientMsg, ServerMsg};
@@ -129,6 +130,21 @@ pub fn summary(o: &Outcome) -> Option<String> {
     Some(s)
 }
 
+/// Riesgo y modelo, al empezar: «riesgo alto (toca `x`) · modelo m».
+pub fn started_line(risk: Option<&RiskAssessment>, model: Option<&Routed>) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(r) = risk {
+        parts.push(format!("riesgo {} ({})", r.level.label(), r.reason));
+    }
+    if let Some(m) = model {
+        parts.push(format!("modelo {}", m.used));
+        if let Some(n) = &m.note {
+            parts.push(format!("no se usó lo pedido: {n}"));
+        }
+    }
+    (!parts.is_empty()).then(|| format!("  {}", parts.join(" · ")))
+}
+
 /// La salida de `--json`.
 pub fn json(session: &str, o: &Outcome) -> serde_json::Value {
     let findings: Vec<_> = o
@@ -198,6 +214,11 @@ pub fn melba(opts: MelbaOpts) -> Result<ExitCode> {
                 match &ev {
                     Event::ToolCallProposed { tool, paths, .. } if tool != "melba.report" => {
                         writeln!(err, "  {tool} {}", paths.join(" "))?;
+                    }
+                    Event::ReviewStarted { risk, model, .. } => {
+                        if let Some(l) = started_line(risk.as_deref(), model.as_deref()) {
+                            writeln!(err, "{l}")?;
+                        }
                     }
                     // Sin nadie que decida, la pausa termina con lo hallado.
                     Event::TurnPaused { .. } => {
@@ -307,6 +328,27 @@ mod tests {
         let j = json("S", &o);
         assert_eq!(j["findings"].as_array().map(Vec::len), Some(3));
         assert_eq!(j["review"]["verdict"], "rejected");
+    }
+
+    #[test]
+    fn linea_de_inicio_con_riesgo_y_modelo() {
+        use merlin_domain::melba::Risk;
+        let risk = RiskAssessment {
+            level: Risk::High,
+            reason: "toca `src/auth/a.rs`".into(),
+        };
+        let model = Routed {
+            requested: Some("groq/x".into()),
+            used: "gemini-4".into(),
+            note: Some("groq/x: sin adaptador".into()),
+        };
+        assert_eq!(
+            started_line(Some(&risk), Some(&model)).as_deref(),
+            Some(
+                "  riesgo alto (toca `src/auth/a.rs`) · modelo gemini-4 · no se usó lo pedido: groq/x: sin adaptador"
+            )
+        );
+        assert_eq!(started_line(None, None), None);
     }
 
     #[test]
