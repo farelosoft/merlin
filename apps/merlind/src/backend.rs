@@ -3,7 +3,7 @@
 
 use merlin_domain::PermissionPolicy;
 use merlin_model_gemini::{ApiKey, GeminiModel};
-use merlin_ports::{ModelPort, ToolPort};
+use merlin_ports::{ModelPort, Sandbox, ToolPort};
 use merlin_sandbox::{NativeSandbox, SandboxConfig};
 use merlin_store::SqliteStore;
 use merlin_tools::{BuiltinTool, builtin_tools};
@@ -24,6 +24,8 @@ pub struct Parts<M, T> {
 pub trait Backend: Send + Sync + 'static {
     type Model: ModelPort + 'static;
     type Tool: ToolPort + 'static;
+    /// Sandbox de las revisiones: git y `melba.*` corren en él.
+    type Sandbox: Sandbox + 'static;
 
     /// Modelo cuando `NewSession` no trae uno.
     fn default_model(&self) -> String;
@@ -34,7 +36,22 @@ pub trait Backend: Send + Sync + 'static {
         workspace: &Path,
         store: &Arc<SqliteStore>,
     ) -> Result<Parts<Self::Model, Self::Tool>, String>;
+
+    /// Para una revisión de Melba (ADR-0018 §3): el modelo y las tools sobre
+    /// un sandbox con el workspace en **solo lectura**, y ese sandbox. El
+    /// daemon se queda solo con las tools de clase `read`.
+    fn build_review(
+        &self,
+        workspace: &Path,
+        store: &Arc<SqliteStore>,
+    ) -> Result<Review<Self>, String>;
 }
+
+/// Lo que devuelve [`Backend::build_review`].
+pub type Review<B> = (
+    Parts<<B as Backend>::Model, <B as Backend>::Tool>,
+    Arc<<B as Backend>::Sandbox>,
+);
 
 /// Gemini + tools nativas en el sandbox del SO.
 #[derive(Debug, Default)]
@@ -43,6 +60,7 @@ pub struct GeminiBackend;
 impl Backend for GeminiBackend {
     type Model = GeminiModel;
     type Tool = BuiltinTool<NativeSandbox, SqliteStore>;
+    type Sandbox = NativeSandbox;
 
     fn default_model(&self) -> String {
         std::env::var("MERLIN_MODEL")
@@ -59,14 +77,38 @@ impl Backend for GeminiBackend {
         // La key se lee en cada sesión: si el usuario la cambia, no hace
         // falta reiniciar el daemon.
         let key = ApiKey::from_env_or_keychain().map_err(|e| e.to_string())?;
-        let home = std::env::home_dir();
-        let sandbox = NativeSandbox::new(SandboxConfig::new(workspace, home.as_deref()), home)
-            .map_err(|e| format!("sandbox: {e}"))?;
+        let sandbox = Arc::new(sandbox(workspace, false)?);
         let policy = merlin_core::repo_policy(workspace).map_err(|e| e.to_string())?;
         Ok(Parts {
             model: GeminiModel::new(key),
-            tools: builtin_tools(Arc::new(sandbox), Arc::clone(store)),
+            tools: builtin_tools(sandbox, Arc::clone(store)),
             policy,
         })
     }
+
+    fn build_review(
+        &self,
+        workspace: &Path,
+        store: &Arc<SqliteStore>,
+    ) -> Result<Review<Self>, String> {
+        let key = ApiKey::from_env_or_keychain().map_err(|e| e.to_string())?;
+        let sandbox = Arc::new(sandbox(workspace, true)?);
+        // Solo lectura: la política del repo no aplica (no hay nada que
+        // aprobar) y la por defecto deja leer sin preguntar.
+        Ok((
+            Parts {
+                model: GeminiModel::new(key),
+                tools: builtin_tools(Arc::clone(&sandbox), Arc::clone(store)),
+                policy: PermissionPolicy::default(),
+            },
+            sandbox,
+        ))
+    }
+}
+
+fn sandbox(workspace: &Path, read_only: bool) -> Result<NativeSandbox, String> {
+    let home = std::env::home_dir();
+    let mut config = SandboxConfig::new(workspace, home.as_deref());
+    config.read_only = read_only;
+    NativeSandbox::new(config, home).map_err(|e| format!("sandbox: {e}"))
 }

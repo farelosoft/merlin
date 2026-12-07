@@ -207,6 +207,7 @@ struct FakeBackend {
 impl Backend for FakeBackend {
     type Model = Fake;
     type Tool = Escribir;
+    type Sandbox = merlin_sandbox::NativeSandbox;
 
     fn default_model(&self) -> String {
         "falso".into()
@@ -224,6 +225,14 @@ impl Backend for FakeBackend {
             tools: vec![Escribir::default()],
             policy: PermissionPolicy::default(),
         })
+    }
+
+    fn build_review(
+        &self,
+        _: &Path,
+        _: &Arc<SqliteStore>,
+    ) -> Result<merlind::Review<Self>, String> {
+        Err("la TUI de prueba no revisa".into())
     }
 }
 
@@ -274,6 +283,8 @@ impl Daemon {
             task: None,
             work_window: Some(200_000),
             window_clamped_from: None,
+            role: None,
+            parent: None,
         }];
         let mut turn = 0;
         while evs.len() < n {

@@ -16,6 +16,8 @@ path = "src/main.rs"
 [dependencies]
 merlin-core.workspace = true
 merlin-domain.workspace = true
+merlin-git.workspace = true
+merlin-melba.workspace = true
 merlin-model-gemini.workspace = true
 merlin-ports.workspace = true
 merlin-sandbox.workspace = true

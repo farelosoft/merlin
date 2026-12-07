@@ -6,9 +6,11 @@
 //!   armado de forma pura sobre lo que devuelve [`ChangeSource`].
 //! - [`review`]: validación de cada hallazgo y veredicto por regla.
 //! - [`tools`]: `melba.report` y `melba.done`, sobre la revisión compartida.
+//! - [`context`]: instrucciones y primer mensaje de la revisión.
 //!
 //! No conoce SQLite ni el socket: el daemon lo conecta.
 
+pub mod context;
 mod diff;
 pub mod package;
 pub mod review;
@@ -19,8 +21,9 @@ pub use package::{
     FileChange, Fingerprint, OmitReason, Omitted, PackageOptions, Prepared, ReviewPackage, build,
 };
 
+pub use context::{INSTRUCTIONS, prompt};
 pub use review::{Outcome, Report, Review};
-pub use tools::{MelbaTool, MelbaToolKind};
+pub use tools::{MelbaTool, MelbaToolKind, SessionTool, review_tools};
 
 use merlin_ports::{ArtifactStore, ChangeRequest, ChangeSource, PortError};
 

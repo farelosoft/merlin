@@ -187,3 +187,51 @@ impl<S: Sandbox> ToolPort for MelbaTool<S> {
         }
     }
 }
+
+/// Las tools de una sesión del daemon: las del backend y, en una revisión,
+/// las de Melba. Un solo tipo para que el agente sea el mismo en ambos casos.
+#[derive(Debug)]
+pub enum SessionTool<T, S> {
+    Base(T),
+    Melba(MelbaTool<S>),
+}
+
+impl<T: ToolPort, S: Sandbox> ToolPort for SessionTool<T, S> {
+    fn spec(&self) -> &ToolSpec {
+        match self {
+            SessionTool::Base(t) => t.spec(),
+            SessionTool::Melba(t) => t.spec(),
+        }
+    }
+
+    fn paths(&self, args_json: &str) -> Result<Vec<String>, PortError> {
+        match self {
+            SessionTool::Base(t) => t.paths(args_json),
+            SessionTool::Melba(t) => t.paths(args_json),
+        }
+    }
+
+    async fn run(&self, ctx: ToolContext<'_>, args_json: &str) -> Result<ToolOutput, PortError> {
+        match self {
+            SessionTool::Base(t) => t.run(ctx, args_json).await,
+            SessionTool::Melba(t) => t.run(ctx, args_json).await,
+        }
+    }
+}
+
+/// Las tools de una revisión: solo las de clase `read` de `base` (las
+/// demás se descartan, aunque el sandbox ya sea de solo lectura) y las dos
+/// de Melba sobre `review`.
+pub fn review_tools<T: ToolPort, S>(
+    base: Vec<T>,
+    review: Arc<Mutex<Review>>,
+    sandbox: Arc<S>,
+) -> Vec<SessionTool<T, S>> {
+    let mut tools: Vec<_> = base
+        .into_iter()
+        .filter(|t| t.spec().class == PermissionClass::Read)
+        .map(SessionTool::Base)
+        .collect();
+    tools.extend(MelbaTool::both(review, sandbox).map(SessionTool::Melba));
+    tools
+}
