@@ -313,3 +313,118 @@ fn riesgo_y_ruteo_desde_la_configuracion() {
     let (_, model) = started(&mut c, ws.path());
     assert_eq!(model, "gemini-4-neon");
 }
+
+/// Un turno que escribe con éxito (la tool falsa de escritura, aprobada) y
+/// lo que la sesión guardó hasta su `TurnFinished`.
+fn turno_que_escribe(c: &mut Client, s: SessionId) {
+    c.send(&ClientMsg::SendMessage {
+        session: s,
+        text: common::USA_LA_TOOL.into(),
+    })
+    .expect("send");
+    loop {
+        let ServerMsg::Event(f) = c.recv().expect("recv") else {
+            continue;
+        };
+        match f.event().expect("event") {
+            Event::ToolCallProposed {
+                call,
+                decision: merlin_domain::Decision::Ask,
+                ..
+            } => c
+                .send(&ClientMsg::Approve { session: s, call })
+                .expect("approve"),
+            Event::TurnFinished { .. } => return,
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn melba_se_sugiere_o_se_lanza_sola_una_vez_por_huella() {
+    let d = Daemon::start(0, Limits::default());
+    let mut c = d.client();
+    let ws = repo(CAMBIO);
+    let s = match c
+        .request(&ClientMsg::NewSession {
+            workspace: ws.path().display().to_string(),
+            model: None,
+            project: None,
+            task: None,
+        })
+        .expect("new")
+    {
+        ServerMsg::SessionCreated { session } => session,
+        other => panic!("{other:?}"),
+    };
+    let mut watch = d.client();
+    subscribe(&mut watch, s, 1);
+
+    // Por defecto, riesgo bajo: nada.
+    turno_que_escribe(&mut watch, s);
+    // Sugerir: una vez, y no de nuevo con la misma huella.
+    set(&mut c, "melba.auto.low", "sugerir");
+    turno_que_escribe(&mut watch, s);
+    turno_que_escribe(&mut watch, s);
+    // Lanzar con la huella ya sugerida: nada. Con un cambio nuevo, sí.
+    set(&mut c, "melba.auto.low", "lanzar");
+    turno_que_escribe(&mut watch, s);
+    std::fs::write(
+        ws.path().join(MELBA_ARCHIVO),
+        format!("{CAMBIO}// otra línea\n"),
+    )
+    .expect("w");
+    turno_que_escribe(&mut watch, s);
+    // El veredicto de la revisión lanzada llega a la sesión.
+    let melba = loop {
+        let ServerMsg::Event(f) = watch.recv().expect("recv") else {
+            continue;
+        };
+        if let Ok(Event::ReviewFinished {
+            review_session: Some(id),
+            ..
+        }) = f.event()
+        {
+            break id.parse::<SessionId>().expect("id");
+        }
+    };
+
+    // En toda la sesión: una sugerencia y una revisión, nada más.
+    let mut all = d.client();
+    subscribe(&mut all, s, 1);
+    let mut kinds = Vec::new();
+    loop {
+        let ServerMsg::Event(f) = all.recv().expect("recv") else {
+            continue;
+        };
+        kinds.push(f.kind.clone());
+        if f.kind == "ReviewFinished" {
+            break;
+        }
+    }
+    let count = |k: &str| kinds.iter().filter(|x| *x == k).count();
+    assert_eq!(count("TurnFinished"), 5, "{kinds:?}");
+    assert_eq!(count("ReviewSuggested"), 1, "{kinds:?}");
+    // La sugerencia sigue a un turno (el 1.º o el 2.º: la configuración
+    // cambia mientras se mide el 1.º) y antes del 3.º.
+    let at = kinds
+        .iter()
+        .position(|k| k == "ReviewSuggested")
+        .expect("sugerencia");
+    assert_eq!(kinds[at - 1], "TurnFinished");
+    let third = kinds
+        .iter()
+        .enumerate()
+        .filter(|(_, k)| *k == "TurnStarted")
+        .nth(2)
+        .map(|(i, _)| i)
+        .expect("tercero");
+    assert!(at < third, "{kinds:?}");
+
+    // La revisión lanzada sola se marca `auto` y es hija de la sesión.
+    let evs = read_review(&mut c, melba);
+    assert!(
+        matches!(&evs[0], Event::SessionStarted { parent: Some(p), .. } if *p == s.to_string())
+    );
+    assert!(matches!(&evs[1], Event::ReviewStarted { auto: true, .. }));
+}

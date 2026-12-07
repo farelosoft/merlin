@@ -6,20 +6,24 @@ use crate::State;
 use crate::backend::{Backend, Parts};
 use crate::session::{self, ReviewRun};
 use merlin_core::{AgentConfig, SystemClock};
-use merlin_domain::melba::route;
+use merlin_domain::melba::{AutoAction, Risk, RiskAssessment, RiskRules, Routing, route};
 use merlin_domain::{SessionId, settings};
 use merlin_git::GitChangeSource;
-use merlin_melba::{INSTRUCTIONS, PackageOptions, Prepared, Review, review_tools};
+use merlin_melba::{INSTRUCTIONS, PackageOptions, Prepared, Review, ReviewPackage, review_tools};
 use merlin_ports::{ChangeRequest, Clock, ConfigStore, EventStore, Offset};
 use merlin_protocol::wire::{EventFrame, ServerMsg};
 use merlin_protocol::{Event, SessionRole};
-use std::sync::{Arc, Mutex};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Eventos de la sesión de origen que se miran para hallar su spec.
 const SPEC_SCAN: usize = 8;
 
 /// `StartReview`: responde `ReviewCreated`. Sin cambios revisables no se
-/// abre sesión ni se llama al modelo.
+/// abre sesión ni se llama al modelo. A pedido siempre se puede, aunque ya
+/// haya una revisión con la misma huella.
 pub async fn start<B: Backend>(
     state: &Arc<State<B>>,
     workspace: &str,
@@ -38,6 +42,88 @@ pub async fn start<B: Backend>(
             return Err(format!("la sesión de origen {p} no existe"));
         }
     }
+    let prep = match prep(state, workspace, base).await? {
+        Ok(p) => p,
+        Err(note) => {
+            return Ok(ServerMsg::ReviewCreated {
+                session: None,
+                note: Some(note),
+            });
+        }
+    };
+    let note = prep.package.warning();
+    let config = MelbaConfig::read(state).await?;
+    let risk = merlin_melba::risk(&prep.package, &config.rules);
+    claim(state, &prep);
+    let id = launch(state, prep, &config, risk, parent, focus, false).await?;
+    Ok(ServerMsg::ReviewCreated {
+        session: Some(id),
+        note,
+    })
+}
+
+/// Al terminar un turno de `session` que escribió archivos con éxito
+/// (ADR-0018 §8): mide el riesgo del cambio de la rama y aplica
+/// `melba.auto.<riesgo>`. Una vez por huella: ni se lanza ni se sugiere de
+/// nuevo, aunque la persona haya ignorado la sugerencia.
+///
+/// Devuelve un future encajonado: la sesión que lo espera puede abrir otra
+/// sesión (la de Melba), y sin la caja el compilador no puede probar que el
+/// future de la sesión es `Send` (el tipo sería recursivo).
+pub fn after_turn<'a, B: Backend>(
+    state: &'a Arc<State<B>>,
+    session: SessionId,
+    workspace: &'a Path,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        if let Err(e) = auto(state, session, workspace).await {
+            crate::log(&format!("revisión automática de {session}: {e}"));
+        }
+    })
+}
+
+async fn auto<B: Backend>(
+    state: &Arc<State<B>>,
+    session: SessionId,
+    workspace: &Path,
+) -> Result<(), String> {
+    // Fuera de un repo (o sin cambios) no hay nada que medir.
+    let Ok(Ok(prep)) = prep(state, workspace.to_owned(), None).await else {
+        return Ok(());
+    };
+    let config = MelbaConfig::read(state).await?;
+    let risk = merlin_melba::risk(&prep.package, &config.rules);
+    let action = config.auto[risk.level as usize];
+    if action == AutoAction::Nothing || !claim(state, &prep) {
+        return Ok(());
+    }
+    if action == AutoAction::Suggest {
+        let ev = Event::ReviewSuggested {
+            diff_hash: prep.package.fingerprint.diff_hash.clone(),
+            risk: Box::new(risk),
+        };
+        return notify_parent(state, session, &ev).await;
+    }
+    launch(state, prep, &config, risk, Some(session), None, true)
+        .await
+        .map(|_| ())
+}
+
+/// Lo que hace falta para lanzar una revisión.
+struct Prep<B: Backend> {
+    workspace: PathBuf,
+    parts: Parts<B::Model, B::Tool>,
+    sandbox: Arc<B::Sandbox>,
+    window: u32,
+    package: ReviewPackage,
+}
+
+/// Arma el paquete. `Ok(Err(nota))`: no hay nada que revisar.
+async fn prep<B: Backend>(
+    state: &Arc<State<B>>,
+    workspace: PathBuf,
+    base: Option<String>,
+) -> Result<Result<Prep<B>, String>, String> {
     let (parts, sandbox) = state.backend.build_review(&workspace, &state.store)?;
     let window = session::work_window(state, &workspace).await?;
     let changes = GitChangeSource::new(Arc::clone(&sandbox));
@@ -51,42 +137,90 @@ pub async fn start<B: Backend>(
     )
     .await
     .map_err(|e| e.to_string())?;
-    let package = match prepared {
-        Prepared::Ready(p) => p,
-        Prepared::NoChanges { omitted } => {
-            let note = if omitted.is_empty() {
-                "no hay cambios que revisar".to_owned()
-            } else {
-                format!(
-                    "no hay cambios revisables: los {} archivos cambiados son binarios, lockfiles o generados",
-                    omitted.len()
-                )
-            };
-            return Ok(ServerMsg::ReviewCreated {
-                session: None,
-                note: Some(note),
-            });
+    Ok(match prepared {
+        Prepared::Ready(package) => Ok(Prep {
+            workspace,
+            parts,
+            sandbox,
+            window,
+            package,
+        }),
+        Prepared::NoChanges { omitted } if omitted.is_empty() => {
+            Err("no hay cambios que revisar".to_owned())
         }
-    };
-    let note = package.warning();
+        Prepared::NoChanges { omitted } => Err(format!(
+            "no hay cambios revisables: los {} archivos cambiados son binarios, lockfiles o generados",
+            omitted.len()
+        )),
+    })
+}
+
+/// Anota la huella del cambio como revisada o sugerida. `false` si ya
+/// estaba.
+fn claim<B: Backend>(state: &State<B>, prep: &Prep<B>) -> bool {
+    let key = format!(
+        "{}\0{}",
+        prep.workspace.display(),
+        prep.package.fingerprint.diff_hash
+    );
+    state
+        .reviewed
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key)
+}
+
+/// La configuración de Melba guardada.
+struct MelbaConfig {
+    routing: Routing,
+    rules: RiskRules,
+    auto: [AutoAction; 3],
+}
+
+impl MelbaConfig {
+    async fn read<B>(state: &State<B>) -> Result<Self, String> {
+        let pairs = state.store.config().await.map_err(|e| e.to_string())?;
+        let pairs: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let (routing, rules) = settings::melba(&pairs);
+        let auto = Risk::ALL.map(|r| settings::melba_auto(&pairs, r));
+        Ok(Self {
+            routing,
+            rules,
+            auto,
+        })
+    }
+}
+
+/// Elige el modelo y abre la sesión de Melba.
+async fn launch<B: Backend>(
+    state: &Arc<State<B>>,
+    prep: Prep<B>,
+    config: &MelbaConfig,
+    risk: RiskAssessment,
+    parent: Option<SessionId>,
+    focus: Option<String>,
+    auto: bool,
+) -> Result<SessionId, String> {
+    let Prep {
+        workspace,
+        parts,
+        sandbox,
+        window,
+        package,
+    } = prep;
     let origin = match parent {
         Some(p) => origin(state, p).await,
         None => Origin::default(),
     };
     let spec = focus.or(origin.spec);
-    // Riesgo y modelo: los decide el harness con la configuración global.
-    let pairs = state.store.config().await.map_err(|e| e.to_string())?;
-    let pairs: Vec<(&str, &str)> = pairs
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    let (routing, rules) = settings::melba(&pairs);
-    let risk = merlin_melba::risk(&package, &rules);
     let session_model = origin
         .model
         .unwrap_or_else(|| state.backend.default_model());
     let routed = route(
-        &routing,
+        &config.routing,
         risk.level,
         package.diff_tokens(),
         &session_model,
@@ -94,9 +228,14 @@ pub async fn start<B: Backend>(
     );
     let model = routed.used.clone();
     let prompt = merlin_melba::prompt(&package, spec.as_deref());
-    let review = Arc::new(Mutex::new(Review::with(package, Some(risk), Some(routed))));
+    let review = Arc::new(Mutex::new(Review::with(
+        package,
+        Some(risk),
+        Some(routed),
+        auto,
+    )));
     let project = crate::project::register(state, &workspace).await;
-    let config = AgentConfig {
+    let agent = AgentConfig {
         work_window: window,
         model,
         project,
@@ -115,11 +254,7 @@ pub async fn start<B: Backend>(
         parent,
         prompt,
     };
-    let id = session::open(state, workspace, parts, config, Some(run)).await?;
-    Ok(ServerMsg::ReviewCreated {
-        session: Some(id),
-        note,
-    })
+    session::open(state, workspace, parts, agent, Some(run)).await
 }
 
 /// Lo que se toma de la sesión de origen.

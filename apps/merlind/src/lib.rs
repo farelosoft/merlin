@@ -59,6 +59,9 @@ pub(crate) struct State<B> {
     /// Cambia (cuenta) cada vez que cambia el estado de alguna sesión; lo
     /// miran las conexiones con `WatchSessions`.
     pub changes: tokio::sync::watch::Sender<u64>,
+    /// Huellas (`workspace\0diff_hash`) ya revisadas o sugeridas: Melba no
+    /// se lanza ni se sugiere sola dos veces por el mismo cambio.
+    pub reviewed: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl<B> State<B> {
@@ -96,6 +99,7 @@ pub async fn serve<B: Backend>(
         backend,
         hub: hub::Hub::new(limits.live_queue),
         sessions: session::Sessions::default(),
+        reviewed: std::sync::Mutex::default(),
         limits,
     });
     tokio::pin!(shutdown);
