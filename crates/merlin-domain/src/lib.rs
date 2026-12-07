@@ -15,6 +15,7 @@ mod budget;
 mod error;
 mod finding;
 mod ids;
+pub mod melba;
 mod permission;
 mod project;
 pub mod redact;

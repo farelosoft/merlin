@@ -7,6 +7,7 @@
 
 use crate::diff::FileStatus;
 use crate::package::{OmitReason, ReviewPackage};
+use merlin_domain::melba::{RiskAssessment, Routed};
 use merlin_domain::{Finding, Location, Severity};
 use merlin_ports::ChangeBase;
 use merlin_protocol::{Event, FindingFlag, OmittedFile, Verdict};
@@ -96,6 +97,16 @@ pub struct Review {
 impl Review {
     /// Empieza la revisión y deja `ReviewStarted` en la bandeja.
     pub fn new(package: ReviewPackage) -> Self {
+        Self::with(package, None, None)
+    }
+
+    /// Como [`Review::new`], con el riesgo y el modelo elegido en el
+    /// `ReviewStarted`.
+    pub fn with(
+        package: ReviewPackage,
+        risk: Option<RiskAssessment>,
+        model: Option<Routed>,
+    ) -> Self {
         let base = match &package.base {
             ChangeBase::MergeBase { sha, .. } => sha.clone(),
             ChangeBase::EmptyTree { reason } => format!("vacío ({reason:?})"),
@@ -113,6 +124,8 @@ impl Review {
                     reason: omit_reason(o.reason).to_owned(),
                 })
                 .collect(),
+            risk: risk.map(Box::new),
+            model: model.map(Box::new),
         };
         Self {
             package,

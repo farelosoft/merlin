@@ -32,8 +32,11 @@ pub enum Out {
 pub struct Options {
     pub entries: Vec<ConfigEntry>,
     cursor: usize,
-    /// Escribiendo un número a mano (`Enter` en una opción numérica).
+    /// Escribiendo un número a mano (`Enter` en una opción numérica) o un
+    /// texto (`Enter` en una de texto, que empieza con el valor actual).
     typing: Option<String>,
+    /// Lo que se escribe es texto libre, no un número.
+    text: bool,
     /// El último rechazo del daemon.
     pub error: Option<String>,
     /// La ventana que fija el `merlin.toml` del repo de la sesión, que
@@ -59,13 +62,17 @@ impl Options {
         if let Some(t) = &mut self.typing {
             match code {
                 KeyCode::Char(c) if c.is_ascii_digit() && t.len() < 9 => t.push(c),
+                KeyCode::Char(c) if self.text && !c.is_control() && t.len() < MAX_TEXT => {
+                    t.push(c);
+                }
                 KeyCode::Backspace => {
                     t.pop();
                 }
                 KeyCode::Enter => {
                     let typed = self.typing.take().unwrap_or_default();
-                    if !typed.is_empty() {
-                        return self.set(typed);
+                    // Un texto vacío vale: deja la opción sin elegir.
+                    if !typed.is_empty() || self.text {
+                        return self.set(typed.trim().to_owned());
                     }
                 }
                 KeyCode::Esc => self.typing = None,
@@ -86,7 +93,14 @@ impl Options {
             }
             KeyCode::Enter => match self.entries.get(self.cursor).map(|e| &e.kind) {
                 Some(Some(ConfigKind::Choice { .. })) => return self.on_key(KeyCode::Right),
-                Some(_) => self.typing = Some(String::new()),
+                Some(Some(ConfigKind::Text { .. })) => {
+                    self.text = true;
+                    self.typing = self.entries.get(self.cursor).map(|e| e.value.clone());
+                }
+                Some(_) => {
+                    self.text = false;
+                    self.typing = Some(String::new());
+                }
                 None => {}
             },
             _ => {}
@@ -109,14 +123,17 @@ impl Options {
         }
     }
 
-    pub fn lines(&self, width: u16, th: &Theme) -> Vec<Line<'static>> {
+    /// Las líneas del panel. Si las opciones no caben en `height`, se ve
+    /// una ventana alrededor del cursor y lo de abajo (descripción y error)
+    /// siempre queda a la vista.
+    pub fn lines(&self, width: u16, height: u16, th: &Theme) -> Vec<Line<'static>> {
         let inner = usize::from(width.saturating_sub(4));
         if self.entries.is_empty() {
             return vec![Line::styled("Pidiendo la configuración…", th.muted())];
         }
         let names: Vec<String> = self.entries.iter().map(name).collect();
         let name_w = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
-        let mut lines: Vec<Line<'static>> = Vec::new();
+        let mut rows: Vec<Line<'static>> = Vec::new();
         for (i, (e, n)) in self.entries.iter().zip(&names).enumerate() {
             let here = i == self.cursor;
             let value = match (&self.typing, here) {
@@ -129,15 +146,21 @@ impl Options {
             } else {
                 th.base()
             };
-            lines.push(Line::from(vec![
+            rows.push(Line::from(vec![
                 Span::styled(if here { "▸ " } else { "  " }, th.text(Role::You)),
                 Span::styled(format!("{n:<name_w$}   "), style),
                 Span::styled(value, style),
             ]));
         }
-        lines.push(Line::default());
+        let mut lines: Vec<Line<'static>> = vec![Line::default()];
         if let Some(e) = self.entries.get(self.cursor) {
             lines.extend(wrap(&capitalized(&e.about), inner, th.muted()));
+            if let Some(ConfigKind::Text { hint }) = &e.kind {
+                lines.extend(wrap(&format!("Forma: {hint}"), inner, th.muted()));
+                if e.value.chars().count() > SHOWN_TEXT {
+                    lines.extend(wrap(&format!("Ahora: {}", e.value), inner, th.muted()));
+                }
+            }
             if e.value != e.default {
                 lines.push(Line::styled(
                     format!("Por defecto: {}", grouped(&e.default)),
@@ -162,14 +185,18 @@ impl Options {
             lines.push(Line::default());
             lines.extend(wrap(err, inner, th.text(Role::Danger)));
         }
-        lines
+        // Lo que queda para las opciones (al menos una).
+        let room = usize::from(height).saturating_sub(lines.len()).max(1);
+        let rows = window(rows, self.cursor, room, th);
+        rows.into_iter().chain(lines).collect()
     }
 
     /// Las teclas, para el borde de abajo.
     pub fn hint(&self) -> String {
         if self.typing.is_some() {
             format!(
-                " escribe el número · {} guarda · {} deja como estaba ",
+                " escribe {} · {} guarda · {} deja como estaba ",
+                if self.text { "el valor" } else { "el número" },
                 super::keys::ENTER,
                 super::keys::ESC
             )
@@ -180,6 +207,36 @@ impl Options {
                 super::keys::ESC
             )
         }
+    }
+}
+
+/// Las filas que caben en `room`, alrededor de `cursor`; las primera y
+/// última visibles dicen cuántas quedan fuera.
+fn window(rows: Vec<Line<'static>>, cursor: usize, room: usize, th: &Theme) -> Vec<Line<'static>> {
+    let n = rows.len();
+    if n <= room {
+        return rows;
+    }
+    // Una línea arriba y otra abajo para avisar (si hay lugar).
+    let marks = if room >= 3 { 2 } else { 0 };
+    let shown = room - marks;
+    let start = cursor.saturating_sub(shown / 2).min(n - shown);
+    let mut out = Vec::with_capacity(room);
+    if marks > 0 {
+        out.push(more(start, "↑", th));
+    }
+    out.extend(rows.into_iter().skip(start).take(shown));
+    if marks > 0 {
+        out.push(more(n - start - shown, "↓", th));
+    }
+    out
+}
+
+fn more(n: usize, arrow: &str, th: &Theme) -> Line<'static> {
+    if n == 0 {
+        Line::default()
+    } else {
+        Line::styled(format!("  {arrow} {n} más"), th.muted())
     }
 }
 
@@ -215,8 +272,24 @@ fn name(e: &ConfigEntry) -> String {
     e.label.clone().unwrap_or_else(|| e.key.clone())
 }
 
-/// Los números largos con espacios de miles: `200 000`.
+/// Largo de un texto que entra en el valor de una opción.
+const MAX_TEXT: usize = 400;
+/// Lo que se ve de un texto largo en la fila; entero va abajo.
+const SHOWN_TEXT: usize = 24;
+
+/// Los números largos con espacios de miles (`200 000`); un texto vacío,
+/// «—»; uno largo, recortado.
 fn shown(e: &ConfigEntry) -> String {
+    if let Some(ConfigKind::Text { .. }) = &e.kind {
+        if e.value.is_empty() {
+            return "—".to_owned();
+        }
+        if e.value.chars().count() > SHOWN_TEXT {
+            let cut: String = e.value.chars().take(SHOWN_TEXT - 1).collect();
+            return format!("{cut}…");
+        }
+        return e.value.clone();
+    }
     grouped(&e.value)
 }
 
@@ -329,6 +402,77 @@ mod tests {
         assert_eq!(o.on_key(KeyCode::Esc), Out::Nothing, "Esc suelta el número");
         assert_eq!(o.entries[0].value, "64000");
         assert_eq!(o.on_key(KeyCode::Esc), Out::Close);
+    }
+
+    #[test]
+    fn un_texto_se_edita_desde_su_valor_y_vacio_vale() {
+        let text = Some(ConfigKind::Text {
+            hint: "proveedor/modelo".into(),
+        });
+        let mut o = Options::new(None);
+        o.update(vec![entry("melba.route.high", "gemini/a", text.clone())]);
+        // ←→ no cambian un texto.
+        assert_eq!(o.on_key(KeyCode::Right), Out::Nothing);
+        o.on_key(KeyCode::Enter);
+        o.on_key(KeyCode::Backspace);
+        for c in "b-2".chars() {
+            o.on_key(KeyCode::Char(c));
+        }
+        assert_eq!(
+            o.on_key(KeyCode::Enter),
+            Out::Set {
+                key: "melba.route.high".into(),
+                value: "gemini/b-2".into()
+            }
+        );
+        o.on_key(KeyCode::Enter);
+        for _ in 0..20 {
+            o.on_key(KeyCode::Backspace);
+        }
+        assert_eq!(
+            o.on_key(KeyCode::Enter),
+            Out::Set {
+                key: "melba.route.high".into(),
+                value: String::new()
+            }
+        );
+        assert_eq!(shown(&o.entries[0]), "—");
+        let long = entry("melba.risk.paths", &"x".repeat(40), text);
+        assert_eq!(shown(&long).chars().count(), SHOWN_TEXT);
+    }
+
+    #[test]
+    fn muchas_opciones_se_desplazan_con_el_cursor() {
+        let th = Theme::new(true, super::super::theme::Depth::None);
+        let mut o = Options::new(None);
+        o.update(
+            (0..14)
+                .map(|i| entry(&format!("op{i}"), "1", number(1, 9, &[])))
+                .collect(),
+        );
+        let text = |o: &Options| -> Vec<String> {
+            o.lines(60, 10, &th)
+                .iter()
+                .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+                .collect()
+        };
+        let t = text(&o);
+        assert_eq!(t.len(), 10, "{t:?}");
+        assert!(t.iter().any(|l| l.contains("▸ op0")), "{t:?}");
+        assert!(
+            t.iter().any(|l| l.contains("↓") && l.contains("más")),
+            "{t:?}"
+        );
+        assert!(
+            t.iter().any(|l| l.contains("Qué hace")),
+            "la descripción se ve"
+        );
+        for _ in 0..13 {
+            o.on_key(KeyCode::Down);
+        }
+        let t = text(&o);
+        assert!(t.iter().any(|l| l.contains("▸ op13")), "{t:?}");
+        assert!(t.iter().any(|l| l.contains("↑")), "{t:?}");
     }
 
     #[test]

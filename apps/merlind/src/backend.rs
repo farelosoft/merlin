@@ -37,6 +37,10 @@ pub trait Backend: Send + Sync + 'static {
         store: &Arc<SqliteStore>,
     ) -> Result<Parts<Self::Model, Self::Tool>, String>;
 
+    /// Si se puede usar un modelo de `provider` (hay adaptador y key). El
+    /// motivo, si no: lo ve la persona en `ReviewStarted` (ADR-0018 §9).
+    fn available(&self, provider: &str) -> Result<(), String>;
+
     /// Para una revisión de Melba (ADR-0018 §3): el modelo y las tools sobre
     /// un sandbox con el workspace en **solo lectura**, y ese sandbox. El
     /// daemon se queda solo con las tools de clase `read`.
@@ -84,6 +88,15 @@ impl Backend for GeminiBackend {
             tools: builtin_tools(sandbox, Arc::clone(store)),
             policy,
         })
+    }
+
+    fn available(&self, provider: &str) -> Result<(), String> {
+        if provider != "gemini" {
+            return Err(format!("todavía no hay adaptador para {provider}"));
+        }
+        ApiKey::from_env_or_keychain()
+            .map(|_| ())
+            .map_err(|e| format!("sin key: {e}"))
     }
 
     fn build_review(

@@ -2,6 +2,10 @@
 //! Se guarda como pares clave/valor; aquí están las claves que existen, sus
 //! valores por defecto y qué es válido.
 
+use crate::melba::{
+    DEFAULT_LONG_TOKENS, DEFAULT_MAX_FILES, DEFAULT_MAX_LINES, ModelRef, RiskRules, Routing,
+};
+
 /// Agentes trabajando a la vez como mucho (ADR-0012).
 pub const MAX_AGENTS: &str = "max-agents";
 
@@ -15,6 +19,30 @@ pub const THEME: &str = "theme";
 /// Cómo cuenta la TUI lo que hace el agente (ADR-0016): `simple` o
 /// `detallado`.
 pub const TUI_DETAIL: &str = "tui-detail";
+
+/// Modelo de Melba por riesgo y tamaño del diff (ADR-0018 §9):
+/// `proveedor/modelo` o vacío (sin celda).
+pub const MELBA_ROUTE_LOW: &str = "melba.route.low";
+pub const MELBA_ROUTE_LOW_LONG: &str = "melba.route.low.long";
+pub const MELBA_ROUTE_MEDIUM: &str = "melba.route.medium";
+pub const MELBA_ROUTE_MEDIUM_LONG: &str = "melba.route.medium.long";
+pub const MELBA_ROUTE_HIGH: &str = "melba.route.high";
+pub const MELBA_ROUTE_HIGH_LONG: &str = "melba.route.high.long";
+/// Las celdas en el orden de `Routing::cells`: `[riesgo][largo]`.
+pub const MELBA_ROUTES: [[&str; 2]; 3] = [
+    [MELBA_ROUTE_LOW, MELBA_ROUTE_LOW_LONG],
+    [MELBA_ROUTE_MEDIUM, MELBA_ROUTE_MEDIUM_LONG],
+    [MELBA_ROUTE_HIGH, MELBA_ROUTE_HIGH_LONG],
+];
+/// Tokens a partir de los cuales un diff es largo.
+pub const MELBA_LONG_TOKENS: &str = "melba.long_tokens";
+/// Umbrales y rutas críticas del riesgo del cambio (ADR-0018 §7).
+pub const MELBA_RISK_LINES: &str = "melba.risk.lines";
+pub const MELBA_RISK_FILES: &str = "melba.risk.files";
+pub const MELBA_RISK_PATHS: &str = "melba.risk.paths";
+
+/// [`crate::melba::DEFAULT_CRITICAL`] separado por comas (un test lo vigila).
+const DEFAULT_RISK_PATHS: &str = "**/auth/**, **/security/**, **/pagos/**, **/payments/**, **/billing/**, **/migrations/**, **/infra/**, **/deploy/**, .github/workflows/**, Dockerfile*, **/*sandbox*/**";
 
 /// Tema de la TUI.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -100,6 +128,56 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         "simple",
         "la TUI cuenta lo que hace en frases simples o en detalle (simple, detallado)",
     ),
+    (
+        MELBA_ROUTE_LOW,
+        "",
+        "modelo de Melba para cambios de riesgo bajo (proveedor/modelo; vacío: el de la sesión)",
+    ),
+    (
+        MELBA_ROUTE_LOW_LONG,
+        "",
+        "modelo de Melba para cambios de riesgo bajo con diff largo (vacío: el de riesgo bajo)",
+    ),
+    (
+        MELBA_ROUTE_MEDIUM,
+        "",
+        "modelo de Melba para cambios de riesgo medio (proveedor/modelo; vacío: el de la sesión)",
+    ),
+    (
+        MELBA_ROUTE_MEDIUM_LONG,
+        "",
+        "modelo de Melba para cambios de riesgo medio con diff largo (vacío: el de riesgo medio)",
+    ),
+    (
+        MELBA_ROUTE_HIGH,
+        "",
+        "modelo de Melba para cambios de riesgo alto (proveedor/modelo; vacío: el de la sesión)",
+    ),
+    (
+        MELBA_ROUTE_HIGH_LONG,
+        "",
+        "modelo de Melba para cambios de riesgo alto con diff largo (vacío: el de riesgo alto)",
+    ),
+    (
+        MELBA_LONG_TOKENS,
+        "60000",
+        "tokens a partir de los cuales el diff es largo para elegir el modelo de Melba (1000 a 10000000)",
+    ),
+    (
+        MELBA_RISK_LINES,
+        "150",
+        "un cambio con más líneas que esto es de riesgo medio (1 a 1000000)",
+    ),
+    (
+        MELBA_RISK_FILES,
+        "5",
+        "un cambio con más archivos que esto es de riesgo medio (1 a 10000)",
+    ),
+    (
+        MELBA_RISK_PATHS,
+        DEFAULT_RISK_PATHS,
+        "rutas críticas, separadas por comas: un cambio que las toca es de riesgo alto",
+    ),
 ];
 
 /// Qué valores acepta una opción, para que una interfaz los ofrezca sin
@@ -115,6 +193,8 @@ pub enum Kind {
         max: u32,
         steps: &'static [u32],
     },
+    /// Texto libre (vacío vale); `hint` dice qué forma lleva.
+    Text { hint: &'static str },
 }
 
 /// Valores redondos de la ventana de trabajo.
@@ -144,9 +224,49 @@ pub fn spec(key: &str) -> Option<(&'static str, Kind)> {
         ),
         THEME => ("Tema", Kind::Choice(&["auto", "oscuro", "claro"])),
         TUI_DETAIL => ("Detalle de la TUI", Kind::Choice(&["simple", "detallado"])),
+        MELBA_ROUTE_LOW => ("Melba · riesgo bajo", ROUTE),
+        MELBA_ROUTE_LOW_LONG => ("Melba · riesgo bajo, diff largo", ROUTE),
+        MELBA_ROUTE_MEDIUM => ("Melba · riesgo medio", ROUTE),
+        MELBA_ROUTE_MEDIUM_LONG => ("Melba · riesgo medio, diff largo", ROUTE),
+        MELBA_ROUTE_HIGH => ("Melba · riesgo alto", ROUTE),
+        MELBA_ROUTE_HIGH_LONG => ("Melba · riesgo alto, diff largo", ROUTE),
+        MELBA_LONG_TOKENS => (
+            "Melba · diff largo desde",
+            Kind::Number {
+                min: 1_000,
+                max: 10_000_000,
+                steps: &[20_000, 40_000, 60_000, 100_000, 200_000, 500_000],
+            },
+        ),
+        MELBA_RISK_LINES => (
+            "Riesgo medio · líneas",
+            Kind::Number {
+                min: 1,
+                max: 1_000_000,
+                steps: &[50, 100, 150, 300, 500, 1_000],
+            },
+        ),
+        MELBA_RISK_FILES => (
+            "Riesgo medio · archivos",
+            Kind::Number {
+                min: 1,
+                max: 10_000,
+                steps: &[],
+            },
+        ),
+        MELBA_RISK_PATHS => (
+            "Riesgo alto · rutas",
+            Kind::Text {
+                hint: "patrones separados por comas, p. ej. **/auth/**, Dockerfile*",
+            },
+        ),
         _ => return None,
     })
 }
+
+const ROUTE: Kind = Kind::Text {
+    hint: "proveedor/modelo, p. ej. gemini/gemini-4-neon; vacío: sin elegir",
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
@@ -193,16 +313,6 @@ impl Settings {
             _ => {}
         }
     }
-
-    /// El valor de cada clave, en el orden de [`KEYS`].
-    pub fn pairs(&self) -> Vec<(&'static str, String)> {
-        vec![
-            (MAX_AGENTS, self.max_agents.to_string()),
-            (WORK_WINDOW, self.work_window.to_string()),
-            (THEME, self.theme.as_str().to_owned()),
-            (TUI_DETAIL, self.detail.as_str().to_owned()),
-        ]
-    }
 }
 
 /// Comprueba un valor para `key` y lo devuelve normalizado.
@@ -226,6 +336,29 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
         TUI_DETAIL => Detail::parse(value)
             .map(|d| d.as_str().to_owned())
             .ok_or_else(|| format!("{TUI_DETAIL} es simple o detallado, no {value:?}")),
+        k if MELBA_ROUTES.iter().flatten().any(|r| *r == k) => {
+            let v = value.trim();
+            if v.is_empty() {
+                Ok(String::new())
+            } else {
+                ModelRef::parse(v)
+                    .map(|m| m.to_string())
+                    .map_err(|e| format!("{k}: {e}"))
+            }
+        }
+        MELBA_LONG_TOKENS => number(MELBA_LONG_TOKENS, value, 1_000, 10_000_000),
+        MELBA_RISK_LINES => number(MELBA_RISK_LINES, value, 1, 1_000_000),
+        MELBA_RISK_FILES => number(MELBA_RISK_FILES, value, 1, 10_000),
+        MELBA_RISK_PATHS => {
+            let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+            if parts.iter().any(|p| p.is_empty()) {
+                Err(format!(
+                    "{MELBA_RISK_PATHS}: patrones separados por comas, sin vacíos: {value:?}"
+                ))
+            } else {
+                Ok(parts.join(", "))
+            }
+        }
         other => {
             let known: Vec<&str> = KEYS.iter().map(|(k, _, _)| *k).collect();
             Err(format!(
@@ -234,6 +367,52 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
             ))
         }
     }
+}
+
+fn number(key: &str, value: &str, min: u64, max: u64) -> Result<String, String> {
+    match value.trim().replace(['_', '.'], "").parse::<u64>() {
+        Ok(n) if (min..=max).contains(&n) => Ok(n.to_string()),
+        _ => Err(format!("{key} va de {min} a {max}, no {value:?}")),
+    }
+}
+
+/// El valor guardado de `key` si es válido; si no, el de por defecto.
+pub fn value_of<'a>(pairs: &'a [(&'a str, &'a str)], key: &str) -> String {
+    pairs
+        .iter()
+        .rev()
+        .find(|(k, _)| *k == key)
+        .and_then(|(_, v)| validate(key, v).ok())
+        .or_else(|| {
+            KEYS.iter()
+                .find(|(k, _, _)| *k == key)
+                .map(|(_, d, _)| (*d).to_owned())
+        })
+        .unwrap_or_default()
+}
+
+/// Ruteo y reglas de riesgo de Melba, de lo guardado.
+pub fn melba(pairs: &[(&str, &str)]) -> (Routing, RiskRules) {
+    let num = |k: &str, d: u64| value_of(pairs, k).parse().unwrap_or(d);
+    let mut routing = Routing {
+        long_tokens: num(MELBA_LONG_TOKENS, DEFAULT_LONG_TOKENS),
+        ..Routing::default()
+    };
+    for (r, row) in MELBA_ROUTES.iter().enumerate() {
+        for (l, key) in row.iter().enumerate() {
+            routing.cells[r][l] = ModelRef::parse(&value_of(pairs, key)).ok();
+        }
+    }
+    let rules = RiskRules {
+        critical: value_of(pairs, MELBA_RISK_PATHS)
+            .split(',')
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty())
+            .collect(),
+        max_lines: num(MELBA_RISK_LINES, DEFAULT_MAX_LINES),
+        max_files: num(MELBA_RISK_FILES, DEFAULT_MAX_FILES),
+    };
+    (routing, rules)
 }
 
 /// La ventana de trabajo de una sesión: la del proyecto si la fija, si no
@@ -290,7 +469,8 @@ mod tests {
         assert_eq!(s.max_agents, 7);
         let s = Settings::from_pairs([(MAX_AGENTS, "0")]);
         assert_eq!(s.max_agents, 3);
-        assert_eq!(s.pairs()[0], (MAX_AGENTS, "3".to_owned()));
+        assert_eq!(value_of(&[(MAX_AGENTS, "0")], MAX_AGENTS), "3");
+        assert_eq!(value_of(&[(MAX_AGENTS, "7")], MAX_AGENTS), "7");
     }
 
     #[test]
@@ -303,7 +483,6 @@ mod tests {
         assert!(validate(TUI_DETAIL, "mucho").is_err());
         let s = Settings::from_pairs([(THEME, "oscuro"), (TUI_DETAIL, "detallado")]);
         assert_eq!((s.theme, s.detail), (ThemeChoice::Dark, Detail::Detailed));
-        assert_eq!(s.pairs().len(), KEYS.len());
     }
 
     #[test]
@@ -324,6 +503,10 @@ mod tests {
                     assert!(validate(key, &(max + 1).to_string()).is_err(), "{key}");
                     assert!(steps.windows(2).all(|w| w[0] < w[1]), "{key}");
                     assert!(steps.iter().all(|n| (min..=max).contains(n)), "{key}");
+                }
+                Kind::Text { hint } => {
+                    assert!(!hint.is_empty(), "{key}");
+                    assert_eq!(validate(key, default).as_deref(), Ok(*default), "{key}");
                 }
             }
         }
@@ -347,5 +530,69 @@ mod tests {
             }
         );
         assert_eq!(work_window(200_000, None, 0).tokens, 200_000);
+    }
+
+    #[test]
+    fn ruteo_y_riesgo_de_melba() {
+        assert_eq!(
+            DEFAULT_RISK_PATHS.split(", ").collect::<Vec<_>>(),
+            crate::melba::DEFAULT_CRITICAL
+        );
+        // Por defecto: sin celdas, 60.000 tokens y las reglas de siempre.
+        let (routing, rules) = melba(&[]);
+        assert_eq!(
+            routing,
+            Routing {
+                long_tokens: 60_000,
+                ..Routing::default()
+            }
+        );
+        assert_eq!(rules, RiskRules::default());
+
+        assert_eq!(
+            validate(MELBA_ROUTE_HIGH, " groq/llama-4 "),
+            Ok("groq/llama-4".into())
+        );
+        assert_eq!(validate(MELBA_ROUTE_HIGH, "  "), Ok(String::new()));
+        assert!(validate(MELBA_ROUTE_HIGH, "acme/x").is_err());
+        assert!(validate(MELBA_ROUTE_LOW_LONG, "sin-barra").is_err());
+        assert_eq!(
+            validate(MELBA_RISK_PATHS, "src/**,  infra/**"),
+            Ok("src/**, infra/**".into())
+        );
+        assert!(validate(MELBA_RISK_PATHS, "a,,b").is_err());
+        assert!(validate(MELBA_LONG_TOKENS, "999").is_err());
+
+        let (routing, rules) = melba(&[
+            (MELBA_ROUTE_HIGH, "anthropic/opus"),
+            (MELBA_ROUTE_LOW_LONG, "gemini/flash"),
+            (MELBA_LONG_TOKENS, "80000"),
+            (MELBA_RISK_PATHS, "src/**"),
+            (MELBA_RISK_LINES, "10"),
+            // Lo inválido guardado a mano se ignora.
+            (MELBA_RISK_FILES, "0"),
+        ]);
+        assert_eq!(routing.long_tokens, 80_000);
+        assert_eq!(
+            routing
+                .cell(crate::melba::Risk::High, false)
+                .map(ToString::to_string),
+            Some("anthropic/opus".into())
+        );
+        assert_eq!(
+            routing
+                .cell(crate::melba::Risk::Low, true)
+                .map(ToString::to_string),
+            Some("gemini/flash".into())
+        );
+        assert!(routing.cell(crate::melba::Risk::Medium, false).is_none());
+        assert_eq!(
+            rules,
+            RiskRules {
+                critical: vec!["src/**".into()],
+                max_lines: 10,
+                max_files: 5
+            }
+        );
     }
 }
