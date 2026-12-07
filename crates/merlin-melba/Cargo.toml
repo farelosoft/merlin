@@ -9,12 +9,16 @@ description = "Melba v0: revisión adversarial aislada con hallazgos validados p
 [dependencies]
 merlin-domain.workspace = true
 merlin-ports.workspace = true
+merlin-protocol.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
+merlin-core.workspace = true
 merlin-ports = { workspace = true, features = ["test-support"] }
 merlin-git.workspace = true
 merlin-sandbox.workspace = true
+merlin-tools.workspace = true
 pollster.workspace = true
 tempfile.workspace = true
 

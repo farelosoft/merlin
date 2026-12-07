@@ -114,7 +114,7 @@ flowchart TB
 | `merlin-sandbox` | Aislamiento de procesos por SO | Sí |
 | `merlin-tools` | `fs.*`, `grep`, `glob`, `shell`, `artifact.read` | Sí, dentro del sandbox |
 | `merlin-model-gemini` | Adaptador de Gemini con streaming | Sí, red |
-| `merlin-melba` *(M3)* | Melba v0: paquete de revisión (hecho, #128); tools `melba.*` con validación y veredicto por regla *(objetivo)* (ADR-0018) | Solo por puertos |
+| `merlin-melba` *(M3)* | Melba v0: paquete de revisión (#128), tools `melba.*` con validación y veredicto por regla (#129); el daemon la conecta en #130 *(objetivo)* (ADR-0018) | Solo por puertos |
 | `merlin-git` *(M3)* | `ChangeSource`: diff de la rama, base, sin rastrear y `linguist-generated`, con `git` dentro del sandbox en solo lectura | Sí, dentro del sandbox |
 | `merlin-model-openai` *(objetivo)* | Chat Completions con dialectos: Groq, Cerebras, OpenRouter y compatibles (ADR-0020) | Sí, red |
 

@@ -4,16 +4,23 @@
 //! Lo determinista lo hace el harness, aquí:
 //! - [`package`]: el **paquete de revisión** (diff, base, huella, omitidos),
 //!   armado de forma pura sobre lo que devuelve [`ChangeSource`].
+//! - [`review`]: validación de cada hallazgo y veredicto por regla.
+//! - [`tools`]: `melba.report` y `melba.done`, sobre la revisión compartida.
 //!
 //! No conoce SQLite ni el socket: el daemon lo conecta.
 
 mod diff;
 pub mod package;
+pub mod review;
+pub mod tools;
 
 pub use diff::{FileStatus, Hunk};
 pub use package::{
     FileChange, Fingerprint, OmitReason, Omitted, PackageOptions, Prepared, ReviewPackage, build,
 };
+
+pub use review::{Outcome, Report, Review};
+pub use tools::{MelbaTool, MelbaToolKind};
 
 use merlin_ports::{ArtifactStore, ChangeRequest, ChangeSource, PortError};
 

@@ -13,7 +13,7 @@
 
 pub mod wire;
 
-use merlin_domain::{Decision, PermissionClass, ToolCallId, TurnId, TurnState, Usage};
+use merlin_domain::{Decision, Finding, PermissionClass, ToolCallId, TurnId, TurnState, Usage};
 use merlin_ports::{ArtifactId, Content, StopReason};
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,43 @@ pub struct ContextParts {
     pub commands: u64,
     /// Las instrucciones de merlin, la guía del repo y las tools.
     pub instructions: u64,
+}
+
+/// Veredicto de una revisión de Melba. Lo calcula el harness por regla,
+/// nunca el modelo (ADR-0018 §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Verdict {
+    /// Hay al menos un hallazgo `critical` o `high` dentro del cambio.
+    Rejected,
+    /// Hay hallazgos, todos `medium` o `low`.
+    WithObservations,
+    /// Sin hallazgos, después de leer algún archivo cambiado.
+    NoFindings,
+    /// Sin hallazgos y sin haber leído ningún archivo cambiado.
+    Superficial,
+}
+
+/// Marcas de un hallazgo aceptado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum FindingFlag {
+    /// Fuera del cambio y crítico: se muestra como sugerencia y no cuenta
+    /// para el veredicto.
+    OutsideDiff,
+    /// Se reportó de nuevo (mismo archivo, ±3 líneas, misma severidad) y se
+    /// fusionó con este.
+    Merged,
+}
+
+/// Archivo cambiado que no entra en la revisión, y por qué
+/// (`binary`, `lockfile`, `generated`, `too_big`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OmittedFile {
+    pub path: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +174,56 @@ pub enum Event {
         turn: TurnId,
         extend_to: Option<u32>,
     },
+    /// Empieza una revisión de Melba (ADR-0018 §6): qué se revisa y la huella.
+    ReviewStarted {
+        /// Sha del `merge-base`, o `vacío (motivo)` si se compara contra el
+        /// árbol vacío.
+        base: String,
+        /// Sha de `HEAD`; `None` si el repo no tiene commits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
+        diff_hash: String,
+        /// Archivos que se revisan.
+        files: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        omitted: Vec<OmittedFile>,
+    },
+    /// Un `melba.report` pasó la validación del harness. Con la marca
+    /// `merged`, reemplaza al hallazgo con el mismo `id`.
+    MelbaFinding {
+        id: u32,
+        finding: Finding,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        flags: Vec<FindingFlag>,
+    },
+    /// Fin de la revisión, en la sesión de Melba y, si hay, en la de origen.
+    ReviewFinished {
+        verdict: Verdict,
+        /// Hallazgos dentro del cambio (los que cuentan para el veredicto).
+        findings: u32,
+        /// Críticos fuera del cambio, mostrados como sugerencias.
+        #[serde(default)]
+        suggestions: u32,
+        /// Archivos cambiados que Melba leyó, de `files_changed`.
+        files_read: u32,
+        files_changed: u32,
+        /// Reportes inválidos (archivo o línea inexistentes, campos vacíos).
+        #[serde(default)]
+        rejected: u32,
+        /// Reportes válidos que no entraron (fuera del cambio sin ser
+        /// críticos, o pasado el tope).
+        #[serde(default)]
+        discarded: u32,
+        /// Terminó sin `melba.done` (límite de pasos, cancelación).
+        #[serde(default)]
+        incomplete: bool,
+        /// Costo en micro-USD, cuando exista el monitor (ADR-0019).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_micro_usd: Option<u64>,
+        /// Sesión de Melba, en el resumen que llega a la sesión de origen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_session: Option<String>,
+    },
 }
 
 impl Event {
@@ -154,6 +241,9 @@ impl Event {
             Event::TurnFinished { .. } => "TurnFinished",
             Event::TurnPaused { .. } => "TurnPaused",
             Event::PauseResolved { .. } => "PauseResolved",
+            Event::ReviewStarted { .. } => "ReviewStarted",
+            Event::MelbaFinding { .. } => "MelbaFinding",
+            Event::ReviewFinished { .. } => "ReviewFinished",
         }
     }
 
@@ -222,6 +312,40 @@ mod tests {
             Event::PauseResolved {
                 turn: TurnId::new(1),
                 extend_to: None,
+            },
+            Event::ReviewStarted {
+                base: "abc".into(),
+                head: Some("def".into()),
+                diff_hash: "0123456789abcdef".into(),
+                files: vec!["src/a.rs".into()],
+                omitted: vec![OmittedFile {
+                    path: "Cargo.lock".into(),
+                    reason: "lockfile".into(),
+                }],
+            },
+            Event::MelbaFinding {
+                id: 1,
+                finding: merlin_domain::Finding::new(
+                    merlin_domain::Location::new("src/a.rs", 3).expect("loc"),
+                    merlin_domain::Severity::High,
+                    "n = 0",
+                    "división por cero",
+                    Some("cargo test div"),
+                )
+                .expect("finding"),
+                flags: vec![FindingFlag::OutsideDiff],
+            },
+            Event::ReviewFinished {
+                verdict: Verdict::Rejected,
+                findings: 1,
+                suggestions: 0,
+                files_read: 1,
+                files_changed: 1,
+                rejected: 2,
+                discarded: 0,
+                incomplete: false,
+                cost_micro_usd: None,
+                review_session: None,
             },
         ];
         for ev in events {
