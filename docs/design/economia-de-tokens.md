@@ -62,6 +62,17 @@ completo antes de llevarlas a un ADR.
    índices) del contexto de cada paso, y que los subagentes se pasen
    resultados tipados y cortos en vez de la transcripción entera (Dixit, C).
 
+### Ideas cercanas (no son de costo directo)
+
+- **Las instrucciones en prosa se pudren; las trazas y los ejemplos son la
+  fuente.** Los prompts, skills y memorias se degradan al cambiar el modelo y
+  al acumular casos límite. Conviene guardar la retroalimentación y las trazas
+  como código fuente, y compilar con ellas flujos por tarea; donde se pueda,
+  código en vez de instrucciones (Breunig, C). Para merlin: el event store ya
+  guarda las trazas; lo determinista va al harness (menos pasos, punto 1), y
+  las lecciones del perfil deberían poder reconstruirse desde las trazas, no
+  solo vivir como texto.
+
 ## Lo que significa para merlin (hipótesis, por impacto esperado)
 
 | # | Palanca | Ya existe o está en el backlog | Cómo se mide |
@@ -112,6 +123,7 @@ bajar la tasa de acierto.
 | 2026-12-08 | [Context Engineering in 2026](https://www.louisbouchard.ai/context-engineering-2026/) (Bouchard, AI Engineer World's Fair) | Blog/taller | C | Sin compactar ganó; tope fijo por salida de tool −38 % por paso |
 | 2026-12-08 | [We Cut 94% of Our AI Coding Tokens With a Local Code Index](https://speakerdeck.com/rajkumarsakthi/ai-engineer-worlds-fair-2026-we-cut-94-percent-of-our-ai-coding-tokens-with-a-local-code-index) (AI Engineer World's Fair) | Charla | C | Índice local de código: 45 000 → 5 000 tokens por consulta |
 | 2026-12-08 | [The Elephant and the Goldfish](https://webdirections.org/ai-engineer/speakers/tanya-dixit/?schedule_view=list&schedule_compact=0) (Tanya Dixit, Google; AI Engineer Sydney, 7 dic 2026) | Charla (solo resumen) | C | Estado persistente separado del contexto por tarea; subagentes con salidas tipadas de < 500 tokens; poda antes de tokenizar (−40–70 % de RAG); jueces con rúbricas en modelos ligeros. Promete «−70 %» sin datos en la página |
+| 2026-12-08 | [Prompts Rot. Keep the Source.](https://webdirections.org/ai-engineer/speakers/drew-breunig/?schedule_view=list&schedule_compact=0) (Drew Breunig, Cmpnd/DSPy; AI Engineer Sydney, 7 dic 2026, keynote) | Charla (solo resumen) | C | Prompts, skills y memorias se pudren; guardar trazas y ejemplos como fuente y compilarlos en flujos por tarea; código en vez de prosa. Sin cifras. Más en [dbreunig.com](https://dbreunig.com) |
 | 2026-12-08 | [Programa de AI Engineer Sydney 2026](https://webdirections.org/ai-engineer/schedule/) | Programa | C/D | Ver [charlas a seguir](#charlas-a-seguir) |
 | 2026-12-08 | [OpenRouter: Is Jevons Paradox holding?](https://openrouter.ai/blog/insights/is-jevons-paradox-holding), [Axios](https://axios.com/2026/10/22/ai-token-prices-demand) | Datos de mercado | D | Precio por token −83 % en 2026; tokens ×44, gasto ×7,6; gasto plano desde octubre |
 
@@ -122,6 +134,7 @@ resúmenes: buscar video, slides o post de cada una.
 
 | Charla | Ponente | Por qué |
 | --- | --- | --- |
+| Prompts Rot. Keep the Source. | Drew Breunig (Cmpnd, DSPy) | Trazas como fuente en vez de prompts que se pudren; editor de *The Context Engineering Handbook* (O'Reilly) |
 | The Harness Is the Agent | Mike Chambers (AWS) | El harness como palanca principal |
 | The Elephant and the Goldfish | Tanya Dixit (Google) | Arquitectura para −70 % de tokens |
 | Token usage is the new lines of code | Fawaz Ahmad (Canva) | Por qué contar tokens no mide si el trabajo sirve |
