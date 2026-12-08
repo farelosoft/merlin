@@ -114,7 +114,7 @@ flowchart TB
 | `merlin-sandbox` | Aislamiento de procesos por SO | Sí |
 | `merlin-tools` | `fs.*`, `grep`, `glob`, `shell`, `artifact.read` | Sí, dentro del sandbox |
 | `merlin-model-gemini` | Adaptador de Gemini con streaming | Sí, red |
-| `merlin-melba` *(M3)* | Melba v0: paquete de revisión (#128), tools `melba.*` con validación y veredicto por regla (#129), instrucciones y primer mensaje; el daemon la lanza con `StartReview` y la CLI con `merlin melba` (#130). riesgo del cambio y ruteo de modelo por configuración (#131) y lanzamiento solo según el riesgo (#132) (ADR-0018) | Solo por puertos |
+| `merlin-melba` *(M3)* | Melba v0: paquete de revisión (#128), tools `melba.*` con validación y veredicto por regla (#129), instrucciones y primer mensaje; el daemon la lanza con `StartReview` y la CLI con `merlin melba` (#130). riesgo del cambio y ruteo de modelo por configuración (#131) y lanzamiento solo según el riesgo (#132); en la TUI, `ctrl-r`, tarjeta con el veredicto y `PassFindings` (#133) (ADR-0018) | Solo por puertos |
 | `merlin-git` *(M3)* | `ChangeSource`: diff de la rama, base, sin rastrear y `linguist-generated`, con `git` dentro del sandbox en solo lectura | Sí, dentro del sandbox |
 | `merlin-model-openai` *(objetivo)* | Chat Completions con dialectos: Groq, Cerebras, OpenRouter y compatibles (ADR-0020) | Sí, red |
 
@@ -170,7 +170,7 @@ Hay dos invariantes que se cumplen siempre:
 
 Melba revisa el diff de la rama en una sesión aparte, a pedido o sola cuando el riesgo del cambio (que calcula el harness) lo amerita. El modelo sale de una tabla de ruteo por riesgo y tamaño del diff. Trabaja de solo lectura, sin ver la conversación del agente. El harness arma el diff, valida cada hallazgo contra el disco y calcula el veredicto. El modelo solo opina dónde está el bug y por qué.
 
-Hoy existe el lanzamiento a pedido (`StartReview`, `merlin melba`): la sesión de Melba es una sesión normal del daemon (replay, cancelación, pausa, `max_agents`) con `role: melba`, el sandbox en solo lectura y solo las tools de clase `read` más `melba.*`. Corre un turno y cierra con `ReviewFinished`, que también llega a la sesión de origen. El harness calcula el riesgo (rutas críticas, manifiestos, tamaño, tests borrados) y elige el modelo con la tabla `melba.route.*` y su respaldo; los dos quedan en `ReviewStarted`. Al terminar un turno que escribió archivos, el daemon aplica `melba.auto.<riesgo>` (nada, sugerir con `ReviewSuggested` o lanzar con `auto` en `ReviewStarted`), una vez por huella. Sigue como *objetivo* la TUI (#133); el ciclo autónomo agente↔Melba (3 rondas) es un punto de extensión en el dominio hasta que exista Bob.
+Hoy existe el lanzamiento a pedido (`StartReview`, `merlin melba`): la sesión de Melba es una sesión normal del daemon (replay, cancelación, pausa, `max_agents`) con `role: melba`, el sandbox en solo lectura y solo las tools de clase `read` más `melba.*`. Corre un turno y cierra con `ReviewFinished`, que también llega a la sesión de origen. El harness calcula el riesgo (rutas críticas, manifiestos, tamaño, tests borrados) y elige el modelo con la tabla `melba.route.*` y su respaldo; los dos quedan en `ReviewStarted`. Al terminar un turno que escribió archivos, el daemon aplica `melba.auto.<riesgo>` (nada, sugerir con `ReviewSuggested` o lanzar con `auto` en `ReviewStarted`), una vez por huella. La TUI (#133) la lanza con `ctrl-r` y la abre en su propia sesión; en la de origen deja una tarjeta con el veredicto. «Pasarle los hallazgos al agente» es el comando `PassFindings`: el daemon arma el mensaje con los hallazgos guardados y lo manda a la sesión de origen. Tras cada turno que escribe, `ChangeMeasured` deja la huella del cambio y la TUI marca como desactualizada una revisión de otra huella. El ciclo autónomo agente↔Melba (3 rondas) es un punto de extensión en el dominio hasta que exista Bob.
 
 ```mermaid
 sequenceDiagram
@@ -191,7 +191,11 @@ sequenceDiagram
         D->>V: ¿archivo existe? ¿línea en rango? ¿campos obligatorios?
         V->>S: MelbaFinding (o error al modelo)
     end
-    D->>S: ReviewFinished { veredicto por regla, costo }
+    D->>S: ReviewFinished { veredicto por regla, huella, costo }
+    opt la persona decide (p en la TUI)
+        U->>D: PassFindings
+        D->>S: mensaje con los hallazgos en la sesión de origen
+    end
 ```
 
 El costo de cada paso, de Melba o del agente, queda en `usage_events` y se consulta con `merlin usage` (ADR-0019).

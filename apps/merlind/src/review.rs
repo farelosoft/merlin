@@ -87,8 +87,20 @@ async fn auto<B: Backend>(
     session: SessionId,
     workspace: &Path,
 ) -> Result<(), String> {
-    // Fuera de un repo (o sin cambios) no hay nada que medir.
-    let Ok(Ok(prep)) = prep(state, workspace.to_owned(), None).await else {
+    // Fuera de un repo no hay nada que medir.
+    let Ok(prep) = prep(state, workspace.to_owned(), None).await else {
+        return Ok(());
+    };
+    // La huella de ahora: con ella la TUI marca como desactualizada una
+    // revisión de otra versión del cambio.
+    let measured = Event::ChangeMeasured {
+        diff_hash: prep
+            .as_ref()
+            .ok()
+            .map(|p| p.package.fingerprint.diff_hash.clone()),
+    };
+    notify_parent(state, session, &measured).await?;
+    let Ok(prep) = prep else {
         return Ok(());
     };
     let config = MelbaConfig::read(state).await?;
@@ -255,6 +267,53 @@ async fn launch<B: Backend>(
         prompt,
     };
     session::open(state, workspace, parts, agent, Some(run)).await
+}
+
+/// `PassFindings`: arma el mensaje con los hallazgos guardados de la
+/// revisión `review` y lo manda a su sesión de origen, como si lo hubiera
+/// escrito la persona (que es quien lo decidió).
+pub async fn pass_findings<B: Backend>(
+    state: &Arc<State<B>>,
+    review: SessionId,
+) -> Result<(), String> {
+    let events = state
+        .store
+        .read(review, Offset(0), usize::MAX)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut parent = None;
+    let mut melba = false;
+    let mut finished = false;
+    let mut found = std::collections::BTreeMap::new();
+    for e in &events {
+        match Event::decode(&e.payload) {
+            Ok(Event::SessionStarted {
+                role, parent: p, ..
+            }) => {
+                melba = role == Some(SessionRole::Melba);
+                parent = p;
+            }
+            Ok(Event::MelbaFinding { id, finding, flags }) => {
+                let outside = flags.contains(&merlin_protocol::FindingFlag::OutsideDiff);
+                found.insert(id, (finding, outside));
+            }
+            Ok(Event::ReviewFinished { .. }) => finished = true,
+            _ => {}
+        }
+    }
+    if !melba {
+        return Err(format!("{review} no es una revisión de Melba"));
+    }
+    if !finished {
+        return Err("la revisión todavía no terminó".to_owned());
+    }
+    let parent: SessionId = parent
+        .ok_or("la revisión no tiene sesión de origen: se lanzó desde la terminal")?
+        .parse()
+        .map_err(|_| "la sesión de origen de la revisión no es válida".to_owned())?;
+    let text = merlin_melba::handoff(found.values().map(|(f, o)| (f, *o)))
+        .ok_or("la revisión no tiene hallazgos que pasar")?;
+    state.sessions.send(parent, text)
 }
 
 /// Lo que se toma de la sesión de origen.

@@ -12,7 +12,7 @@ use super::render::{Group, Layout, Opts, View, group_at};
 use super::render::{activity_line, duration, tokens, usage};
 use super::tabs;
 use super::theme::{Role, Theme};
-use super::transcript::{Block as Item, PauseCard, Phase, ToolCard, Transcript, Who};
+use super::transcript::{Block as Item, PauseCard, Phase, ReviewCard, ToolCard, Transcript, Who};
 use merlin_domain::Project;
 use merlin_domain::SessionId;
 use merlin_domain::settings::{self, Detail, ThemeChoice};
@@ -86,6 +86,14 @@ pub struct App {
     files_open: bool,
     /// Se pidió una sesión nueva desde el inicio: al llegar, se abre.
     awaiting_new: bool,
+    /// Se pidió una revisión de Melba: al llegar su sesión, se abre.
+    awaiting_review: bool,
+    /// La sesión recién creada a la que se pasa: tiene agente vivo aunque
+    /// la lista de sesiones todavía no la traiga.
+    fresh: Option<SessionId>,
+    /// Se pulsó `p` sobre una revisión desactualizada: la siguiente `p`
+    /// pasa los hallazgos igual.
+    pass_armed: bool,
     /// La sesión a la que hay que pasar (la toma el bucle).
     switch: Option<SessionId>,
     projects: Vec<Project>,
@@ -133,6 +141,9 @@ impl App {
             sessions: Vec::new(),
             overview: None,
             awaiting_new: false,
+            awaiting_review: false,
+            fresh: None,
+            pass_armed: false,
             tab: Tab::Conversation,
             activity_scroll: 0,
             files_cursor: 0,
@@ -194,7 +205,18 @@ impl App {
             ServerMsg::Projects { projects } => self.projects = projects,
             ServerMsg::SessionCreated { session } if self.awaiting_new => {
                 self.awaiting_new = false;
+                self.fresh = Some(session);
                 self.switch = Some(session);
+            }
+            ServerMsg::ReviewCreated { session, note } if self.awaiting_review => {
+                self.awaiting_review = false;
+                // La revisión se abre en su propia sesión; la nota (sin
+                // base, nada que revisar) se ve en la caja.
+                self.notice = note;
+                if let Some(s) = session {
+                    self.fresh = Some(s);
+                    self.switch = Some(s);
+                }
             }
             ServerMsg::Config { entries } => {
                 self.apply_config(&entries);
@@ -204,6 +226,7 @@ impl App {
             }
             ServerMsg::Error { message } => {
                 self.awaiting_new = false;
+                self.awaiting_review = false;
                 if let Some(o) = &mut self.options {
                     // Lo rechazó el daemon: se vuelve a ver lo guardado.
                     o.error = Some(message);
@@ -285,6 +308,7 @@ impl App {
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let armed = std::mem::take(&mut self.quit_armed);
+        let pass_armed = std::mem::take(&mut self.pass_armed);
         self.tip = None;
         // Con la ayuda abierta, cualquier tecla la cierra (y nada más).
         if std::mem::take(&mut self.help) && !(ctrl && k.code == KeyCode::Char('c')) {
@@ -327,6 +351,7 @@ impl App {
                 }));
             }
             KeyCode::Char('o') if ctrl => return self.open_options(),
+            KeyCode::Char('r') if ctrl => return self.review_key(),
             KeyCode::Char('t') if ctrl => self.fold_thinking = !self.fold_thinking,
             KeyCode::Char('p') if ctrl => self.panel = !self.panel,
             KeyCode::Char('s') if ctrl => {
@@ -375,6 +400,9 @@ impl App {
                     session: self.session,
                     extend: c == 'a',
                 }));
+            }
+            KeyCode::Char('p') if !ctrl && !alt && empty && self.selected_review().is_some() => {
+                return self.pass_findings(pass_armed);
             }
             KeyCode::Char('?') if !ctrl && !alt && empty => self.help = true,
             KeyCode::Char(c @ '1'..='4') if !ctrl && !alt && empty => {
@@ -434,6 +462,9 @@ impl App {
                 return Some(Action::Send(ClientMsg::Cancel {
                     session: self.session,
                 }));
+            }
+            KeyCode::Enter if empty && self.selected_review().is_some() => {
+                return self.open_review();
             }
             KeyCode::Enter if empty => {
                 if let Some(i) = self.selected
@@ -536,11 +567,12 @@ impl App {
     /// Pasa a ver otra sesión: conversación nueva desde el daemon; la caja
     /// de texto y los paneles quedan como estaban.
     pub fn switch_to(&mut self, session: SessionId) {
-        let live = self
-            .sessions
-            .iter()
-            .find(|s| s.session == session)
-            .is_some_and(|s| s.live);
+        let live = self.fresh.take() == Some(session)
+            || self
+                .sessions
+                .iter()
+                .find(|s| s.session == session)
+                .is_some_and(|s| s.live);
         self.session = session;
         self.transcript = Transcript::new();
         self.layout = Layout::default();
@@ -606,12 +638,92 @@ impl App {
         }
     }
 
-    /// Si el bloque `i` es una tarjeta de tool que se ve: en el modo
-    /// simple, un grupo de lecturas es una sola.
+    /// Si el bloque `i` es una tarjeta que se puede elegir: una tool (en
+    /// el modo simple, un grupo de lecturas es una sola) o una revisión.
     fn is_card(&self, i: usize) -> bool {
         let t = &self.transcript;
-        matches!(t.blocks().get(i), Some(Item::Tool(_)))
-            && group_at(t, i, self.detail) != Group::Member
+        match t.blocks().get(i) {
+            Some(Item::Tool(_)) => group_at(t, i, self.detail) != Group::Member,
+            Some(Item::Review(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// La tarjeta de revisión con el cursor encima, si es una.
+    fn selected_review(&self) -> Option<&ReviewCard> {
+        match self.transcript.blocks().get(self.selected?) {
+            Some(Item::Review(r)) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// `⌃R`: en una sesión de Melba vuelve a la que hizo el cambio; en las
+    /// demás, pide una revisión del cambio de la rama (ADR-0018 §10).
+    fn review_key(&mut self) -> Option<Action> {
+        let h = &self.transcript.header;
+        if h.melba {
+            return match h.parent {
+                Some(p) => Some(Action::Switch(p)),
+                None => {
+                    self.notice = Some(
+                        "esta revisión se lanzó desde la terminal: no tiene sesión de origen"
+                            .into(),
+                    );
+                    None
+                }
+            };
+        }
+        if h.workspace.is_empty() {
+            self.notice = Some("no sé qué carpeta revisar todavía".into());
+            return None;
+        }
+        self.awaiting_review = true;
+        self.notice = Some("Melba arma el paquete de revisión…".into());
+        Some(Action::Send(ClientMsg::StartReview {
+            workspace: h.workspace.clone(),
+            parent: Some(self.session),
+            base: None,
+            focus: None,
+        }))
+    }
+
+    /// `Enter` sobre una revisión: la sugerencia la lanza; el veredicto
+    /// abre la sesión de Melba; en la de Melba, vuelve a la del cambio.
+    fn open_review(&mut self) -> Option<Action> {
+        match self.selected_review()? {
+            ReviewCard::Suggested { .. } => self.review_key(),
+            ReviewCard::Summary {
+                review: Some(r), ..
+            } => Some(Action::Switch(*r)),
+            ReviewCard::Summary { .. } => {
+                self.notice = Some("esta revisión no dice en qué sesión quedó".into());
+                None
+            }
+            ReviewCard::Report(_) => self.review_key(),
+        }
+    }
+
+    /// `p` sobre una revisión: le pasa los hallazgos al agente de la sesión
+    /// que hizo el cambio. Si la revisión es de otra versión del cambio,
+    /// avisa y pide otra `p`.
+    fn pass_findings(&mut self, armed: bool) -> Option<Action> {
+        let card = self.selected_review()?;
+        let Some(review) = card.passable(self.session) else {
+            self.notice = Some("esta tarjeta no tiene hallazgos para pasar".into());
+            return None;
+        };
+        let stale = matches!(card, ReviewCard::Summary { stale: true, .. });
+        if stale && !armed {
+            self.pass_armed = true;
+            self.notice = Some(
+                "la revisión es de una versión anterior del cambio: p otra vez para pasarla igual"
+                    .into(),
+            );
+            return None;
+        }
+        self.notice = Some("hallazgos enviados al agente".into());
+        self.selected = None;
+        Some(Action::Send(ClientMsg::PassFindings { review }))
     }
 
     /// Si hay al menos una tarjeta a la que `Tab` pueda ir.
@@ -952,6 +1064,9 @@ impl App {
         if let Some(task) = &h.task {
             tag(task.clone(), Role::Paused);
         }
+        if h.melba {
+            tag("Melba · revisión".into(), Role::Danger);
+        }
         if !h.model.is_empty() {
             tag(h.model.clone(), Role::Merlin);
         }
@@ -1057,6 +1172,22 @@ impl App {
                 (k("↑↓ PgUp PgDn"), "recorre", Role::Read),
                 (k("1"), "vuelve a la conversación", Role::Merlin),
             ]
+        } else if let Some(r) = self.selected_review() {
+            let mut v = match r {
+                ReviewCard::Suggested { .. } => vec![(k(ENTER), "revisa con Melba", Role::You)],
+                ReviewCard::Report(_) => {
+                    vec![(k(ENTER), "vuelve a la sesión del cambio", Role::Merlin)]
+                }
+                ReviewCard::Summary { .. } => vec![(k(ENTER), "abre la revisión", Role::Merlin)],
+            };
+            if r.passable(self.session).is_some() {
+                v.push((k("p"), "pasa los hallazgos al agente", Role::You));
+            }
+            v.extend([
+                (format!("{TAB}/{SHIFT_TAB}"), "otra tarjeta", Role::Tool),
+                (k(ESC), "vuelve", Role::Read),
+            ]);
+            v
         } else if self.selected.is_some() {
             vec![
                 (k(ENTER), "despliega o pliega", Role::You),
@@ -1080,7 +1211,26 @@ impl App {
         } else {
             let mut v = vec![(k(ENTER), "envía", Role::You)];
             if self.has_cards() {
-                v.push((k(TAB), "tools", Role::Tool));
+                let reviews = self
+                    .transcript
+                    .blocks()
+                    .iter()
+                    .any(|b| matches!(b, Item::Review(_)));
+                v.push((
+                    k(TAB),
+                    if reviews { "tarjetas" } else { "tools" },
+                    Role::Tool,
+                ));
+            }
+            let h = &self.transcript.header;
+            if h.melba && h.parent.is_some() {
+                v.push((
+                    k(keys::CTRL_R),
+                    "vuelve a la sesión del cambio",
+                    Role::Merlin,
+                ));
+            } else if !h.melba && !self.transcript.totals.written.is_empty() {
+                v.push((k(keys::CTRL_R), "revisa con Melba", Role::Danger));
             }
             v.extend([
                 (k(CTRL_S), "sesiones", Role::Files),
@@ -1225,6 +1375,14 @@ fn help_rows() -> Vec<(String, String)> {
         (
             CTRL_O.into(),
             "configuración: agentes, contexto, tema y detalle".into(),
+        ),
+        (
+            CTRL_R.into(),
+            "revisa el cambio con Melba · en su revisión, vuelve a la sesión".into(),
+        ),
+        (
+            "p (en una revisión)".into(),
+            "le pasa los hallazgos al agente".into(),
         ),
         (
             "a · t".into(),
@@ -2537,8 +2695,10 @@ pub(crate) mod tests {
         typed(&mut app, "h");
         assert!(hint(&mut app).contains(&format!("{} nueva línea", keys::ALT_ENTER)));
         let mut app = con_tres_tools();
+        // Escribió archivos: ofrece revisar con Melba.
         assert!(hint(&mut app).contains(&format!(
-            "Tab tools · {} sesiones · {} panel",
+            "Tab tools · {} revisa con Melba · {} sesiones · {} panel",
+            keys::CTRL_R,
             keys::CTRL_S,
             keys::CTRL_P
         )));

@@ -23,6 +23,7 @@ mod panel;
 mod phrases;
 mod picker;
 mod render;
+mod review;
 mod tabs;
 mod theme;
 mod transcript;

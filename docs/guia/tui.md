@@ -378,6 +378,32 @@ sin reacomodar el texto de debajo.
   momento: con una pregunta pendiente, `y aprueba · n niega`; con una
   tarjeta elegida, cómo desplegarla; escribiendo, cómo hacer otra línea.
 
+## Revisar con Melba (`ctrl-r`)
+
+Melba es la revisora adversarial: lee el cambio de la rama sin ver la
+conversación del agente y busca cómo romperlo ([ADR-0018](../adr/0018-melba-v0.md)).
+
+- **`ctrl-r`** pide una revisión del cambio de la carpeta de la sesión. La
+  revisión se abre en **su propia sesión** (la cabecera dice `Melba ·
+  revisión`): ves qué revisa, el riesgo, el modelo y cuántos hallazgos lleva.
+  Al terminar, los hallazgos quedan **agrupados por severidad** (críticos,
+  altos, medios, bajos) y los de fuera del cambio, aparte, como
+  **sugerencias**. En el modo detallado se ve también el repro y cuántos
+  reportes rechazó o descartó el harness.
+- En la sesión de Melba, **`ctrl-r` vuelve** a la sesión que hizo el cambio.
+- En la sesión del cambio queda una **tarjeta con el veredicto**: rechaza,
+  con observaciones, sin hallazgos o revisión superficial; cuántos hallazgos
+  y sugerencias, cuántos archivos leyó y el costo (en tokens hasta que el
+  monitor ponga los US$).
+- Con `Tab` eliges la tarjeta. **`Enter`** abre la revisión y **`p`** le
+  pasa los hallazgos al agente como un mensaje tuyo: lo decides tú, Melba no
+  lo hace sola. El mensaje le pide comprobar cada uno y corregir los reales.
+- Si el cambio siguió después de la revisión (otra huella), la tarjeta dice
+  **desactualizada**. Pasar esos hallazgos pide confirmar con otra `p`.
+- Cuando el cambio es de riesgo medio, merlin **sugiere** la revisión con una
+  tarjeta (`Enter` o `ctrl-r` la lanzan); con riesgo alto la lanza solo. Se
+  configura en `ctrl-o` (`melba.auto.*`).
+
 ## Teclas
 
 La TUI nombra las teclas como tu sistema. En esta guía van como en Linux;
@@ -401,7 +427,9 @@ la TUI te lo recuerda, y la ayuda (`?`) también.
 | `←` `→` · `Home` `End` | Mueven el cursor en la caja (`ctrl-a` / `ctrl-e` también). |
 | `ctrl-u` · `ctrl-w` · `alt-Backspace` | Borran hasta el principio de la línea · la palabra anterior. |
 | `↑` / `↓` | Con la caja vacía, recorren los mensajes que enviaste en la sesión. Con varias líneas, mueven el cursor entre ellas. |
-| `Tab` / `shift-Tab` | Recorren las tarjetas de tools. |
+| `Tab` / `shift-Tab` | Recorren las tarjetas de tools y de Melba. |
+| `ctrl-r` | Revisa el cambio con Melba; en la sesión de Melba, vuelve a la del cambio. |
+| `p` | Con una tarjeta de Melba elegida, le pasa los hallazgos al agente. |
 | `s` / `n` / `e` | Sí, no o «explícame más» a la tool que espera permiso (con la caja de texto vacía). |
 | `a` / `t` | En una pausa por la ventana de trabajo, amplía o termina (con la caja vacía). |
 | `Esc` | Suelta la tarjeta elegida; si no hay, cancela el turno en curso o saca de la cola el que espera lugar. |

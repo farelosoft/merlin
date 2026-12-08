@@ -257,6 +257,22 @@ pub enum Event {
         /// Sesión de Melba, en el resumen que llega a la sesión de origen.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review_session: Option<String>,
+        /// Huella del cambio revisado (`diff_hash` de `ReviewStarted`): si
+        /// la de ahora es otra, los hallazgos están desactualizados (v1,
+        /// opcional).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff_hash: Option<String>,
+        /// Tokens de la revisión, mientras el monitor no ponga el costo en
+        /// US$ (v1, opcional).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<Usage>,
+    },
+    /// Huella del cambio de la rama, medida al terminar un turno que
+    /// escribió archivos (ADR-0018 §6). `None`: ya no hay cambios que
+    /// revisar. Con ella la TUI sabe si una revisión quedó desactualizada.
+    ChangeMeasured {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff_hash: Option<String>,
     },
 }
 
@@ -279,6 +295,7 @@ impl Event {
             Event::MelbaFinding { .. } => "MelbaFinding",
             Event::ReviewFinished { .. } => "ReviewFinished",
             Event::ReviewSuggested { .. } => "ReviewSuggested",
+            Event::ChangeMeasured { .. } => "ChangeMeasured",
         }
     }
 
@@ -403,7 +420,13 @@ mod tests {
                 incomplete: false,
                 cost_micro_usd: None,
                 review_session: None,
+                diff_hash: Some("0123456789abcdef".into()),
+                usage: Some(Usage::default()),
             },
+            Event::ChangeMeasured {
+                diff_hash: Some("fedcba9876543210".into()),
+            },
+            Event::ChangeMeasured { diff_hash: None },
         ];
         for ev in events {
             let bytes = ev.encode().expect("encode");
