@@ -20,6 +20,52 @@ pub struct RepoRef {
     pub name: String,
 }
 
+impl RepoRef {
+    /// `owner/name` desde la URL de un remoto de GitHub: HTTPS
+    /// (`https://github.com/o/r(.git)`), SSH (`git@github.com:o/r.git`) o
+    /// `ssh://git@github.com/o/r`. `None` si no es de `github.com` o no tiene
+    /// la forma `owner/name`.
+    pub fn from_remote_url(url: &str) -> Option<Self> {
+        let url = url.trim();
+        let path = if let Some(rest) = url.strip_prefix("git@github.com:") {
+            rest
+        } else {
+            let rest = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"))
+                .or_else(|| url.strip_prefix("ssh://"))
+                .or_else(|| url.strip_prefix("git://"))?;
+            // Usuario opcional (`git@`, `x-access-token:…@`) antes del host.
+            let rest = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+            let rest = rest
+                .strip_prefix("github.com")
+                .or_else(|| rest.strip_prefix("www.github.com"))?;
+            let rest = rest.strip_prefix(":22").unwrap_or(rest);
+            rest.strip_prefix('/')?
+        };
+        let path = path.trim_end_matches('/');
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        let (owner, name) = path.split_once('/')?;
+        let ok = |s: &str| {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        };
+        (ok(owner) && ok(name)).then(|| Self {
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+}
+
+impl std::fmt::Display for RepoRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.owner, self.name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewPullRequest {
     pub head: String,
@@ -116,4 +162,56 @@ pub trait CiProvider: Send + Sync {
         repo: &RepoRef,
         check_id: u64,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RepoRef;
+
+    fn r(o: &str, n: &str) -> Option<RepoRef> {
+        Some(RepoRef {
+            owner: o.into(),
+            name: n.into(),
+        })
+    }
+
+    #[test]
+    fn repo_desde_las_formas_de_remoto() {
+        for url in [
+            "https://github.com/farelosoft/merlin.git",
+            "https://github.com/farelosoft/merlin",
+            "https://github.com/farelosoft/merlin/",
+            "git@github.com:farelosoft/merlin.git",
+            "ssh://git@github.com/farelosoft/merlin.git",
+            "ssh://git@github.com:22/farelosoft/merlin",
+            "https://x-access-token:abc@github.com/farelosoft/merlin.git",
+            "  git@github.com:farelosoft/merlin.git\n",
+        ] {
+            assert_eq!(
+                RepoRef::from_remote_url(url),
+                r("farelosoft", "merlin"),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            RepoRef::from_remote_url("git@github.com:a-b/c_d.e.git"),
+            r("a-b", "c_d.e")
+        );
+    }
+
+    #[test]
+    fn repo_rechaza_lo_que_no_es_github() {
+        for url in [
+            "https://gitlab.com/o/r.git",
+            "git@bitbucket.org:o/r.git",
+            "https://github.com.evil.example/o/r",
+            "https://github.com/o",
+            "https://github.com/o/r/extra",
+            "https://github.com/../r",
+            "/tmp/repo",
+            "",
+        ] {
+            assert_eq!(RepoRef::from_remote_url(url), None, "{url}");
+        }
+    }
 }

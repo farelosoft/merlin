@@ -16,7 +16,7 @@
 use futures_util::future::{join3, try_join4};
 use merlin_ports::{
     Access, ChangeBase, ChangeRequest, ChangeSnapshot, ChangeSource, Command, EmptyTreeReason,
-    ExecOutput, NetworkAccess, PortError, Sandbox, UntrackedFile,
+    ExecOutput, NetworkAccess, PortError, RepoRef, Sandbox, UntrackedFile,
 };
 use std::sync::Arc;
 
@@ -76,6 +76,33 @@ impl<S: Sandbox> GitChangeSource<S> {
                 max_output_bytes: max_output,
             })
             .await
+    }
+
+    /// URL del remoto `name` (`origin` normalmente). `None` si no existe.
+    pub async fn remote_url(&self, name: &str) -> Result<Option<String>, PortError> {
+        let valid = !name.is_empty()
+            && !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+        if !valid {
+            return Err(PortError::Invalid(format!("remoto inválido: {name:?}")));
+        }
+        let out = self.git(&["remote", "get-url", name], 4096).await?;
+        match out.exit_code {
+            Some(0) => Ok(Some(first_line(&out.stdout)).filter(|u| !u.is_empty())),
+            // 2: no existe el remoto.
+            Some(2) => Ok(None),
+            _ => Err(failure(&["remote"], &out)),
+        }
+    }
+
+    /// El repo de GitHub de `origin`, si lo es (ADR-0021).
+    pub async fn github_repo(&self) -> Result<Option<RepoRef>, PortError> {
+        Ok(self
+            .remote_url("origin")
+            .await?
+            .and_then(|u| RepoRef::from_remote_url(&u)))
     }
 
     /// Como [`Self::git`], pero exige salir con 0.

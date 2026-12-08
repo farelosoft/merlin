@@ -266,3 +266,91 @@ pub async fn change_source<S: ChangeSource>(src: &S) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Contrato de [`CodeHost`] (sin `push`, que es de git). `head` es una rama
+/// **sin** PR abierto al empezar; el contrato abre uno.
+pub async fn code_host<H: CodeHost>(host: &H, repo: &RepoRef, head: &str) -> Result<(), String> {
+    check(
+        host.find_pull_request(repo, head)
+            .await
+            .map_err(port)?
+            .is_none(),
+        "una rama sin PR → find_pull_request da None",
+    )?;
+    let new = NewPullRequest {
+        head: head.to_owned(),
+        base: "main".into(),
+        title: "contrato".into(),
+        body: "cuerpo".into(),
+        draft: false,
+    };
+    let opened = host.open_pull_request(repo, &new).await.map_err(port)?;
+    check(opened.open, "el PR recién abierto está abierto")?;
+    check(opened.head == head, "el PR abierto apunta a la rama pedida")?;
+    check(opened.number > 0, "el PR tiene número")?;
+    check(!opened.url.is_empty(), "el PR tiene URL")?;
+    let found = host.find_pull_request(repo, head).await.map_err(port)?;
+    check(
+        found.as_ref().map(|p| p.number) == Some(opened.number),
+        "find_pull_request encuentra el PR recién abierto",
+    )?;
+    match host.open_pull_request(repo, &new).await {
+        Err(PortError::Invalid(_)) => Ok(()),
+        other => Err(format!(
+            "abrir otro PR para la misma rama → Invalid, no {other:?}"
+        )),
+    }
+}
+
+/// Contrato de [`CiProvider`] (sin `rerun`). En `sha` hay al menos un check
+/// fallido con log; `missing` es un id de check que no existe.
+pub async fn ci_provider<C: CiProvider>(
+    ci: &C,
+    repo: &RepoRef,
+    sha: &str,
+    missing: u64,
+) -> Result<(), String> {
+    let checks = ci.checks(repo, sha).await.map_err(port)?;
+    let failed = checks
+        .iter()
+        .find(|c| c.is_failed())
+        .ok_or("en el sha del contrato hay un check fallido")?;
+    check(
+        failed.status == CheckStatus::Completed,
+        "un check con conclusión está completo",
+    )?;
+    let tail = ci.failed_log(repo, failed.id, 64).await.map_err(port)?;
+    check(!tail.is_empty(), "el check fallido tiene log")?;
+    check(tail.len() <= 64, "failed_log respeta max_bytes")?;
+    let again = ci.checks(repo, sha).await.map_err(port)?;
+    check(again == checks, "pedir dos veces los checks da lo mismo")?;
+    match ci.failed_log(repo, missing, 64).await {
+        Err(PortError::NotFound(_)) => Ok(()),
+        other => Err(format!(
+            "log de un check inexistente → NotFound, no {other:?}"
+        )),
+    }
+}
+
+/// Contrato de [`IssueTracker`]. `number` es un issue con título; `pr` es el
+/// número de un PR y `missing` uno que no existe.
+pub async fn issue_tracker<T: IssueTracker>(
+    t: &T,
+    repo: &RepoRef,
+    number: u64,
+    pr: u64,
+    missing: u64,
+) -> Result<(), String> {
+    let issue = t.issue(repo, number).await.map_err(port)?;
+    check(issue.number == number, "el issue trae su número")?;
+    check(!issue.title.is_empty(), "el issue trae título")?;
+    check(!issue.url.is_empty(), "el issue trae URL")?;
+    match t.issue(repo, pr).await {
+        Err(PortError::Invalid(_)) => {}
+        other => return Err(format!("un PR no es un issue → Invalid, no {other:?}")),
+    }
+    match t.issue(repo, missing).await {
+        Err(PortError::NotFound(_)) => Ok(()),
+        other => Err(format!("issue inexistente → NotFound, no {other:?}")),
+    }
+}

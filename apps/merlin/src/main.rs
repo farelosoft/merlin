@@ -6,6 +6,14 @@
 
 mod args;
 mod config;
+#[cfg(feature = "github")]
+mod github;
+#[cfg(not(feature = "github"))]
+mod github {
+    pub fn github(_: crate::args::GithubCmd) -> anyhow::Result<()> {
+        anyhow::bail!("este merlin se compiló sin el conector GitHub (feature `github`)")
+    }
+}
 mod melba;
 mod projects;
 mod run;
@@ -51,6 +59,13 @@ fn main() -> ExitCode {
             }
         },
         Ok(args::Command::Project(cmd)) => match projects::project(cmd) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(args::Command::Github(cmd)) => match github::github(cmd) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");

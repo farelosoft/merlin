@@ -296,6 +296,27 @@ impl CiProvider for FakeCi {
     }
 }
 
+/// Issues en memoria; los números de `prs` son PR, no issues.
+#[derive(Debug, Default)]
+pub struct FakeIssues {
+    pub issues: Mutex<HashMap<u64, Issue>>,
+    pub prs: Mutex<Vec<u64>>,
+}
+
+impl IssueTracker for FakeIssues {
+    async fn issue(&self, _repo: &RepoRef, number: u64) -> Result<Issue, PortError> {
+        if lock(&self.prs)?.contains(&number) {
+            return Err(PortError::Invalid(format!(
+                "#{number} es un PR, no un issue"
+            )));
+        }
+        lock(&self.issues)?
+            .get(&number)
+            .cloned()
+            .ok_or_else(|| PortError::NotFound(format!("issue #{number}")))
+    }
+}
+
 /// Artifact store en memoria. Los handles son `mem-<n>`.
 #[derive(Debug, Default)]
 pub struct MemArtifactStore {

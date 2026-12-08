@@ -16,6 +16,9 @@ pub const USAGE: &str = "uso:
   merlin prices                    precios vigentes y modelos usados sin precio
   merlin prices set <proveedor> <modelo> --input <US$> --output <US$> [opciones]
                                    agrega una versión de precio (US$ por millón de tokens)
+  merlin github connect            conecta tu cuenta de GitHub (token en el llavero)
+  merlin github status             dice con qué cuenta y en qué repo
+  merlin github forget             borra el token del llavero
   merlin config                    muestra la configuración global
   merlin config set <opción> <valor>  la cambia (se aplica sin reiniciar)
   merlin --version
@@ -27,6 +30,10 @@ opciones de run:
   --max-steps <n>     llamadas al modelo por turno (por defecto 40)
   --yes, -y           aprueba sin preguntar lo de clase write (editar, shell sin red);
                       lo destructive (shell.net) siempre pregunta
+
+opciones de github connect:
+  --from-gh           importa el token de `gh auth token` sin preguntar
+  --stdin             lee el token de la entrada estándar (scripts)
 
 opciones de melba:
   --base <ref>        compara contra <ref> (por defecto la rama base: main o master)
@@ -58,6 +65,7 @@ pub enum Command {
     Run(RunOpts),
     Sessions,
     Project(ProjectCmd),
+    Github(GithubCmd),
     Config(Option<(String, String)>),
     Melba(MelbaOpts),
     Usage(UsageOpts),
@@ -98,6 +106,14 @@ pub struct MelbaOpts {
     pub json: bool,
 }
 
+/// `merlin github …` (ADR-0021).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GithubCmd {
+    Connect { from_gh: bool, stdin: bool },
+    Status,
+    Forget,
+}
+
 /// `merlin project …`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectCmd {
@@ -134,6 +150,7 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
             Some(a) => Err(format!("sessions no lleva argumentos: {a}")),
         },
         Some("project") => parse_project(it).map(Command::Project),
+        Some("github") => parse_github(it).map(Command::Github),
         Some("melba") => parse_melba(it).map(Command::Melba),
         Some("usage") => parse_usage(it).map(Command::Usage),
         Some("prices") => parse_prices(it).map(Command::Prices),
@@ -235,6 +252,33 @@ fn parse_prices<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Option<P
         return Err("prices set necesita --input y --output (US$ por millón de tokens)".into());
     }
     Ok(Some(p))
+}
+
+fn parse_github<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<GithubCmd, String> {
+    let cmd = match it.next().map(String::as_str) {
+        Some("connect") => {
+            let (mut from_gh, mut stdin) = (false, false);
+            for a in it.by_ref() {
+                match a.as_str() {
+                    "--from-gh" => from_gh = true,
+                    "--stdin" => stdin = true,
+                    other => return Err(format!("github connect: opción desconocida: {other}")),
+                }
+            }
+            if from_gh && stdin {
+                return Err("github connect: --from-gh o --stdin, no los dos".into());
+            }
+            GithubCmd::Connect { from_gh, stdin }
+        }
+        Some("status") => GithubCmd::Status,
+        Some("forget") => GithubCmd::Forget,
+        None => return Err("github necesita un subcomando: connect, status o forget".into()),
+        Some(other) => return Err(format!("github: subcomando desconocido: {other}")),
+    };
+    match it.next() {
+        Some(extra) => Err(format!("argumento de más: {extra}")),
+        None => Ok(cmd),
+    }
 }
 
 fn parse_project<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<ProjectCmd, String> {
@@ -533,5 +577,35 @@ mod tests {
             })))
         ));
         assert!(p(&["prices", "set", "gemini", "m", "--input", "1"]).is_err());
+    }
+
+    #[test]
+    fn subcomandos_de_github() {
+        let v = |a: &[&str]| parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            v(&["github", "connect"]),
+            Ok(Command::Github(GithubCmd::Connect {
+                from_gh: false,
+                stdin: false
+            }))
+        );
+        assert_eq!(
+            v(&["github", "connect", "--from-gh"]),
+            Ok(Command::Github(GithubCmd::Connect {
+                from_gh: true,
+                stdin: false
+            }))
+        );
+        assert_eq!(
+            v(&["github", "status"]),
+            Ok(Command::Github(GithubCmd::Status))
+        );
+        assert_eq!(
+            v(&["github", "forget"]),
+            Ok(Command::Github(GithubCmd::Forget))
+        );
+        assert!(v(&["github"]).is_err());
+        assert!(v(&["github", "connect", "--from-gh", "--stdin"]).is_err());
+        assert!(v(&["github", "status", "x"]).is_err());
     }
 }

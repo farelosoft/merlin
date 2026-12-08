@@ -666,6 +666,8 @@ dependencies = [
  "merlin-client",
  "merlin-core",
  "merlin-domain",
+ "merlin-git",
+ "merlin-github",
  "merlin-model-gemini",
  "merlin-ports",
  "merlin-protocol",
@@ -727,6 +729,19 @@ dependencies = [
  "merlin-sandbox",
  "pollster",
  "tempfile",
+]
+
+[[package]]
+name = "merlin-github"
+version = "0.1.0"
+dependencies = [
+ "futures-channel",
+ "merlin-domain",
+ "merlin-ports",
+ "pollster",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

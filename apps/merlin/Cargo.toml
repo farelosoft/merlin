@@ -10,6 +10,10 @@ description = "CLI de merlin: la TUI (`merlin`) y `merlin run` (headless)."
 name = "merlin"
 path = "src/main.rs"
 
+[features]
+default = ["github"]
+github = ["dep:merlin-github"]
+
 [dependencies]
 merlin-domain.workspace = true
 merlin-ports.workspace = true
@@ -20,13 +24,16 @@ merlin-store.workspace = true
 merlin-sandbox.workspace = true
 merlin-tools.workspace = true
 merlin-model-gemini.workspace = true
+# El conector GitHub es un módulo opcional (ADR-0006): `--no-default-features` lo deja fuera.
+merlin-github = { workspace = true, optional = true }
+merlin-git.workspace = true
 anyhow.workspace = true
 pollster.workspace = true
 serde_json.workspace = true
 ratatui.workspace = true
 unicode-width.workspace = true
 # Preguntar el fondo a la terminal (OSC 11) esperando como mucho 100 ms.
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "termios"] }
 
 [dev-dependencies]
 tempfile.workspace = true

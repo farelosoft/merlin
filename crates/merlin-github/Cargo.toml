@@ -1,0 +1,22 @@
+[package]
+name = "merlin-github"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Adaptador de GitHub de merlin: CodeHost, CiProvider e IssueTracker sobre la API REST (ADR-0021)."
+
+[dependencies]
+merlin-domain.workspace = true
+merlin-ports.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+futures-channel.workspace = true
+
+[dev-dependencies]
+merlin-ports = { workspace = true, features = ["test-support"] }
+pollster.workspace = true
+
+[lints]
+workspace = true

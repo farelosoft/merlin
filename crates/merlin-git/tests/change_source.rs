@@ -196,3 +196,38 @@ fn archivo_sin_rastrear_grande_va_sin_contenido() {
         .expect("grande");
     assert_eq!((big.size, big.bytes.is_none()), (2000, true));
 }
+
+#[test]
+fn remoto_de_github_desde_origin() {
+    let d = repo();
+    let src = source(d.path());
+    assert_eq!(block_on(src.github_repo()).expect("sin origin"), None);
+    git(
+        d.path(),
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:farelosoft/merlin.git",
+        ],
+    );
+    let r = block_on(src.github_repo())
+        .expect("origin")
+        .expect("es de GitHub");
+    assert_eq!(
+        (r.owner.as_str(), r.name.as_str()),
+        ("farelosoft", "merlin")
+    );
+    git(
+        d.path(),
+        &["remote", "add", "otro", "https://gitlab.com/o/r.git"],
+    );
+    assert_eq!(
+        block_on(src.remote_url("otro")).expect("otro").as_deref(),
+        Some("https://gitlab.com/o/r.git")
+    );
+    assert!(matches!(
+        block_on(src.remote_url("--upload-pack=x")),
+        Err(PortError::Invalid(_))
+    ));
+}
