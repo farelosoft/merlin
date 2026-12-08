@@ -108,11 +108,72 @@ más: tokens y costo se miden por separado. Lo atribuyen sobre todo al
 offloading de salidas de tools, pero **no aislaron cada decisión**; el costo
 de su propio harness es estimado, no facturado.
 
+## Mediciones propias (nivel A)
+
+### 2026-12-08 · Línea base con lo que hay en `~/.merlin/merlin.db`
+
+El corpus (#134) no se pudo correr: Gemini estuvo sin cuota todo el día.
+Lo único medido son las sesiones viejas del `merlin.db` local (anterior al
+monitor, pero cada `ModelResponded` ya guarda su `usage`): 8 sesiones,
+**9 llamadas al modelo** y solo una tarea real de varios pasos. Es nivel A
+pero con una muestra mínima: sirve para orientar, no para decidir.
+
+Modelo: `gemini-4-hydrogen`. Tokens según `usageMetadata` de Gemini
+(`output` = respuesta + razonamiento).
+
+| Sesión | Pasos | Prompt del paso 1 | Entrada sin caché | Leído de caché | Salida | % caché |
+| --- | --- | --- | --- | --- | --- | --- |
+| `01M94A626J` (entender un `index.html` de 1 200 líneas) | 7 | 951 | 51 077 | 43 266 | 2 804 | **45,9 %** |
+| `01M94AWQ7Z` (pregunta corta sobre un repo) | 2 | 990 | 2 203 | 0 | 325 | 0 % |
+
+Paso a paso de la sesión larga:
+
+| Paso | Qué pidió el modelo | Prompt total | De caché | Lo que agregó el paso anterior |
+| --- | --- | --- | --- | --- |
+| 1 | `glob **/*` | 951 | 0 | — (prefijo fijo + pedido) |
+| 2 | `fs.read index.html` 1–400 | 1 008 | 0 | +57 (lista de archivos) |
+| 3 | `fs.read` 401–800 | 7 969 | 0 | +6 961 (primer trozo) |
+| 4 | `fs.read` 711–1 210 | 14 769 | 0 | +6 800 (segundo trozo) |
+| 5 | `fs.read` 1 018–1 217 | 21 078 | 0 | +6 309 (tercer trozo) |
+| 6 | `shell ls; unzip -l` | 24 239 | 21 076 | +3 161 (cuarto trozo) |
+| 7 | respuesta final | 24 329 | 22 190 | +90 |
+
+**Lo que dice:**
+
+1. **La caché de Gemini sí funciona; el «0 %» venía de sesiones cortas.**
+   El prefijo de merlin es estable (system armado una vez por sesión, tools
+   en un `Vec` fijo, nada con la hora): cuando el prompt creció, Gemini
+   cacheó casi todo el paso anterior (21 076 de 21 078). Lo que no se
+   cacheó fueron los pasos 1–2 (~1 000 tokens, probablemente bajo el
+   mínimo de la caché implícita) y los pasos 3–5, que sí eran largos: la
+   caché implícita es «mejor esfuerzo» y no siempre acierta. La pregunta ya
+   no es «por qué 0 %» sino «cuánto más daría `cachedContent` explícito
+   frente a la implícita», y eso solo se responde con el corpus.
+2. **El prefijo fijo es chico: ~950 tokens** (system + guía + tools +
+   pedido). En la sesión larga es ~7 % de la entrada. No es la palanca.
+3. **Casi toda la entrada son salidas de tools reenviadas: ~92 %.** Cuatro
+   trozos de `fs.read` (≈ 23 000 tokens) se reenviaron en cada paso
+   siguiente: ≈ 87 000 de los 94 343 tokens de prompt de la sesión. La
+   narración del modelo pesa ~0 (pidió tools sin texto).
+4. **La paginación costó pasos.** La descripción de `fs.read` dice «usa
+   offset y limit para archivos largos» y el modelo leyó en 4 trozos (y
+   repitió líneas: 711–800 y 1 018–1 210 se leyeron dos veces). Leer el
+   archivo en un paso habría dado ~5 pasos en vez de 7 y ~74 000 tokens de
+   prompt en vez de ~94 000 (−21 %, sin contar caché). Coincide con TurnCost:
+   **quitar pasos rinde más que acortar salidas**.
+5. **La salida es poco y sale al final:** 2 804 tokens, 2 493 de ellos en la
+   respuesta final (con razonamiento).
+
+**Siguiente:** correr el corpus (#134) cuando vuelva la cuota (en la sesión
+del 2026-12-08 a las 14:22 Gemini pidió esperar ~12,7 h) y repetir esta
+tabla con 12 corridas; con eso, probar la descripción de `fs.read` (palanca 2)
+y `cachedContent` (palanca 1), una a la vez.
+
 ## Lo que significa para merlin (hipótesis, por impacto esperado)
 
 | # | Palanca | Ya existe o está en el backlog | Cómo se mide |
 | --- | --- | --- | --- |
-| 1 | Prefijo estable y caché encendida (system, tools en orden fijo, nada que cambie por paso) | Gemini dio 0 % de caché en las pruebas | `cache_read` / entrada en `usage_events` |
+| 1 | Prefijo estable y caché encendida (system, tools en orden fijo, nada que cambie por paso) | Prefijo ya estable; la caché implícita de Gemini dio 46 % en la única tarea larga y 0 % en las cortas (ver [mediciones](#mediciones-propias-nivel-a)) | `cache_read` / entrada en `usage_events` |
 | 2 | Menos pasos: lo determinista lo hace el harness; tools que resuelven en un paso; tools en paralelo | ADR-0021 (commit, push, CI sin modelo); #103–#107 | Pasos por tarea resuelta |
 | 3 | Tope fijo a cada salida de tool al entrar; el editor no devuelve el archivo entero | #71/#72, salidas por handle | Tokens de observación por paso |
 | 4 | Instrucción acotada: alcance, criterios, condición de parada | Las HU ya traen criterios | Tokens de razonamiento por tarea |
@@ -131,10 +192,12 @@ bajar la tasa de acierto.
 ## Preguntas abiertas
 
 - ¿Cuánto de nuestra entrada es salida de tools, narración del modelo y
-  prefijo fijo? (Medir en sesiones reales; hoy no hay datos: el
-  `merlin.db` local es anterior al monitor.)
-- ¿Qué hace falta para que Gemini cachee (caché implícita frente a
-  `cachedContent` explícito) y cuánto ahorra?
+  prefijo fijo? Primera respuesta con una sola tarea: ~92 % tools, ~7 %
+  prefijo, ~0 % narración. Falta confirmarlo con el corpus.
+- ¿Cuánto más ahorra `cachedContent` explícito frente a la caché implícita
+  de Gemini (46 % en la única tarea larga medida)?
+- ¿Leer un archivo entero en un paso (en vez de paginar) baja el costo por
+  tarea sin bajar el acierto? ¿Hasta qué tamaño?
 - ¿Recortar la narración al entrar al historial cambia el acierto?
 - ¿Qué tope por salida de tool es el bueno para nuestras tools?
 - ¿Cuántos pasos ahorran `code.outline` y `code.symbol` en el corpus?
