@@ -1,6 +1,6 @@
 # ADR-0021: El conector GitHub lleva un issue hasta un PR con checks; el harness hace commit, push y espera, y el modelo solo redacta
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-08)
 - **Fecha:** 2026-12-08
 - **Decide:** Fabio
 - **Relacionado:** ADR-0006 (puertos por capacidad), ADR-0004 (sandbox y permisos), ADR-0012 (worktrees), ADR-0013 (guardrails), ADR-0015 (convenciones git), ADR-0018 (Melba), `docs/mvp-v0.1.md` (M4 y criterio «1 issue real a PR»), `crates/merlin-ports/src/code_host.rs`
@@ -112,14 +112,14 @@ Campos opcionales y enums `#[non_exhaustive]`, retrocompatibles:
   - Presupuesto: el tiempo propio del harness en `pr.open` (sin red) < 5 ms, y la consulta de checks con `304` < 1 ms de CPU.
   - El criterio de salida: un issue real de Fabio cerrado por un PR abierto desde merlin.
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-Cada una trae la respuesta recomendada.
+Fabio aceptó todas las recomendaciones el 2026-12-08. Mandan sobre el resto del documento si algo choca.
 
-1. **Token:** ¿llavero con un token propio (fine-grained) más la opción de importar el de `gh` una vez? *Recomendado: sí.* La alternativa, pedirle el token a `gh` en cada operación, ata merlin a otra CLI y a su sesión.
-2. **Leer el issue en la v0.1:** ¿se adelanta solo `IssueTracker::issue` (lectura)? *Recomendado: sí.* Sin eso, el criterio de salida empieza copiando el issue a mano.
-3. **Hooks en el push:** ¿`--no-verify`, con los sensores del perfil corriendo antes (y, si no hay sensores, `pre-push` sin red ni token)? *Recomendado: sí.* Con `core.hooksPath` apuntando a una carpeta del repo (como `.githooks` en merlin), el agente puede editar el hook; si corriera con el token en el entorno, podría leerlo.
-4. **CI:** ¿el daemon espera y muestra el fallo, y pasarlo al agente lo decide la persona (`PassCiFailure`)? *Recomendado: sí,* igual que con Melba; el ciclo automático llega con Bob.
-5. **Aprobaciones:** ¿pedir aprobación solo en el primer `pr.open` de cada rama, y permitir commit y pushes siguientes sin preguntar? *Recomendado: sí.* Preguntar en cada push cansa sin agregar seguridad, porque la rama ya es pública.
-6. **Sin worktree en la v0.1:** ¿la sesión trabaja en la carpeta del proyecto y se exige árbol limpio antes de crear la rama? *Recomendado: sí,* hasta que existan las tareas (épica #34).
-7. **Borrador:** ¿el PR se abre como *draft* por defecto y pasa a listo cuando los checks quedan en verde? *Recomendado: no por ahora;* se abre normal y el perfil puede pedir draft. Es una preferencia, no una regla.
+1. **Token:** propio en el llavero (`merlin-github`), con la opción de importar el de `gh` una vez y con confirmación. merlin no llama a `gh` en cada operación.
+2. **Issue en la v0.1:** se adelanta solo `IssueTracker::issue` (lectura). El resto de `IssueTracker` sigue en la v0.2.
+3. **Hooks en el push:** `--no-verify`. Antes corren los sensores del perfil; si no hay, `git hook run pre-push` sin red ni token.
+4. **CI:** el daemon espera y muestra el fallo; pasarlo al agente lo decide la persona con `PassCiFailure`. El ciclo automático llega con Bob.
+5. **Aprobaciones:** solo el primer `pr.open` de cada rama; commits y pushes siguientes a la misma rama, sin preguntar.
+6. **Sin worktree en la v0.1:** la sesión trabaja en la carpeta del proyecto y se exige árbol limpio antes de crear la rama, hasta que existan las tareas (épica #34).
+7. **Borrador:** el PR se abre normal; el perfil puede pedir draft.

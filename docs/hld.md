@@ -1,7 +1,7 @@
 # merlin — HLD (diseño de alto nivel)
 
 - **Fecha:** 2026-12-05
-- **Estado:** refleja `main` al cierre de M1 y el protocolo de M2 (#18). Lo que todavía no existe está marcado como *(objetivo)*. Las secciones 6 y 7 describen M4 según los ADR-0021 y ADR-0022, todavía *Propuestos*.
+- **Estado:** refleja `main` al cierre de M1 y el protocolo de M2 (#18). Lo que todavía no existe está marcado como *(objetivo)*. Las secciones 6 y 7 describen M4 según los ADR-0021 y ADR-0022 (aceptados).
 - Decisiones de fondo: [`adr/`](adr/README.md). Alcance: [`mvp-v0.1.md`](mvp-v0.1.md).
 
 ## 1. Contexto (C4 nivel 1)

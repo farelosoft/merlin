@@ -1,6 +1,6 @@
 # ADR-0022: Manolo en la TUI se calcula con los eventos que ya existen, se dibuja con gráficos Kitty o con medios bloques y su piedra va siempre en la línea de estado
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-08)
 - **Fecha:** 2026-12-08
 - **Decide:** Fabio
 - **Relacionado:** `docs/design/manolo.md`, `crates/manolo-core/README.md`, ADR-0016 (TUI para todos), ADR-0018 (Melba), ADR-0021 (GitHub: `ChecksUpdated`), `docs/mvp-v0.1.md` (M4: «`manolo-core` conectado al bus + renderer de terminal, Kitty/Ghostty con half-blocks de respaldo»)
@@ -97,12 +97,12 @@ Una función pura, `manolo_signal(&Event) -> Option<Signal>`, en un módulo nuev
   - Binario: el aumento de `merlin` < 500 KB.
   - Prueba manual en Ghostty (gráficos), Terminal.app (bloques) y tmux sin passthrough (bloques).
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-Cada una trae la respuesta recomendada.
+Fabio aceptó todas las recomendaciones el 2026-12-08. Mandan sobre el resto del documento si algo choca.
 
-1. **Señales:** ¿se deducen de los eventos existentes en la TUI, sin evento `MascotSignal`? *Recomendado: sí.* El evento duplicaría lo que ya está en el store.
-2. **Terminales de referencia:** ¿Ghostty para gráficos y Terminal.app para bloques? *Recomendado: sí,* más tmux para el respaldo. Si usas otra terminal a diario, entra a la lista.
-3. **Dónde aparece:** ¿piedra siempre en la línea de estado y Manolo entero solo en el Inicio y en el panel lateral? *Recomendado: sí.* La alternativa, Manolo en una esquina de la conversación, tapa trabajo en pantallas de 80 columnas.
-4. **Modo simple:** ¿Manolo sigue visible en el modo simple? *Recomendado: sí;* el modo simple es justo para quien no lee la línea de estado técnica.
-5. **Por defecto:** ¿`auto` (detecta y elige el nivel) o apagado hasta que la persona lo active? *Recomendado: `auto`.*
+1. **Señales:** se deducen de los eventos existentes en la TUI; no hay evento `MascotSignal`.
+2. **Terminales de referencia:** Ghostty (gráficos), Terminal.app (bloques) y tmux sin passthrough (respaldo).
+3. **Dónde aparece:** la piedra siempre en la línea de estado; Manolo entero solo en el Inicio y en el panel lateral.
+4. **Modo simple:** Manolo sigue visible.
+5. **Por defecto:** `auto`, que detecta y elige el nivel.
