@@ -21,4 +21,4 @@ pub use agent::{
 mod repo;
 pub use clock::{SystemClock, UlidGen};
 pub use context::{AGENTS_FILE, MAX_GUIDE_BYTES, system_blocks};
-pub use repo::{REPO_CONFIG, RepoConfigError, repo_policy, repo_work_window};
+pub use repo::{REPO_CONFIG, RepoConfigError, git_profile, repo_policy, repo_work_window};
