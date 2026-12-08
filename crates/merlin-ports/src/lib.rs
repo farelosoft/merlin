@@ -26,6 +26,7 @@ mod projects;
 mod sandbox;
 mod time;
 mod tool;
+mod working_tree;
 
 #[cfg(feature = "test-support")]
 pub mod contract;
@@ -53,3 +54,4 @@ pub use projects::ProjectStore;
 pub use sandbox::{Access, Command, ExecOutput, NetworkAccess, Sandbox};
 pub use time::{Clock, IdGen, UnixMillis};
 pub use tool::{ArtifactId, ToolContext, ToolOutput, ToolPort};
+pub use working_tree::{BRANCH_CLASS, BranchSwitch, WorkingTree};

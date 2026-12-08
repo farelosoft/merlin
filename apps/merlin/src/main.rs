@@ -10,8 +10,18 @@ mod config;
 mod github;
 #[cfg(not(feature = "github"))]
 mod github {
+    const SIN: &str = "este merlin se compiló sin el conector GitHub (feature `github`)";
+
     pub fn github(_: crate::args::GithubCmd) -> anyhow::Result<()> {
-        anyhow::bail!("este merlin se compiló sin el conector GitHub (feature `github`)")
+        anyhow::bail!(SIN)
+    }
+
+    pub fn start_issue(
+        _: &std::path::Path,
+        _: u64,
+        _: Option<&str>,
+    ) -> anyhow::Result<merlin_core::IssueStart> {
+        anyhow::bail!(SIN)
     }
 }
 mod melba;

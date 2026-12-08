@@ -208,9 +208,18 @@ impl Backend for FakeBackend {
     type Model = Fake;
     type Tool = Escribir;
     type Sandbox = merlin_sandbox::NativeSandbox;
+    type Issues = merlin_ports::fakes::FakeIssues;
+    type Tree = merlin_ports::fakes::FakeTree;
 
     fn default_model(&self) -> String {
         "falso".into()
+    }
+
+    async fn issue_source(
+        &self,
+        _: &Path,
+    ) -> Result<merlind::IssueSource<Self::Issues, Self::Tree>, String> {
+        Err("sin issues en este test".into())
     }
 
     fn build(
@@ -889,6 +898,7 @@ fn el_selector_muestra_las_sesiones_por_proyecto_y_cambia_de_una_a_otra() {
             model: None,
             project: Some(project.into()),
             task: None,
+            issue: None,
         };
         match d.client().request(&msg).expect("new") {
             ServerMsg::SessionCreated { session } => session,

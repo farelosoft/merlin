@@ -86,6 +86,7 @@ fn abrir_una_sesion_en_un_repo_lo_registra_y_la_etiqueta() {
             model: None,
             project: project.map(Into::into),
             task: None,
+            issue: None,
         };
         match c.request(&msg).expect("new session") {
             ServerMsg::SessionCreated { session } => session,
@@ -126,6 +127,7 @@ fn rm_quita_el_proyecto_pero_no_sus_sesiones() {
         model: None,
         project: None,
         task: None,
+        issue: None,
     };
     let ServerMsg::SessionCreated { session } = c.request(&msg).expect("new") else {
         panic!("esperaba SessionCreated");

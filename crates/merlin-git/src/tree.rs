@@ -1,0 +1,180 @@
+//! [`WorkingTree`] con `git` dentro del sandbox: el harness comprueba que la
+//! carpeta esté limpia y crea la rama de un issue (ADR-0021 §7).
+//!
+//! A diferencia de [`crate::GitChangeSource`], este escribe (`.git/HEAD`,
+//! `refs/heads`, el índice), así que necesita el sandbox normal, con el
+//! workspace escribible. Los hooks del repo no corren (`core.hooksPath`
+//! vacío en [`crate::run_git`]): un `post-checkout` no se ejecuta por crear
+//! una rama.
+
+use crate::{failure, first_line, run_git, split_z};
+use merlin_ports::{BranchSwitch, PortError, RepoRef, Sandbox, WorkingTree};
+use std::sync::Arc;
+
+const SMALL: usize = 64 * 1024;
+/// La lista de archivos sucios puede ser larga en un repo grande.
+const STATUS_MAX: usize = 8 * 1024 * 1024;
+
+/// La carpeta de trabajo de un repo git.
+#[derive(Debug)]
+pub struct GitTree<S> {
+    sandbox: Arc<S>,
+}
+
+impl<S> GitTree<S> {
+    pub fn new(sandbox: Arc<S>) -> Self {
+        Self { sandbox }
+    }
+}
+
+impl<S: Sandbox> GitTree<S> {
+    async fn git_ok(&self, args: &[&str], max: usize) -> Result<Vec<u8>, PortError> {
+        let out = run_git(&*self.sandbox, args, max).await?;
+        if out.exit_code != Some(0) {
+            return Err(failure(args, &out));
+        }
+        Ok(out.stdout)
+    }
+
+    /// Existe la ref (`refs/heads/x`, `refs/remotes/origin/x`).
+    async fn has_ref(&self, full: &str) -> Result<bool, PortError> {
+        let args = ["rev-parse", "--verify", "--quiet", full];
+        let out = run_git(&*self.sandbox, &args, SMALL).await?;
+        match out.exit_code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(failure(&args, &out)),
+        }
+    }
+}
+
+/// Un nombre de rama que git acepta y que no se lee como opción.
+fn valid_branch(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['-', '/', '.'])
+        && !name.ends_with(['/', '.'])
+        && !name.ends_with(".lock")
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.contains("@{")
+        && name
+            .bytes()
+            .all(|b| b > b' ' && b != 0x7f && !b"~^:?*[\\".contains(&b))
+}
+
+/// Rutas de `git status --porcelain=v1 -z`: `XY ruta`; en un renombre o una
+/// copia, la entrada siguiente es la ruta de origen.
+fn status_paths(stdout: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut entries = split_z(stdout).into_iter();
+    while let Some(e) = entries.next() {
+        let Some(path) = e.get(3..) else { continue };
+        out.push(path.to_owned());
+        if e.starts_with(['R', 'C']) {
+            entries.next();
+        }
+    }
+    out
+}
+
+impl<S: Sandbox> WorkingTree for GitTree<S> {
+    async fn dirty(&self) -> Result<Vec<String>, PortError> {
+        let out = self
+            .git_ok(
+                &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+                STATUS_MAX,
+            )
+            .await?;
+        Ok(status_paths(&out))
+    }
+
+    async fn default_base(&self) -> Result<String, PortError> {
+        let args = [
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ];
+        let out = run_git(&*self.sandbox, &args, SMALL).await?;
+        if out.exit_code == Some(0) {
+            let r = first_line(&out.stdout);
+            if let Some(b) = r.strip_prefix("origin/").filter(|b| !b.is_empty()) {
+                return Ok(b.to_owned());
+            }
+        }
+        for b in ["main", "master"] {
+            if self.has_ref(&format!("refs/heads/{b}")).await? {
+                return Ok(b.to_owned());
+            }
+        }
+        Err(PortError::NotFound(
+            "no sé de qué rama salir: el repo no tiene origin/HEAD, main ni master".into(),
+        ))
+    }
+
+    async fn switch_branch(&self, name: &str, base: &str) -> Result<BranchSwitch, PortError> {
+        for b in [name, base] {
+            if !valid_branch(b) {
+                return Err(PortError::Invalid(format!(
+                    "nombre de rama inválido: {b:?}"
+                )));
+            }
+        }
+        let existed = self.has_ref(&format!("refs/heads/{name}")).await?;
+        if existed {
+            self.git_ok(&["switch", "--no-guess", name], SMALL).await?;
+        } else {
+            // Desde la base local; si no está, desde la del remoto.
+            let local = format!("refs/heads/{base}");
+            let remote = format!("refs/remotes/origin/{base}");
+            let start = if self.has_ref(&local).await? {
+                local
+            } else if self.has_ref(&remote).await? {
+                remote
+            } else {
+                return Err(PortError::NotFound(format!(
+                    "la rama base {base} no existe ni en local ni en origin"
+                )));
+            };
+            self.git_ok(&["switch", "--no-track", "-c", name, &start], SMALL)
+                .await?;
+        }
+        Ok(BranchSwitch {
+            name: name.to_owned(),
+            base: base.to_owned(),
+            existed,
+        })
+    }
+
+    async fn origin(&self) -> Result<Option<RepoRef>, PortError> {
+        let out = run_git(&*self.sandbox, &["remote", "get-url", "origin"], SMALL).await?;
+        Ok(match out.exit_code {
+            Some(0) => RepoRef::from_remote_url(&first_line(&out.stdout)),
+            _ => None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nombres_de_rama() {
+        for ok in ["victorfrl/feat/165-sesion", "main", "a.b-c_d"] {
+            assert!(valid_branch(ok), "{ok}");
+        }
+        for bad in [
+            "", "-x", "a..b", "a b", "a~1", "x.lock", "a//b", "/a", "a/", "@{u}", "a:b",
+        ] {
+            assert!(!valid_branch(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn rutas_del_status() {
+        let raw = b" M src/a.rs\0?? nuevo.txt\0R  b.rs\0viejo.rs\0A  c.rs\0";
+        assert_eq!(status_paths(raw), ["src/a.rs", "nuevo.txt", "b.rs", "c.rs"]);
+        assert!(status_paths(b"").is_empty());
+    }
+}

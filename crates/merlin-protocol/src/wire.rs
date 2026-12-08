@@ -63,6 +63,11 @@ pub enum ClientMsg {
         project: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
+        /// Empezar desde este issue del repo de `origin` (ADR-0021 §7): el
+        /// daemon exige la carpeta limpia, crea la rama y manda el issue
+        /// como primer mensaje.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<u64>,
     },
     /// Replay desde `from` (inclusive) y luego eventos en vivo.
     Subscribe {
@@ -513,12 +518,14 @@ mod tests {
                 model: Some("gemini-4-hydrogen".into()),
                 project: Some("pagos".into()),
                 task: Some("HU-12".into()),
+                issue: None,
             },
             ClientMsg::NewSession {
                 workspace: "/ws".into(),
                 model: None,
                 project: None,
                 task: None,
+                issue: None,
             },
             ClientMsg::Subscribe {
                 session: sid(),

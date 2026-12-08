@@ -291,6 +291,23 @@ pub enum Event {
         #[serde(default)]
         unpriced: u64,
     },
+    /// La sesión empezó desde un issue (ADR-0021 §6). Su cuerpo va como
+    /// primer mensaje.
+    IssueLoaded {
+        /// `owner/nombre`.
+        repo: String,
+        number: u64,
+        title: String,
+        url: String,
+    },
+    /// El harness dejó la carpeta en la rama del issue: la creó desde
+    /// `base` o, con `existed`, cambió a la que ya había.
+    BranchCreated {
+        name: String,
+        base: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        existed: bool,
+    },
 }
 
 /// De qué es un aviso de gasto.
@@ -323,6 +340,8 @@ impl Event {
             Event::ReviewSuggested { .. } => "ReviewSuggested",
             Event::ChangeMeasured { .. } => "ChangeMeasured",
             Event::SpendWarning { .. } => "SpendWarning",
+            Event::IssueLoaded { .. } => "IssueLoaded",
+            Event::BranchCreated { .. } => "BranchCreated",
         }
     }
 

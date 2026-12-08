@@ -19,7 +19,7 @@ mod review;
 mod session;
 mod slots;
 
-pub use backend::{Backend, DEFAULT_MODEL, GeminiBackend, Parts, Review};
+pub use backend::{Backend, DEFAULT_MODEL, GeminiBackend, IssueSource, Parts, Review};
 
 use merlin_domain::Settings;
 use merlin_ports::ConfigStore;

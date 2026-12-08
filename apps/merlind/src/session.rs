@@ -248,14 +248,24 @@ pub async fn work_window<B>(state: &State<B>, workspace: &std::path::Path) -> Re
     }
 }
 
+/// Lo que el harness deja en la sesión antes del primer turno: sus eventos
+/// y el primer mensaje (una sesión desde un issue, ADR-0021 §7).
+#[derive(Debug)]
+pub struct Intro {
+    pub events: Vec<Event>,
+    pub prompt: String,
+}
+
 /// Pide al daemon una sesión nueva: la abre (registra `SessionStarted`) y
-/// deja su tarea esperando mensajes.
+/// deja su tarea esperando mensajes. Con `issue`, antes deja la carpeta en
+/// la rama del issue y se lo manda como primer mensaje.
 pub async fn create<B: Backend>(
     state: &Arc<State<B>>,
     workspace: String,
     model: Option<String>,
     project: Option<String>,
     task: Option<String>,
+    issue: Option<u64>,
 ) -> Result<SessionId, String> {
     let workspace = canonical(&workspace)?;
     // Dentro de un repo, el proyecto queda registrado y la sesión lo lleva
@@ -279,17 +289,40 @@ pub async fn create<B: Backend>(
         tools: tools.into_iter().map(SessionTool::Base).collect(),
         policy,
     };
-    open(state, workspace, parts, config, None).await
+    // Después de armar el modelo: sin key no se toca la rama.
+    let intro = match issue {
+        Some(n) => {
+            let src = state.backend.issue_source(&workspace).await?;
+            let start = merlin_core::start_from_issue(
+                &src.tree,
+                &src.issues,
+                &src.profile,
+                &src.user,
+                None,
+                n,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Some(Intro {
+                events: start.events().to_vec(),
+                prompt: start.prompt(),
+            })
+        }
+        None => None,
+    };
+    open(state, workspace, parts, config, None, intro).await
 }
 
 /// Abre la sesión con sus partes y deja su tarea esperando mensajes. Con
-/// `review`, le manda el primer mensaje y la cierra después de ese turno.
+/// `review`, le manda el primer mensaje y la cierra después de ese turno;
+/// con `intro`, guarda sus eventos y le manda su primer mensaje.
 pub async fn open<B: Backend>(
     state: &Arc<State<B>>,
     workspace: PathBuf,
     parts: SessionParts<B>,
     config: AgentConfig,
     review: Option<ReviewRun>,
+    intro: Option<Intro>,
 ) -> Result<SessionId, String> {
     let Parts {
         model: port,
@@ -324,6 +357,18 @@ pub async fn open<B: Backend>(
         .await
         .map_err(|e| e.to_string())?;
     let (messages, rx) = mpsc::channel(PENDING_MESSAGES);
+    if let Some(intro) = intro {
+        for ev in intro.events {
+            agent
+                .record(ev, &mut obs)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        // El canal está vacío: entra seguro.
+        messages
+            .try_send(intro.prompt)
+            .map_err(|_| "no se pudo encolar el issue".to_owned())?;
+    }
     let mut finish = None;
     if let Some(r) = review {
         // El canal está vacío: entra seguro.

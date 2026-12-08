@@ -2,11 +2,15 @@
 //! tools nativas en el sandbox; en tests, un modelo guionizado.
 
 use merlin_domain::PermissionPolicy;
+use merlin_domain::git_template::GitProfile;
+use merlin_git::GitTree;
+use merlin_github::GitHub;
 use merlin_model_gemini::{ApiKey, GeminiModel};
-use merlin_ports::{ModelPort, Sandbox, ToolPort};
+use merlin_ports::{IssueTracker, ModelPort, Sandbox, ToolPort, WorkingTree};
 use merlin_sandbox::{NativeSandbox, SandboxConfig};
 use merlin_store::SqliteStore;
 use merlin_tools::{BuiltinTool, builtin_tools};
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,6 +30,8 @@ pub trait Backend: Send + Sync + 'static {
     type Tool: ToolPort + 'static;
     /// Sandbox de las revisiones: git y `melba.*` corren en él.
     type Sandbox: Sandbox + 'static;
+    type Issues: IssueTracker + 'static;
+    type Tree: WorkingTree + 'static;
 
     /// Modelo cuando `NewSession` no trae uno.
     fn default_model(&self) -> String;
@@ -49,6 +55,23 @@ pub trait Backend: Send + Sync + 'static {
         workspace: &Path,
         store: &Arc<SqliteStore>,
     ) -> Result<Review<Self>, String>;
+
+    /// El tracker, la carpeta (con el sandbox normal: crear la rama escribe
+    /// en `.git`), la cuenta y el perfil git, para `NewSession { issue }`.
+    fn issue_source(
+        &self,
+        workspace: &Path,
+    ) -> impl Future<Output = Result<IssueSource<Self::Issues, Self::Tree>, String>> + Send;
+}
+
+/// Lo que hace falta para empezar desde un issue (ADR-0021 §7).
+#[derive(Debug)]
+pub struct IssueSource<I, W> {
+    pub issues: I,
+    pub tree: W,
+    /// `{user}` de la plantilla de ramas: la cuenta del token.
+    pub user: String,
+    pub profile: GitProfile,
 }
 
 /// Lo que devuelve [`Backend::build_review`].
@@ -65,6 +88,8 @@ impl Backend for GeminiBackend {
     type Model = GeminiModel;
     type Tool = BuiltinTool<NativeSandbox, SqliteStore>;
     type Sandbox = NativeSandbox;
+    type Issues = GitHub;
+    type Tree = GitTree<NativeSandbox>;
 
     fn default_model(&self) -> String {
         std::env::var("MERLIN_MODEL")
@@ -116,6 +141,36 @@ impl Backend for GeminiBackend {
             },
             sandbox,
         ))
+    }
+
+    fn issue_source(
+        &self,
+        workspace: &Path,
+    ) -> impl Future<Output = Result<IssueSource<Self::Issues, Self::Tree>, String>> + Send {
+        Self::github_source(workspace)
+    }
+}
+
+impl GeminiBackend {
+    async fn github_source(
+        workspace: &Path,
+    ) -> Result<IssueSource<GitHub, GitTree<NativeSandbox>>, String> {
+        let gh = GitHub::connect()
+            .map_err(|e| format!("{e}. Conecta tu cuenta con `merlin github connect`"))?;
+        let user = gh
+            .account()
+            .await
+            .map_err(|e| format!("GitHub no aceptó el token: {e}"))?
+            .login;
+        let home = std::env::home_dir();
+        let profile =
+            merlin_core::git_profile(workspace, home.as_deref()).map_err(|e| e.to_string())?;
+        Ok(IssueSource {
+            issues: gh,
+            tree: GitTree::new(Arc::new(sandbox(workspace, false)?)),
+            user,
+            profile,
+        })
     }
 }
 

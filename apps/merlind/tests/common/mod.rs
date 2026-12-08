@@ -11,10 +11,11 @@
 
 use merlin_client::{Client, connect};
 use merlin_domain::{PermissionClass, SessionId, Usage};
+use merlin_ports::fakes::{FakeIssues, FakeTree};
 use merlin_ports::{
-    Capabilities, Command, Content, ModelEvent, ModelPort, ModelRequest, ModelResponse, ModelSink,
-    NetworkAccess, Offset, PortError, Sandbox, StopReason, ToolContext, ToolOutput, ToolPort,
-    ToolSpec,
+    Capabilities, Command, Content, Issue, ModelEvent, ModelPort, ModelRequest, ModelResponse,
+    ModelSink, NetworkAccess, Offset, PortError, Sandbox, StopReason, ToolContext, ToolOutput,
+    ToolPort, ToolSpec,
 };
 use merlin_protocol::wire::{ClientMsg, SOCKET_FILE, ServerMsg};
 use merlin_sandbox::{NativeSandbox, SandboxConfig};
@@ -94,10 +95,45 @@ pub struct GatedBackend {
     gate: Arc<Semaphore>,
 }
 
+/// Issue que conoce el backend falso.
+pub const ISSUE: u64 = 7;
+
 impl Backend for GatedBackend {
     type Model = Gated;
     type Tool = FakeTool;
     type Sandbox = NativeSandbox;
+    type Issues = FakeIssues;
+    type Tree = FakeTree;
+
+    /// Issue #7 en memoria; la carpeta está «sucia» si el workspace tiene un
+    /// `sucio.txt`.
+    async fn issue_source(
+        &self,
+        workspace: &Path,
+    ) -> Result<merlind::IssueSource<FakeIssues, FakeTree>, String> {
+        let issues = FakeIssues::default();
+        issues.issues.lock().expect("lock").insert(
+            ISSUE,
+            Issue {
+                number: ISSUE,
+                title: "HU: exportar a CSV".into(),
+                body: "Como persona quiero exportar.".into(),
+                labels: Vec::new(),
+                open: true,
+                url: "https://github.com/farelosoft/merlin/issues/7".into(),
+            },
+        );
+        let tree = FakeTree::default();
+        if workspace.join("sucio.txt").exists() {
+            *tree.dirty.lock().expect("lock") = vec!["sucio.txt".into()];
+        }
+        Ok(merlind::IssueSource {
+            issues,
+            tree,
+            user: "yo".into(),
+            profile: Default::default(),
+        })
+    }
 
     fn default_model(&self) -> String {
         "falso".into()
@@ -209,6 +245,7 @@ impl Daemon {
             model: None,
             project: project.map(Into::into),
             task: task.map(Into::into),
+            issue: None,
         };
         match c.request(&msg).expect("new session") {
             ServerMsg::SessionCreated { session } => session,
@@ -238,6 +275,8 @@ impl Drop for Daemon {
 #[derive(Debug, Default)]
 pub struct Seen {
     pub events: Vec<(u64, String)>,
+    /// Los mismos eventos, decodificados.
+    pub decoded: Vec<merlin_protocol::Event>,
     pub deltas: usize,
     pub lagged: Option<Offset>,
 }
@@ -254,6 +293,7 @@ pub fn read_turn(c: &mut Client, seen: &mut Seen) {
         match c.recv().expect("recv") {
             ServerMsg::Event(f) => {
                 seen.events.push((f.offset.0, f.kind.clone()));
+                seen.decoded.push(f.event().expect("evento"));
                 if seen.finished() {
                     return;
                 }
