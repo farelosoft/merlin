@@ -329,6 +329,7 @@ fn corpus_con_modelo_real() {
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- |".into(),
     ];
     let mut failed = Vec::new();
+    let mut broken = Vec::new();
     for f in fixtures() {
         if only.as_deref().is_some_and(|o| !f.name.contains(o)) {
             continue;
@@ -380,11 +381,19 @@ fn corpus_con_modelo_real() {
             tokens.join(", "),
             secs.join(", ")
         ));
-        // Criterio: 2 de 3 (en proporción, si se cambian las corridas).
-        if hits * 3 < runs * 2 {
+        // Una corrida que no pudo hablar con el modelo (cuota, servicio
+        // caído) no dice nada de Melba: se cuenta aparte.
+        if results.iter().any(|r| r.error.is_some()) {
+            broken.push(f.name.clone());
+        } else if hits * 3 < runs * 2 {
+            // Criterio: 2 de 3 (en proporción, si se cambian las corridas).
             failed.push(f.name.clone());
         }
     }
     eprintln!("\n{}\n", table.join("\n"));
+    assert!(
+        broken.is_empty(),
+        "no concluyente: el modelo falló (cuota o servicio) en {broken:?}; repetir más tarde"
+    );
     assert!(failed.is_empty(), "no pasan el criterio: {failed:?}");
 }
