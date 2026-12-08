@@ -45,6 +45,8 @@ pub struct IssueStart {
     pub repo: RepoRef,
     pub issue: Issue,
     pub branch: BranchSwitch,
+    /// `{user}` con el que se armó la rama.
+    pub user: String,
 }
 
 impl IssueStart {
@@ -166,6 +168,7 @@ pub async fn start_from_issue<W: WorkingTree, I: IssueTracker>(
         repo,
         issue,
         branch,
+        user: user.to_owned(),
     })
 }
 

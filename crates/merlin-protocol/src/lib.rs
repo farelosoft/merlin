@@ -308,6 +308,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         existed: bool,
     },
+    /// El harness hizo un commit con `git.commit` (ADR-0021 §3).
+    Committed {
+        sha: String,
+        title: String,
+        /// Archivos que entraron.
+        #[serde(default)]
+        files: u32,
+    },
 }
 
 /// De qué es un aviso de gasto.
@@ -342,6 +350,7 @@ impl Event {
             Event::SpendWarning { .. } => "SpendWarning",
             Event::IssueLoaded { .. } => "IssueLoaded",
             Event::BranchCreated { .. } => "BranchCreated",
+            Event::Committed { .. } => "Committed",
         }
     }
 

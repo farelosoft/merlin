@@ -131,3 +131,54 @@ fn base_del_remoto_y_errores() {
     let b = block_on(t.switch_branch("yo/fix/8-x", "trunk")).expect("switch");
     assert!(!b.existed);
 }
+
+fn identity(p: &Path) {
+    git(p, &["config", "user.name", "t"]);
+    git(p, &["config", "user.email", "t@t"]);
+    git(p, &["config", "commit.gpgsign", "false"]);
+}
+
+#[test]
+fn commit_agrega_cambios_y_borrados_y_corren_los_hooks() {
+    let d = repo();
+    let p = d.path();
+    identity(p);
+    let t = tree(p);
+    std::fs::write(p.join("nuevo.txt"), "x\n").expect("write");
+    std::fs::remove_file(p.join("a.txt")).expect("rm");
+    std::fs::write(p.join("fuera.txt"), "no entra\n").expect("write");
+    let c = block_on(t.commit(
+        &["nuevo.txt".into(), "a.txt".into()],
+        "feat: agrega nuevo (#1)",
+        "Cuerpo.",
+    ))
+    .expect("commit");
+    assert_eq!(c.files, 2);
+    assert_eq!(c.sha, git(p, &["rev-parse", "HEAD"]));
+    assert_eq!(
+        git(p, &["log", "-1", "--format=%s%n%b"]),
+        "feat: agrega nuevo (#1)\nCuerpo."
+    );
+    // Lo que no se pidió queda sin commit.
+    assert_eq!(block_on(t.dirty()).expect("dirty"), ["fuera.txt"]);
+    // Un hook commit-msg que rechaza: el motivo vuelve.
+    std::fs::write(
+        p.join(".git/hooks/commit-msg"),
+        "#!/bin/sh\necho 'falta el issue en el título' >&2\nexit 1\n",
+    )
+    .expect("hook");
+    Command::new("chmod")
+        .args(["+x", ".git/hooks/commit-msg"])
+        .current_dir(p)
+        .status()
+        .expect("chmod");
+    let e = block_on(t.commit(&["fuera.txt".into()], "x", "")).expect_err("hook");
+    assert!(
+        matches!(&e, PortError::Invalid(m) if m.contains("falta el issue")),
+        "{e}"
+    );
+    assert!(matches!(
+        block_on(t.commit(&[], "x", "")),
+        Err(PortError::Invalid(_))
+    ));
+}

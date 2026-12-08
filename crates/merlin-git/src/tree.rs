@@ -7,8 +7,8 @@
 //! vacío en [`crate::run_git`]): un `post-checkout` no se ejecuta por crear
 //! una rama.
 
-use crate::{failure, first_line, run_git, split_z};
-use merlin_ports::{BranchSwitch, PortError, RepoRef, Sandbox, WorkingTree};
+use crate::{exec_git, failure, first_line, run_git, split_z};
+use merlin_ports::{BranchSwitch, Commit, PortError, RepoRef, Sandbox, WorkingTree};
 use std::sync::Arc;
 
 const SMALL: usize = 64 * 1024;
@@ -146,6 +146,41 @@ impl<S: Sandbox> WorkingTree for GitTree<S> {
         })
     }
 
+    async fn commit(&self, paths: &[String], title: &str, body: &str) -> Result<Commit, PortError> {
+        if paths.is_empty() {
+            return Err(PortError::Invalid("nada que agregar al commit".into()));
+        }
+        // `-A` agrega también los borrados; las rutas son literales (sin
+        // pathspecs mágicos) y van después de `--`.
+        let mut add: Vec<&str> = vec!["--literal-pathspecs", "add", "-A", "--"];
+        add.extend(paths.iter().map(String::as_str));
+        let out = run_git(&*self.sandbox, &add, SMALL).await?;
+        if out.exit_code != Some(0) {
+            return Err(PortError::Invalid(tail(&out.stderr)));
+        }
+        let mut commit = vec!["commit", "--quiet", "-m", title];
+        if !body.trim().is_empty() {
+            commit.extend(["-m", body]);
+        }
+        let out = exec_git(&*self.sandbox, &commit, SMALL, true).await?;
+        if out.exit_code != Some(0) {
+            // Un hook o la identidad de git: el modelo (o la persona) lo ve.
+            let mut why = tail(&out.stderr);
+            if why.is_empty() {
+                why = tail(&out.stdout);
+            }
+            return Err(PortError::Invalid(format!("git commit no se hizo: {why}")));
+        }
+        let sha = first_line(&self.git_ok(&["rev-parse", "HEAD"], SMALL).await?);
+        let files = self
+            .git_ok(&["show", "--name-only", "--format=", "HEAD"], STATUS_MAX)
+            .await?
+            .split(|&b| b == b'\n')
+            .filter(|l| !l.is_empty())
+            .count();
+        Ok(Commit { sha, files })
+    }
+
     async fn origin(&self) -> Result<Option<RepoRef>, PortError> {
         let out = run_git(&*self.sandbox, &["remote", "get-url", "origin"], SMALL).await?;
         Ok(match out.exit_code {
@@ -153,6 +188,13 @@ impl<S: Sandbox> WorkingTree for GitTree<S> {
             _ => None,
         })
     }
+}
+
+/// Las últimas líneas de una salida, para explicar un fallo.
+fn tail(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(8)..].join("\n")
 }
 
 #[cfg(test)]

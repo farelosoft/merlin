@@ -1056,6 +1056,13 @@ impl Transcript {
                     format!("Rama {name} creada desde {base}.")
                 }));
             }
+            Event::Committed { sha, title, files } => {
+                self.drop_live();
+                self.push(Block::Note(format!(
+                    "Commit {} · {title} ({files} archivos).",
+                    sha.get(..7).unwrap_or(&sha)
+                )));
+            }
             Event::ChangeMeasured { diff_hash } => {
                 self.measured = Some(diff_hash);
                 for k in 0..self.reviews.len() {

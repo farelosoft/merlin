@@ -59,6 +59,17 @@ pub(crate) async fn run_git<S: Sandbox>(
     args: &[&str],
     max_output: usize,
 ) -> Result<ExecOutput, PortError> {
+    exec_git(sandbox, args, max_output, false).await
+}
+
+/// Como [`run_git`], pero `hooks` deja correr los del repo (el commit:
+/// ADR-0021 §3). Igual sin red y con el entorno limpio: sin token.
+pub(crate) async fn exec_git<S: Sandbox>(
+    sandbox: &S,
+    args: &[&str],
+    max_output: usize,
+    hooks: bool,
+) -> Result<ExecOutput, PortError> {
     let mut all = vec![
         "-c",
         "core.quotePath=false",
@@ -66,10 +77,11 @@ pub(crate) async fn run_git<S: Sandbox>(
         "core.fsmonitor=false",
         "-c",
         "core.untrackedCache=false",
-        // Ningún hook del repo corre por el harness (ADR-0021 §3).
-        "-c",
-        "core.hooksPath=/dev/null",
     ];
+    if !hooks {
+        // Ningún hook del repo corre por el harness (ADR-0021 §3).
+        all.extend_from_slice(&["-c", "core.hooksPath=/dev/null"]);
+    }
     all.extend_from_slice(args);
     sandbox
         .exec(&Command {
