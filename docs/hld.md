@@ -1,7 +1,7 @@
 # merlin — HLD (diseño de alto nivel)
 
 - **Fecha:** 2026-12-05
-- **Estado:** refleja `main` al cierre de M1 y el protocolo de M2 (#18). Lo que todavía no existe está marcado como *(objetivo)*.
+- **Estado:** refleja `main` al cierre de M1 y el protocolo de M2 (#18). Lo que todavía no existe está marcado como *(objetivo)*. Las secciones 6 y 7 describen M4 según los ADR-0021 y ADR-0022 (aceptados).
 - Decisiones de fondo: [`adr/`](adr/README.md). Alcance: [`mvp-v0.1.md`](mvp-v0.1.md).
 
 ## 1. Contexto (C4 nivel 1)
@@ -76,11 +76,14 @@ flowchart TB
         mb["merlin-melba<br/>(M3: revisión aislada)"]
         gi["merlin-git<br/>ChangeSource con git en el sandbox"]
         oa["merlin-model-openai<br/>dialectos (objetivo)"]
+        ghc["merlin-github<br/>CodeHost, CiProvider, issue (objetivo, M4)"]
     end
     core["merlin-core<br/>Agent, context pack"]
     proto["merlin-protocol<br/>eventos v1, wire"]
     ports["merlin-ports<br/>ModelPort, ToolPort, EventStore, Clock,<br/>ChangeSource (M3)"]
     dom["merlin-domain<br/>Session, Turn, ToolCall, PermissionPolicy"]
+    mc["manolo-core<br/>motor de la mascota, puro"]
+    a1 --> mc
 
     a1 --> core
     a1 --> cl
@@ -96,6 +99,8 @@ flowchart TB
     t --> sb
     mb --> ports
     gi --> ports
+    ghc --> ports
+    a2 --> ghc
     gi --> sb
     a2 --> mb
     a2 --> gi
@@ -117,6 +122,8 @@ flowchart TB
 | `merlin-melba` *(M3)* | Melba v0: paquete de revisión (#128), tools `melba.*` con validación y veredicto por regla (#129), instrucciones y primer mensaje; el daemon la lanza con `StartReview` y la CLI con `merlin melba` (#130). riesgo del cambio y ruteo de modelo por configuración (#131) y lanzamiento solo según el riesgo (#132); en la TUI, `ctrl-r`, tarjeta con el veredicto y `PassFindings` (#133) (ADR-0018) | Solo por puertos |
 | `merlin-git` *(M3)* | `ChangeSource`: diff de la rama, base, sin rastrear y `linguist-generated`, con `git` dentro del sandbox en solo lectura | Sí, dentro del sandbox |
 | `merlin-model-openai` *(objetivo)* | Chat Completions con dialectos: Groq, Cerebras, OpenRouter y compatibles (ADR-0020) | Sí, red |
+| `merlin-github` *(objetivo, M4)* | `CodeHost` y `CiProvider` sobre la API REST, lectura de un issue; el push lo hace `git` con el token solo en su entorno (ADR-0021) | Sí, red |
+| `manolo-core` | Motor de Manolo: señales → escena, cuadro, overlays y piedra. La TUI deduce las señales de los eventos y lo dibuja con gráficos Kitty o medios bloques (ADR-0022) | No |
 
 El monitor v0 no es un crate aparte. `merlin-store` proyecta el consumo a `usage_events` en la misma transacción del append y guarda la tabla `prices`; `apps/merlin` suma `merlin usage` y `merlin prices` (ADR-0019, #136–#140). El daemon calcula el costo en vivo con los precios en memoria (`ServerMsg::Spend`) y guarda los avisos de gasto (`SpendWarning`). Ver `docs/guia/monitor.md`.
 
@@ -200,14 +207,92 @@ sequenceDiagram
 
 El costo de cada paso, de Melba o del agente, queda en `usage_events` y se consulta con `merlin usage` (ADR-0019).
 
-## 6. Contexto que ve el modelo
+## 6. De un issue a un PR *(objetivo, M4, ADR-0021)*
+
+Es el criterio de salida de la v0.1: un issue real termina en un PR con checks. El modelo redacta (código, mensaje del commit, cuerpo del PR); el harness hace todo lo determinista: leer el issue, crear la rama con la plantilla (ADR-0015), validar, hacer el commit, el push y abrir el PR, y esperar el CI. El token de GitHub solo lo lee el harness y solo llega al proceso `git push`.
+
+```mermaid
+flowchart LR
+    I["Issue #N<br/>(GitHub)"] -->|"IssueLoaded"| B["Rama<br/>{user}/{type}/{N}-{slug}"]
+    B --> W["Agente trabaja<br/>tools en el sandbox"]
+    W --> S{"Sensores del perfil<br/>(ADR-0013)"}
+    S -->|"fallan"| W
+    S -->|"pasan"| M["Melba según riesgo<br/>(ADR-0018)"]
+    M -->|"hallazgos que la persona pasa"| W
+    M --> C["git.commit<br/>plantilla validada"]
+    C --> P["pr.open<br/>push + PR (aprobación la 1.ª vez)"]
+    P --> CI{"Checks<br/>(el daemon espera)"}
+    CI -->|"fallan: PassCiFailure"| W
+    CI -->|"verdes"| R(["PR listo para revisión humana"])
+```
+
+```mermaid
+sequenceDiagram
+    actor U as Persona
+    participant D as merlind
+    participant A as Agente (modelo)
+    participant G as git (sandbox)
+    participant H as merlin-github
+    participant S as Store
+
+    U->>D: nueva sesión desde el issue #N
+    D->>H: issue(repo, N)
+    D->>G: ¿árbol limpio? crear rama
+    D->>S: IssueLoaded, BranchCreated
+    D->>A: issue como primer mensaje
+    loop turnos
+        A->>D: tools (fs.*, shell…), luego git.commit
+        D->>G: valida plantilla y commit
+        D->>S: Committed
+    end
+    A->>D: pr.open (título y cuerpo)
+    D->>U: ¿publico la rama y abro el PR?
+    U-->>D: sí
+    D->>G: git push (token solo en el entorno de este proceso, sin hooks)
+    D->>H: find_pull_request / open_pull_request
+    D->>S: Pushed, PullRequestOpened
+    loop backoff 15–60 s con ETag, sin modelo
+        D->>H: checks(sha)
+        D->>S: ChecksUpdated
+    end
+    opt algún check falló
+        U->>D: PassCiFailure
+        D->>A: cola del log, redactada
+    end
+```
+
+Lo que nunca pasa: push forzado, push a la rama base, el token en un comando del agente o en un hook del repo, y el modelo consultando el CI en un bucle.
+
+## 7. Manolo en la TUI *(objetivo, M4, ADR-0022)*
+
+La TUI deduce las señales de Manolo de los eventos que ya recibe; el protocolo y el store no cambian. El motor (`manolo-core`) es puro; la TUI le pasa el tiempo y dibuja lo que devuelve.
+
+```mermaid
+flowchart LR
+    E["Eventos del daemon<br/>ToolCallProposed, MelbaFinding,<br/>ChecksUpdated, TurnFinished…"] -->|"manolo_signal(evento)<br/>función pura"| SG["Signal"]
+    CP["ContextParts<br/>(contexto usado)"] -->|"llenado"| GM
+    SG --> EN["manolo-core::Engine<br/>tick ≤ 100 ms"]
+    EN --> FR["celda + overlays"]
+    EN --> GM["piedra: color y nivel"]
+    FR --> DET{"¿qué admite<br/>la terminal?"}
+    DET -->|"protocolo Kitty"| KI["Gráficos: hoja subida una vez,<br/>colocación por cuadro"]
+    DET -->|"truecolor"| HB["Medios bloques ▀<br/>pre-cuantizados al compilar"]
+    DET -->|"ninguno / apagado"| OFF["solo la piedra"]
+    GM --> SL["Línea de estado: ◆<br/>(siempre)"]
+```
+
+- Manolo entero aparece en el Inicio y en el panel lateral con al menos 100×30; en lo demás, solo la piedra.
+- En el replay no se animan eventos viejos: el motor arranca en el estado del último.
+- Máximo 10 cuadros por segundo y solo su rectángulo; 2 cuando duerme; nada si no está visible.
+
+## 8. Contexto que ve el modelo
 
 | Hoy (context pack v0, `context.rs`) | Objetivo (ADR-0007) |
 | --- | --- |
 | tools → instrucciones base → `AGENTS.md` → conversación completa | tools → rol → perfil → artefactos de la HU → registro de la tarea → lecciones → conversación reciente |
 | Corte duro al 85 % de la ventana del modelo | Pausa al 85 % de la ventana de trabajo de merlin (global → proyecto → tarea). En M2: ampliar o terminar. Después, con #14 y las tareas: limpiar, compactar y dividir. En modo autónomo: limpiar y, si no alcanza, esperar al humano (ADR-0008) |
 
-## 7. Hacia dónde va *(objetivo)*
+## 9. Hacia dónde va *(objetivo)*
 
 Modelo de trabajo que definen los ADR 0009 a 0013. En la planeación no hay HU sueltas: Épica → Feature/Spike → HU, y la Feature o el Spike enlazan los ADR, el HLD y los diagramas (ADR-0010).
 
@@ -235,7 +320,7 @@ stateDiagram-v2
     Hecha --> [*]
 ```
 
-## 8. Presupuestos de rendimiento
+## 10. Presupuestos de rendimiento
 
 El CI falla si se pasan. Cada pieza se mide contra su referencia (ver `CLAUDE.md`).
 
@@ -249,3 +334,6 @@ El CI falla si se pasan. Cada pieza se mide contra su referencia (ver `CLAUDE.md
 | Paquete de revisión de Melba (diff de 5.000 líneas) *(M3)* | < 100 ms | `cargo run --release -p merlin-melba --example package` contra `git diff` |
 | Append con proyección de uso *(M3)* | < 5 % sobre el append actual | `--example store -p merlin-store` |
 | `merlin usage --month` con 1 M de filas *(M3)* | < 50 ms | bench de `merlin-store` |
+| Tiempo propio del harness en `pr.open`, sin red *(M4)* | < 5 ms | bench de `merlin-github` |
+| Cuadro de Manolo en medios bloques *(M4)* | < 1 ms | bench de la TUI |
+| TUI quieta con Manolo dormido *(M4)* | < 1 % de CPU en 5 min | `scripts/budgets.sh` |
