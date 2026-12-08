@@ -103,6 +103,10 @@ bajar la tasa de acierto.
 - ¿Recortar la narración al entrar al historial cambia el acierto?
 - ¿Qué tope por salida de tool es el bueno para nuestras tools?
 - ¿Cuántos pasos ahorran `code.outline` y `code.symbol` en el corpus?
+- ¿Cómo sale merlin en las seis dimensiones de un harness serio (contexto,
+  orquestación de tools, latencia, costo por tarea, fiabilidad,
+  observabilidad; Chambers, C) frente a otro harness open source con
+  benchmarks publicados (Strands, `pi`)?
 
 ## Bitácora de fuentes
 
@@ -124,6 +128,7 @@ bajar la tasa de acierto.
 | 2026-12-08 | [We Cut 94% of Our AI Coding Tokens With a Local Code Index](https://speakerdeck.com/rajkumarsakthi/ai-engineer-worlds-fair-2026-we-cut-94-percent-of-our-ai-coding-tokens-with-a-local-code-index) (AI Engineer World's Fair) | Charla | C | Índice local de código: 45 000 → 5 000 tokens por consulta |
 | 2026-12-08 | [The Elephant and the Goldfish](https://webdirections.org/ai-engineer/speakers/tanya-dixit/?schedule_view=list&schedule_compact=0) (Tanya Dixit, Google; AI Engineer Sydney, 7 dic 2026) | Charla (solo resumen) | C | Estado persistente separado del contexto por tarea; subagentes con salidas tipadas de < 500 tokens; poda antes de tokenizar (−40–70 % de RAG); jueces con rúbricas en modelos ligeros. Promete «−70 %» sin datos en la página |
 | 2026-12-08 | [Prompts Rot. Keep the Source.](https://webdirections.org/ai-engineer/speakers/drew-breunig/?schedule_view=list&schedule_compact=0) (Drew Breunig, Cmpnd/DSPy; AI Engineer Sydney, 7 dic 2026, keynote) | Charla (solo resumen) | C | Prompts, skills y memorias se pudren; guardar trazas y ejemplos como fuente y compilarlos en flujos por tarea; código en vez de prosa. Sin cifras. Más en [dbreunig.com](https://dbreunig.com) |
+| 2026-12-08 | [The Harness Is the Agent](https://webdirections.org/ai-engineer/speakers/mike-chambers/?schedule_view=list&schedule_compact=0) (Mike Chambers, AWS, Strands Agents; AI Engineer Sydney, 7 dic 2026, keynote) | Charla (solo resumen) | C | El harness convierte el modelo en agente y es donde está la diferencia. Lo que separa un harness serio de un «toy loop»: manejo de contexto, orquestación de tools, latencia, **costo por tarea**, fiabilidad y observabilidad. Promete benchmarks del harness open source Strands; la página no los trae. Más en [blog.mikegchambers.com](https://blog.mikegchambers.com) |
 | 2026-12-08 | [Programa de AI Engineer Sydney 2026](https://webdirections.org/ai-engineer/schedule/) | Programa | C/D | Ver [charlas a seguir](#charlas-a-seguir) |
 | 2026-12-08 | [OpenRouter: Is Jevons Paradox holding?](https://openrouter.ai/blog/insights/is-jevons-paradox-holding), [Axios](https://axios.com/2026/10/22/ai-token-prices-demand) | Datos de mercado | D | Precio por token −83 % en 2026; tokens ×44, gasto ×7,6; gasto plano desde octubre |
 
@@ -135,7 +140,7 @@ resúmenes: buscar video, slides o post de cada una.
 | Charla | Ponente | Por qué |
 | --- | --- | --- |
 | Prompts Rot. Keep the Source. | Drew Breunig (Cmpnd, DSPy) | Trazas como fuente en vez de prompts que se pudren; editor de *The Context Engineering Handbook* (O'Reilly) |
-| The Harness Is the Agent | Mike Chambers (AWS) | El harness como palanca principal |
+| The Harness Is the Agent | Mike Chambers (AWS, Strands Agents) | El harness como palanca principal; buscar sus benchmarks de Strands (costo por tarea, latencia) para compararnos |
 | The Elephant and the Goldfish | Tanya Dixit (Google) | Arquitectura para −70 % de tokens |
 | Token usage is the new lines of code | Fawaz Ahmad (Canva) | Por qué contar tokens no mide si el trabajo sirve |
 | Your spaghetti code has an invoice now | Artem Yakimenko (Culture Amp) | La complejidad del código sube la factura del agente |
