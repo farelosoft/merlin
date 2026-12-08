@@ -251,6 +251,12 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         Ok(agent)
     }
 
+    /// Guarda un evento del harness en la sesión (`IssueLoaded`,
+    /// `BranchCreated`…): lo que pasó fuera del loop pero es parte de ella.
+    pub async fn record<O: Observer>(&self, ev: Event, obs: &mut O) -> Result<(), CoreError> {
+        self.emit(ev, obs).await
+    }
+
     pub fn session_id(&self) -> SessionId {
         self.session.id
     }

@@ -20,6 +20,9 @@ use merlin_ports::{
 };
 use std::sync::Arc;
 
+mod tree;
+pub use tree::GitTree;
+
 /// Tope del diff completo. Más grande, se pide otra base.
 const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
 /// Tope de lectura de cada archivo sin rastrear.
@@ -50,32 +53,44 @@ impl<S> GitChangeSource<S> {
     }
 }
 
+/// `git` en el sandbox, sin red, con la configuración que no se deja al repo.
+pub(crate) async fn run_git<S: Sandbox>(
+    sandbox: &S,
+    args: &[&str],
+    max_output: usize,
+) -> Result<ExecOutput, PortError> {
+    let mut all = vec![
+        "-c",
+        "core.quotePath=false",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.untrackedCache=false",
+        // Ningún hook del repo corre por el harness (ADR-0021 §3).
+        "-c",
+        "core.hooksPath=/dev/null",
+    ];
+    all.extend_from_slice(args);
+    sandbox
+        .exec(&Command {
+            program: "git".into(),
+            args: all.into_iter().map(str::to_owned).collect(),
+            cwd: ".".into(),
+            env: vec![
+                ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
+                ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+                ("LC_ALL".into(), "C".into()),
+            ],
+            network: NetworkAccess::None,
+            timeout_ms: TIMEOUT_MS,
+            max_output_bytes: max_output,
+        })
+        .await
+}
+
 impl<S: Sandbox> GitChangeSource<S> {
     async fn git(&self, args: &[&str], max_output: usize) -> Result<ExecOutput, PortError> {
-        let mut all = vec![
-            "-c",
-            "core.quotePath=false",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.untrackedCache=false",
-        ];
-        all.extend_from_slice(args);
-        self.sandbox
-            .exec(&Command {
-                program: "git".into(),
-                args: all.into_iter().map(str::to_owned).collect(),
-                cwd: ".".into(),
-                env: vec![
-                    ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
-                    ("GIT_TERMINAL_PROMPT".into(), "0".into()),
-                    ("LC_ALL".into(), "C".into()),
-                ],
-                network: NetworkAccess::None,
-                timeout_ms: TIMEOUT_MS,
-                max_output_bytes: max_output,
-            })
-            .await
+        run_git(&*self.sandbox, args, max_output).await
     }
 
     /// URL del remoto `name` (`origin` normalmente). `None` si no existe.
@@ -344,7 +359,7 @@ fn missing_base(tried: &[String]) -> PortError {
     ))
 }
 
-fn failure(args: &[&str], out: &ExecOutput) -> PortError {
+pub(crate) fn failure(args: &[&str], out: &ExecOutput) -> PortError {
     let err = String::from_utf8_lossy(&out.stderr);
     let msg = err.lines().next().unwrap_or("").trim();
     if out.timed_out {
@@ -357,7 +372,7 @@ fn failure(args: &[&str], out: &ExecOutput) -> PortError {
     ))
 }
 
-fn first_line(bytes: &[u8]) -> String {
+pub(crate) fn first_line(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes)
         .lines()
         .next()
@@ -366,7 +381,7 @@ fn first_line(bytes: &[u8]) -> String {
         .to_owned()
 }
 
-fn split_z(bytes: &[u8]) -> Vec<String> {
+pub(crate) fn split_z(bytes: &[u8]) -> Vec<String> {
     bytes
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())

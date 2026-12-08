@@ -1033,6 +1033,29 @@ impl Transcript {
                 self.drop_live();
                 self.push(Block::Note(text));
             }
+            Event::IssueLoaded {
+                repo,
+                number,
+                title,
+                url,
+            } => {
+                self.drop_live();
+                self.push(Block::Note(format!(
+                    "Issue #{number} de {repo}: {title} · {url}"
+                )));
+            }
+            Event::BranchCreated {
+                name,
+                base,
+                existed,
+            } => {
+                self.drop_live();
+                self.push(Block::Note(if existed {
+                    format!("Sigues en la rama {name}, que ya existía.")
+                } else {
+                    format!("Rama {name} creada desde {base}.")
+                }));
+            }
             Event::ChangeMeasured { diff_hash } => {
                 self.measured = Some(diff_hash);
                 for k in 0..self.reviews.len() {

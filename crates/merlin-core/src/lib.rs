@@ -13,6 +13,7 @@
 mod agent;
 mod clock;
 mod context;
+mod issue;
 
 pub use agent::{
     Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, CoreError, Observer, PauseOffer,
@@ -21,4 +22,5 @@ pub use agent::{
 mod repo;
 pub use clock::{SystemClock, UlidGen};
 pub use context::{AGENTS_FILE, MAX_GUIDE_BYTES, system_blocks};
+pub use issue::{IssueError, IssueStart, branch_kind, start_from_issue};
 pub use repo::{REPO_CONFIG, RepoConfigError, git_profile, repo_policy, repo_work_window};

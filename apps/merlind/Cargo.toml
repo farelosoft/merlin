@@ -17,6 +17,7 @@ path = "src/main.rs"
 merlin-core.workspace = true
 merlin-domain.workspace = true
 merlin-git.workspace = true
+merlin-github.workspace = true
 merlin-melba.workspace = true
 merlin-model-gemini.workspace = true
 merlin-ports.workspace = true
@@ -33,7 +34,7 @@ tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "signal"
 [dev-dependencies]
 merlin-client.workspace = true
 merlin-domain.workspace = true
-merlin-ports.workspace = true
+merlin-ports = { workspace = true, features = ["test-support"] }
 merlin-protocol.workspace = true
 merlin-sandbox.workspace = true
 merlin-store.workspace = true

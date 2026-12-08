@@ -317,6 +317,63 @@ impl IssueTracker for FakeIssues {
     }
 }
 
+/// Carpeta de trabajo en memoria: `dirty` es lo que devuelve, `branches`
+/// las que existen y `current` la rama en la que está.
+#[derive(Debug)]
+pub struct FakeTree {
+    pub dirty: Mutex<Vec<String>>,
+    pub base: String,
+    pub branches: Mutex<Vec<String>>,
+    pub current: Mutex<String>,
+    pub origin: Option<RepoRef>,
+}
+
+impl Default for FakeTree {
+    fn default() -> Self {
+        Self {
+            dirty: Mutex::default(),
+            base: "main".into(),
+            branches: Mutex::new(vec!["main".into()]),
+            current: Mutex::new("main".into()),
+            origin: Some(RepoRef {
+                owner: "farelosoft".into(),
+                name: "merlin".into(),
+            }),
+        }
+    }
+}
+
+impl WorkingTree for FakeTree {
+    async fn dirty(&self) -> Result<Vec<String>, PortError> {
+        Ok(lock(&self.dirty)?.clone())
+    }
+
+    async fn default_base(&self) -> Result<String, PortError> {
+        Ok(self.base.clone())
+    }
+
+    async fn switch_branch(&self, name: &str, base: &str) -> Result<BranchSwitch, PortError> {
+        let mut branches = lock(&self.branches)?;
+        let existed = branches.iter().any(|b| b == name);
+        if !existed {
+            if !branches.iter().any(|b| b == base) {
+                return Err(PortError::NotFound(format!("rama base {base}")));
+            }
+            branches.push(name.to_owned());
+        }
+        *lock(&self.current)? = name.to_owned();
+        Ok(BranchSwitch {
+            name: name.to_owned(),
+            base: base.to_owned(),
+            existed,
+        })
+    }
+
+    async fn origin(&self) -> Result<Option<RepoRef>, PortError> {
+        Ok(self.origin.clone())
+    }
+}
+
 /// Artifact store en memoria. Los handles son `mem-<n>`.
 #[derive(Debug, Default)]
 pub struct MemArtifactStore {

@@ -57,3 +57,31 @@ SSH). `merlin github status` te lo muestra. GitHub Enterprise llega después.
 
 Empezar una sesión desde un issue, el commit, el PR y la espera del CI
 llegan con las HU #165 a #168.
+
+## Empezar desde un issue
+
+```sh
+merlin run --issue 165                 # sin TUI
+merlin run --issue 165 --type fix      # si quieres otro tipo de rama
+```
+
+En la TUI: abre el Inicio (`ctrl-s`), escribe `#165` en la caja y pulsa `n`.
+
+Antes de que el modelo vea nada, merlin:
+
+1. **Exige la carpeta limpia.** Si hay cambios sin commit, dice qué archivos
+   son y no crea la rama: haz commit o `git stash` y vuelve a intentarlo.
+2. **Lee el issue** del repo de `origin`.
+3. **Crea la rama** con la plantilla del proyecto
+   ([git.md](git.md)), desde la rama por defecto del remoto (`main`, por
+   ejemplo). Si la rama ya existe, cambia a ella y sigue ahí: así se retoma
+   un issue. Los hooks del repo no corren al crearla.
+4. **Le pasa el issue** como primer mensaje: título, enlace, cuerpo y en qué
+   rama está.
+
+El `{type}` de la rama sale de las etiquetas del issue (`bug` → `fix`,
+`documentation` → `docs`…) o del principio del título (`Bug:`, `docs(…)`,
+`Spike:` → `docs`); si nada lo dice, `feat`. Con `--type` lo eliges tú.
+
+En la sesión quedan dos eventos: `IssueLoaded` (qué issue) y `BranchCreated`
+(qué rama y desde dónde).

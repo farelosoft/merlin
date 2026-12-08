@@ -531,8 +531,10 @@ impl App {
             let i = at.map_or(0, |i| i.saturating_add_signed(d));
             ids.get(i.min(ids.len().saturating_sub(1))).copied()
         };
+        // `#7` o `7` en la caja y `n`: sesión desde ese issue (ADR-0021 §7).
+        let issue = issue_number(self.input.text());
         match code {
-            KeyCode::Char('n') if self.input.is_empty() => {
+            KeyCode::Char('n') if self.input.is_empty() || issue.is_some() => {
                 // En el proyecto de la sesión elegida; si no, en el de ahora.
                 let project = cursor
                     .and_then(|c| self.sessions.iter().find(|s| s.session == c))
@@ -549,11 +551,15 @@ impl App {
                 }
                 self.picker = None;
                 self.awaiting_new = true;
+                if issue.is_some() {
+                    self.input.take();
+                }
                 return Some(Some(Action::Send(ClientMsg::NewSession {
                     workspace,
                     model: None,
                     project: None,
                     task: None,
+                    issue,
                 })));
             }
             KeyCode::Up => self.picker = Some(moved(-1)),
@@ -972,7 +978,7 @@ impl App {
                         .title(Span::styled(" Inicio ", th.fill(Role::Files)))
                         .title_bottom(Line::styled(
                             format!(
-                                " ↑↓ elige · {} abre · n sesión nueva · {} vuelve ",
+                                " ↑↓ elige · {} abre · n sesión nueva · #12 n desde el issue 12 · {} vuelve ",
                                 keys::ENTER,
                                 keys::ESC
                             ),
@@ -1675,6 +1681,15 @@ pub enum Conn {
     /// Llegó `Lagged`: se pidió el replay y aún no llegó nada nuevo.
     Lagged,
     Disconnected,
+}
+
+/// `#7` o `7` (con espacios alrededor) → 7.
+fn issue_number(text: &str) -> Option<u64> {
+    text.trim()
+        .trim_start_matches('#')
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)
 }
 
 #[cfg(test)]
@@ -3700,6 +3715,7 @@ pub(crate) mod tests {
                 model: None,
                 project: None,
                 task: None,
+                issue: None,
             }))
         );
         assert!(app.picker.is_none(), "el inicio se cierra");
@@ -3710,6 +3726,48 @@ pub(crate) mod tests {
         });
         assert_eq!(app.take_switch(), Some(SessionId::from_u128(9)));
         assert_eq!(app.take_switch(), None);
+    }
+
+    #[test]
+    fn numero_de_issue_y_n_abre_la_sesion_desde_el_issue() {
+        assert_eq!(issue_number(" #12 "), Some(12));
+        assert_eq!(issue_number("7"), Some(7));
+        assert_eq!(issue_number("#0"), None);
+        assert_eq!(issue_number("nuevo"), None);
+        let mut app = detailed();
+        app.on_server(ServerMsg::Sessions {
+            sessions: vec![info(1, false)],
+            overview: Some(Overview::default()),
+        });
+        app.on_server(ServerMsg::Projects {
+            projects: vec![Project {
+                name: "pagos".into(),
+                root: "/repos/pagos".into(),
+            }],
+        });
+        app.on_key(ctrl('s'));
+        for c in "#12".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        let got = app.on_key(key(KeyCode::Char('n')));
+        assert!(
+            matches!(
+                got,
+                Some(Action::Send(ClientMsg::NewSession {
+                    issue: Some(12),
+                    ..
+                }))
+            ),
+            "{got:?}"
+        );
+        assert!(app.input.is_empty(), "la caja queda limpia");
+        // Con texto que no es un número, `n` escribe.
+        app.on_key(ctrl('s'));
+        for c in "hola".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(app.on_key(key(KeyCode::Char('n'))), None);
+        assert_eq!(app.input.text(), "holan");
     }
 
     fn finish(app: &mut App, state: TurnState) {

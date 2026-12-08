@@ -38,6 +38,17 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
     let policy = merlin_core::repo_policy(&workspace)?;
     let work_window = work_window(&store, &workspace)?;
     let key = ApiKey::from_env_or_keychain()?;
+    // Desde un issue: el harness deja todo listo antes de abrir la sesión;
+    // si la carpeta está sucia, no se abre nada.
+    let start = opts
+        .issue
+        .map(|n| crate::github::start_issue(&workspace, n, opts.kind.as_deref()))
+        .transpose()?;
+    let prompt = match &start {
+        Some(s) if opts.prompt.is_empty() => s.prompt(),
+        Some(s) => format!("{}\n\nAdemás: {}", s.prompt(), opts.prompt),
+        None => opts.prompt.clone(),
+    };
 
     let mut term = Terminal::default();
     let mut agent = pollster::block_on(Agent::start(
@@ -58,8 +69,11 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
         },
         &mut term,
     ))?;
+    for ev in start.iter().flat_map(merlin_core::IssueStart::events) {
+        pollster::block_on(agent.record(ev, &mut term))?;
+    }
     let outcome = pollster::block_on(agent.run_turn(
-        &opts.prompt,
+        &prompt,
         &mut TerminalApprover { yes: opts.yes },
         &mut term,
     ))?;

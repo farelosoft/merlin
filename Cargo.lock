@@ -854,6 +854,7 @@ dependencies = [
  "merlin-core",
  "merlin-domain",
  "merlin-git",
+ "merlin-github",
  "merlin-melba",
  "merlin-model-gemini",
  "merlin-ports",

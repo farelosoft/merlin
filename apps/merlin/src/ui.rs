@@ -72,6 +72,21 @@ impl Observer for Terminal {
                 let first = head.lines().next().unwrap_or_default();
                 self.err(&format!("  {mark} {} ({total_bytes} B)", clip(first)));
             }
+            Event::IssueLoaded {
+                repo,
+                number,
+                title,
+                ..
+            } => self.err(&format!("◆ issue #{number} de {repo}: {}", clip(title))),
+            Event::BranchCreated {
+                name,
+                base,
+                existed,
+            } => self.err(&if *existed {
+                format!("◆ rama {name} (ya existía)")
+            } else {
+                format!("◆ rama {name} creada desde {base}")
+            }),
             Event::ModelRetry {
                 attempt,
                 error,

@@ -149,8 +149,9 @@ async fn command<B: Backend>(
             model,
             project,
             task,
+            issue,
         } => Some(
-            match session::create(state, workspace, model, project, task).await {
+            match session::create(state, workspace, model, project, task, issue).await {
                 Ok(session) => ServerMsg::SessionCreated { session },
                 Err(e) => error(&e),
             },

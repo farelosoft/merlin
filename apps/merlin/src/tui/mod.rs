@@ -126,6 +126,7 @@ fn create(client: &mut Client, workspace: &Path, model: Option<String>) -> Resul
         model,
         project: None,
         task: None,
+        issue: None,
     };
     match client.request(&msg)? {
         ServerMsg::SessionCreated { session } => Ok(session),

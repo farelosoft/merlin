@@ -266,7 +266,7 @@ async fn launch<B: Backend>(
         parent,
         prompt,
     };
-    session::open(state, workspace, parts, agent, Some(run)).await
+    session::open(state, workspace, parts, agent, Some(run), None).await
 }
 
 /// `PassFindings`: arma el mensaje con los hallazgos guardados de la

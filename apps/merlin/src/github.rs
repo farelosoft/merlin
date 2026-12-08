@@ -143,3 +143,27 @@ fn read_hidden(out: &mut impl Write, prompt: &str) -> Result<String> {
     read?;
     Ok(line)
 }
+
+/// Deja la carpeta lista para trabajar el issue `number` (ADR-0021 §7):
+/// limpia, en la rama del issue, con el issue leído. `{user}` es la cuenta de
+/// GitHub del token.
+pub fn start_issue(
+    workspace: &std::path::Path,
+    number: u64,
+    kind: Option<&str>,
+) -> Result<merlin_core::IssueStart> {
+    let home = config::home_dir();
+    let sandbox = NativeSandbox::new(SandboxConfig::new(workspace, home.as_deref()), home.clone())
+        .context("sandbox")?;
+    let tree = merlin_git::GitTree::new(Arc::new(sandbox));
+    let gh = GitHub::connect()
+        .map_err(|e| anyhow!("{e}. Conecta tu cuenta con `merlin github connect`"))?;
+    let user = pollster::block_on(gh.account())
+        .map_err(|e| anyhow!("GitHub no aceptó el token: {e}"))?
+        .login;
+    let profile = merlin_core::git_profile(workspace, home.as_deref())?;
+    pollster::block_on(merlin_core::start_from_issue(
+        &tree, &gh, &profile, &user, kind, number,
+    ))
+    .map_err(|e| anyhow!("{e}"))
+}
