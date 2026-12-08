@@ -326,6 +326,11 @@ pub struct FakeTree {
     pub branches: Mutex<Vec<String>>,
     pub current: Mutex<String>,
     pub origin: Option<RepoRef>,
+    /// Commits hechos: `(archivos, título, cuerpo)`. Se limpian los sucios
+    /// que entraron.
+    pub commits: Mutex<Vec<(Vec<String>, String, String)>>,
+    /// Si hay, el commit falla con este motivo (un hook que rechaza).
+    pub reject: Mutex<Option<String>>,
 }
 
 impl Default for FakeTree {
@@ -339,6 +344,8 @@ impl Default for FakeTree {
                 owner: "farelosoft".into(),
                 name: "merlin".into(),
             }),
+            commits: Mutex::default(),
+            reject: Mutex::default(),
         }
     }
 }
@@ -366,6 +373,23 @@ impl WorkingTree for FakeTree {
             name: name.to_owned(),
             base: base.to_owned(),
             existed,
+        })
+    }
+
+    async fn commit(&self, paths: &[String], title: &str, body: &str) -> Result<Commit, PortError> {
+        if let Some(why) = lock(&self.reject)?.clone() {
+            return Err(PortError::Invalid(why));
+        }
+        let mut dirty = lock(&self.dirty)?;
+        if !paths.iter().any(|p| dirty.contains(p)) {
+            return Err(PortError::Invalid("nada que agregar al commit".into()));
+        }
+        dirty.retain(|d| !paths.contains(d));
+        let mut commits = lock(&self.commits)?;
+        commits.push((paths.to_vec(), title.to_owned(), body.to_owned()));
+        Ok(Commit {
+            sha: format!("{:040x}", commits.len()),
+            files: paths.len(),
         })
     }
 

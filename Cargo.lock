@@ -666,6 +666,7 @@ dependencies = [
  "merlin-client",
  "merlin-core",
  "merlin-domain",
+ "merlin-flow",
  "merlin-git",
  "merlin-github",
  "merlin-model-gemini",
@@ -718,6 +719,19 @@ dependencies = [
  "serde_json",
  "thiserror",
  "ulid",
+]
+
+[[package]]
+name = "merlin-flow"
+version = "0.1.0"
+dependencies = [
+ "merlin-core",
+ "merlin-domain",
+ "merlin-ports",
+ "merlin-protocol",
+ "pollster",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -853,6 +867,7 @@ dependencies = [
  "merlin-client",
  "merlin-core",
  "merlin-domain",
+ "merlin-flow",
  "merlin-git",
  "merlin-github",
  "merlin-melba",

@@ -58,3 +58,36 @@ pr_body = ".merlin/plantillas/pr.md"   # o el texto en línea
 
 Por ahora la sección se escribe en el archivo; elegir una plantilla lista o
 describirla en palabras desde `merlin init` y la TUI llega con la HU #63.
+
+## Commits: `git.commit`
+
+El agente no hace commits con `git commit` por `shell`: usa la tool
+`git.commit`, que corre merlin (ADR-0021 §3).
+
+- **El modelo da** el tipo (de la lista), el `scope` (opcional), un resumen
+  de una línea y, si hace falta, el cuerpo.
+- **merlin arma el título** con `commit_title` de tu plantilla, poniendo el
+  número del issue si la sesión empezó desde uno, y lo valida. Con
+  `enforce = "block"` no hace el commit si algo no cumple y le dice al modelo
+  qué corregir; con `"warn"` lo hace y avisa.
+- **Qué archivos entran:** los que cambiaron durante la sesión. Lo que ya
+  estaba sin commit cuando empezó la sesión se queda fuera, salvo que el
+  agente lo haya editado con `fs.write` o `fs.edit`. Los borrados también
+  entran.
+- **Tus hooks de commit corren** (`pre-commit`, `commit-msg`…), dentro del
+  sandbox, sin red y sin el token de GitHub. Si uno rechaza el commit, el
+  agente ve el motivo y puede arreglarlo.
+- Está **permitido por defecto** (es local y se deshace con git). Si quieres
+  aprobar cada commit, agrega una regla en `merlin.toml`:
+
+  ```toml
+  [[permissions.rules]]
+  tool = "git.commit"
+  decision = "ask"
+  ```
+
+En la sesión queda el evento `Committed` con el sha, el título y cuántos
+archivos entraron. `shell` sigue pudiendo usar git en local.
+
+**Límite conocido:** la sesión tiene que abrirse en la raíz del repo; en una
+subcarpeta, las rutas de `git status` no coinciden con las del workspace.

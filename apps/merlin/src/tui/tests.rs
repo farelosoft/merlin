@@ -215,6 +215,10 @@ impl Backend for FakeBackend {
         "falso".into()
     }
 
+    fn tree(&self, _: &Path) -> Result<Self::Tree, String> {
+        Ok(merlin_ports::fakes::FakeTree::default())
+    }
+
     async fn issue_source(
         &self,
         _: &Path,

@@ -105,6 +105,10 @@ impl Backend for GatedBackend {
     type Issues = FakeIssues;
     type Tree = FakeTree;
 
+    fn tree(&self, _: &Path) -> Result<FakeTree, String> {
+        Ok(FakeTree::default())
+    }
+
     /// Issue #7 en memoria; la carpeta está «sucia» si el workspace tiene un
     /// `sucio.txt`.
     async fn issue_source(

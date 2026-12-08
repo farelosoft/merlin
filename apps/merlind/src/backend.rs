@@ -56,6 +56,10 @@ pub trait Backend: Send + Sync + 'static {
         store: &Arc<SqliteStore>,
     ) -> Result<Review<Self>, String>;
 
+    /// La carpeta de trabajo para el flujo de git (`git.commit`), con el
+    /// sandbox normal.
+    fn tree(&self, workspace: &Path) -> Result<Self::Tree, String>;
+
     /// El tracker, la carpeta (con el sandbox normal: crear la rama escribe
     /// en `.git`), la cuenta y el perfil git, para `NewSession { issue }`.
     fn issue_source(
@@ -148,6 +152,10 @@ impl Backend for GeminiBackend {
         workspace: &Path,
     ) -> impl Future<Output = Result<IssueSource<Self::Issues, Self::Tree>, String>> + Send {
         Self::github_source(workspace)
+    }
+
+    fn tree(&self, workspace: &Path) -> Result<Self::Tree, String> {
+        Ok(GitTree::new(Arc::new(sandbox(workspace, false)?)))
     }
 }
 

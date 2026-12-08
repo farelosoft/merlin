@@ -18,6 +18,7 @@ merlin-core.workspace = true
 merlin-domain.workspace = true
 merlin-git.workspace = true
 merlin-github.workspace = true
+merlin-flow.workspace = true
 merlin-melba.workspace = true
 merlin-model-gemini.workspace = true
 merlin-ports.workspace = true

@@ -18,6 +18,14 @@ pub struct BranchSwitch {
     pub existed: bool,
 }
 
+/// Un commit hecho por el harness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    pub sha: String,
+    /// Archivos que entraron.
+    pub files: usize,
+}
+
 pub trait WorkingTree: Send + Sync {
     /// Archivos con cambios o sin rastrear (rutas relativas). Vacío: limpia.
     fn dirty(&self) -> impl Future<Output = Result<Vec<String>, PortError>> + Send;
@@ -33,6 +41,16 @@ pub trait WorkingTree: Send + Sync {
         name: &str,
         base: &str,
     ) -> impl Future<Output = Result<BranchSwitch, PortError>> + Send;
+
+    /// Agrega `paths` (también borrados) al índice y hace el commit. Los
+    /// hooks de commit del repo corren, sin red y sin token. `Invalid` si no
+    /// se hizo (un hook lo rechazó, nada que agregar), con el motivo.
+    fn commit(
+        &self,
+        paths: &[String],
+        title: &str,
+        body: &str,
+    ) -> impl Future<Output = Result<Commit, PortError>> + Send;
 
     /// El repo del remoto `origin`, si es de un host conocido.
     fn origin(&self) -> impl Future<Output = Result<Option<RepoRef>, PortError>> + Send;
