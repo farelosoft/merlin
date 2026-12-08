@@ -739,6 +739,7 @@ name = "merlin-git"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "merlin-domain",
  "merlin-ports",
  "merlin-sandbox",
  "pollster",

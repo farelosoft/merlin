@@ -7,7 +7,7 @@ use merlin_core::{Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, Obse
 use merlin_domain::git_template::GitProfile;
 use merlin_domain::{PermissionPolicy, SessionId, TurnState, Usage};
 use merlin_flow::{Flow, SharedFlow, Tracked, with_flow};
-use merlin_ports::fakes::{FakeTree, MemEventStore, ScriptedModel, StepClock};
+use merlin_ports::fakes::{FakeCodeHost, FakeTree, MemEventStore, ScriptedModel, StepClock};
 use merlin_ports::{
     Content, ModelEvent, ModelResponse, ModelSink, PortError, StopReason, ToolContext, ToolOutput,
     ToolPort, ToolSpec,
@@ -78,8 +78,13 @@ fn el_commit_queda_en_la_sesion() {
     let tree = Arc::new(FakeTree::default());
     *tree.dirty.lock().expect("lock") = vec!["src/a.rs".into()];
     let flow = Flow::new(GitProfile::default(), None, Some(166), Vec::new()).shared();
-    let tools: Vec<Tracked<NoTool, FakeTree>> =
-        with_flow(Vec::new(), Arc::clone(&flow), Arc::clone(&tree)).expect("tools");
+    let tools: Vec<Tracked<NoTool, FakeTree, FakeCodeHost>> = with_flow(
+        Vec::new(),
+        Arc::clone(&flow),
+        Arc::clone(&tree),
+        Err("sin remoto".into()),
+    )
+    .expect("tools");
     assert_eq!(tools[0].spec().name, "git.commit");
     let model = ScriptedModel::new([
         Ok(respond(

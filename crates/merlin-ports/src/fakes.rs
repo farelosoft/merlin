@@ -331,6 +331,10 @@ pub struct FakeTree {
     pub commits: Mutex<Vec<(Vec<String>, String, String)>>,
     /// Si hay, el commit falla con este motivo (un hook que rechaza).
     pub reject: Mutex<Option<String>>,
+    /// Si hay, el hook `pre-push` rechaza con este motivo.
+    pub reject_push: Mutex<Option<String>>,
+    /// Pushes hechos: `(repo, rama, cabecera de auth)`.
+    pub pushes: Mutex<Vec<(String, String, String)>>,
 }
 
 impl Default for FakeTree {
@@ -346,6 +350,8 @@ impl Default for FakeTree {
             }),
             commits: Mutex::default(),
             reject: Mutex::default(),
+            reject_push: Mutex::default(),
+            pushes: Mutex::default(),
         }
     }
 }
@@ -391,6 +397,37 @@ impl WorkingTree for FakeTree {
             sha: format!("{:040x}", commits.len()),
             files: paths.len(),
         })
+    }
+
+    async fn current_branch(&self) -> Result<Option<String>, PortError> {
+        Ok(Some(lock(&self.current)?.clone()))
+    }
+
+    /// Los títulos de todos los commits hechos (la base no tiene ninguno).
+    async fn commit_titles(&self, _base: &str) -> Result<Vec<String>, PortError> {
+        Ok(lock(&self.commits)?.iter().map(|c| c.1.clone()).collect())
+    }
+
+    async fn pre_push(&self, _repo: &RepoRef) -> Result<(), PortError> {
+        match lock(&self.reject_push)?.clone() {
+            Some(why) => Err(PortError::Invalid(why)),
+            None => Ok(()),
+        }
+    }
+
+    async fn push(
+        &self,
+        repo: &RepoRef,
+        branch: &str,
+        auth: &GitAuth,
+    ) -> Result<String, PortError> {
+        let mut p = lock(&self.pushes)?;
+        p.push((
+            repo.to_string(),
+            branch.to_owned(),
+            auth.header().to_owned(),
+        ));
+        Ok(format!("{:040x}", lock(&self.commits)?.len()))
     }
 
     async fn origin(&self) -> Result<Option<RepoRef>, PortError> {

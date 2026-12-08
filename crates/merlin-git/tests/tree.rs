@@ -182,3 +182,51 @@ fn commit_agrega_cambios_y_borrados_y_corren_los_hooks() {
         Err(PortError::Invalid(_))
     ));
 }
+
+#[test]
+fn rama_titulos_y_pre_push_sin_token() {
+    let d = repo();
+    let p = d.path();
+    identity(p);
+    let t = tree(p);
+    let repo_ref = RepoRef {
+        owner: "farelosoft".into(),
+        name: "merlin".into(),
+    };
+    assert_eq!(
+        block_on(t.current_branch()).expect("rama").as_deref(),
+        Some("main")
+    );
+    block_on(t.switch_branch("yo/feat/1-x", "main")).expect("switch");
+    for (f, title) in [("b.txt", "feat: uno (#1)"), ("c.txt", "fix: dos (#1)")] {
+        std::fs::write(p.join(f), "x\n").expect("write");
+        block_on(t.commit(&[f.into()], title, "")).expect("commit");
+    }
+    assert_eq!(
+        block_on(t.commit_titles("main")).expect("titulos"),
+        ["feat: uno (#1)", "fix: dos (#1)"]
+    );
+    // Sin hook, pasa.
+    block_on(t.pre_push(&repo_ref)).expect("sin hook");
+    // El hook ve su entorno: ni token ni configuración de git extra.
+    std::fs::write(
+        p.join(".git/hooks/pre-push"),
+        "#!/bin/sh\nenv > hook-env.txt\ngit config -l >> hook-env.txt\necho 'tests rojos' >&2\nexit 1\n",
+    )
+    .expect("hook");
+    Command::new("chmod")
+        .args(["+x", ".git/hooks/pre-push"])
+        .current_dir(p)
+        .status()
+        .expect("chmod");
+    let e = block_on(t.pre_push(&repo_ref)).expect_err("rechaza");
+    assert!(
+        matches!(&e, PortError::Invalid(m) if m.contains("tests rojos")),
+        "{e}"
+    );
+    let env = std::fs::read_to_string(p.join("hook-env.txt")).expect("env");
+    assert!(
+        !env.contains("GIT_CONFIG_VALUE") && !env.to_lowercase().contains("extraheader"),
+        "{env}"
+    );
+}

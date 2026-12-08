@@ -85,3 +85,36 @@ El `{type}` de la rama sale de las etiquetas del issue (`bug` → `fix`,
 
 En la sesión quedan dos eventos: `IssueLoaded` (qué issue) y `BranchCreated`
 (qué rama y desde dónde).
+
+## Publicar: `pr.open`
+
+Cuando el trabajo está en commits (`git.commit`), el agente publica con la
+tool `pr.open`. El modelo da el tipo, el scope, el resumen y el cuerpo del
+PR según la plantilla; lo demás lo hace merlin, en este orden, y se detiene
+en el primer problema:
+
+1. **No empuja a la rama base** ni a `main` o `master`.
+2. **Valida** la rama, los títulos de todos los commits nuevos, el título y
+   el cuerpo del PR con la plantilla ([git.md](git.md)). Con
+   `enforce = "block"` no publica y le dice al modelo qué corregir.
+3. **Corre tu hook `pre-push`** (si hay) sin red y sin el token.
+4. **Empuja** con un comando fijo: `git push --no-verify <https del repo>
+   <rama>:<rama>`. Nunca forzado y sin flags del modelo. Va a la URL HTTPS
+   del repo aunque tu `origin` sea SSH, así que `origin/<rama>` no se
+   actualiza hasta tu próximo `git fetch`.
+5. **Abre el PR** o, si la rama ya tiene uno abierto, le suma el push sin
+   duplicarlo (el título y el cuerpo no cambian).
+
+**El token** solo llega al proceso `git push`, en su entorno
+(`GIT_CONFIG_*` con `http.extraHeader`): no queda en `.git/config`, no
+aparece en `ps` y ni los hooks ni `shell` lo ven.
+
+**Permisos:** el primer `pr.open` de la sesión pide tu aprobación (publica
+trabajo hacia otras personas). Los siguientes (más commits al mismo PR) no
+vuelven a preguntar. Una regla en `merlin.toml` puede exigir aprobar
+siempre.
+
+En la sesión quedan los eventos `Pushed` y `PullRequestOpened`.
+
+**Límite conocido:** el sandbox todavía no filtra la red por host, así que
+el `git push` corre con red completa, siempre hacia la URL fija de GitHub.

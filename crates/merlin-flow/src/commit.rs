@@ -116,7 +116,7 @@ pub(crate) async fn run<W: WorkingTree>(
 mod tests {
     use crate::{Flow, FlowKind, FlowTool, SharedFlow, Tracked, with_flow};
     use merlin_domain::git_template::{Enforce, GitProfile};
-    use merlin_ports::fakes::FakeTree;
+    use merlin_ports::fakes::{FakeCodeHost, FakeTree};
     use merlin_ports::{PortError, ToolContext, ToolOutput, ToolPort, ToolSpec};
     use merlin_protocol::Event;
     use pollster::block_on;
@@ -145,7 +145,13 @@ mod tests {
     }
 
     fn commit(flow: &SharedFlow, tree: &Arc<FakeTree>, args: &str) -> ToolOutput {
-        let t = FlowTool::new(FlowKind::Commit, Arc::clone(flow), Arc::clone(tree)).expect("tool");
+        let t: FlowTool<FakeTree, FakeCodeHost> = FlowTool::new(
+            FlowKind::Commit,
+            Arc::clone(flow),
+            Arc::clone(tree),
+            Err("sin remoto".into()),
+        )
+        .expect("tool");
         block_on(t.run(ctx(), args)).expect("run")
     }
 
@@ -235,7 +241,8 @@ mod tests {
         *tree.reject.lock().expect("lock") = Some("pre-commit: falló el lint".into());
         let o = commit(&flow, &tree, r#"{"type":"feat","summary":"x"}"#);
         assert!(o.is_error && o.head.contains("falló el lint"), "{}", o.head);
-        let t = FlowTool::new(FlowKind::Commit, flow, tree).expect("tool");
+        let t: FlowTool<FakeTree, FakeCodeHost> =
+            FlowTool::new(FlowKind::Commit, flow, tree, Err("sin remoto".into())).expect("tool");
         assert!(matches!(
             t.paths(r#"{"summary":"x"}"#),
             Err(PortError::Invalid(_))
@@ -272,9 +279,15 @@ mod tests {
             input_schema_json: "{}".into(),
             class: merlin_domain::PermissionClass::Write,
         };
-        let tools = with_flow(vec![Escribe(spec)], Arc::clone(&flow), tree).expect("tools");
+        let tools: Vec<Tracked<_, _, FakeCodeHost>> = with_flow(
+            vec![Escribe(spec)],
+            Arc::clone(&flow),
+            tree,
+            Err("sin remoto".into()),
+        )
+        .expect("tools");
         let names: Vec<&str> = tools.iter().map(|t| t.spec().name.as_str()).collect();
-        assert_eq!(names, ["fs.edit", "git.commit"]);
+        assert_eq!(names, ["fs.edit", "git.commit", "pr.open"]);
         assert!(matches!(tools.first(), Some(Tracked::Base(..))));
         block_on(tools[0].run(ctx(), "a.rs")).expect("run");
         assert_eq!(

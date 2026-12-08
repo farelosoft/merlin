@@ -210,6 +210,11 @@ impl Backend for FakeBackend {
     type Sandbox = merlin_sandbox::NativeSandbox;
     type Issues = merlin_ports::fakes::FakeIssues;
     type Tree = merlin_ports::fakes::FakeTree;
+    type Host = merlin_ports::fakes::FakeCodeHost;
+
+    fn remote(&self) -> Result<merlin_flow::Remote<Self::Host>, String> {
+        Err("sin GitHub en los tests".into())
+    }
 
     fn default_model(&self) -> String {
         "falso".into()

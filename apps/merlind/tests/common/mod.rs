@@ -104,6 +104,11 @@ impl Backend for GatedBackend {
     type Sandbox = NativeSandbox;
     type Issues = FakeIssues;
     type Tree = FakeTree;
+    type Host = merlin_ports::fakes::FakeCodeHost;
+
+    fn remote(&self) -> Result<merlin_flow::Remote<Self::Host>, String> {
+        Err("sin GitHub en los tests".into())
+    }
 
     fn tree(&self, _: &Path) -> Result<FakeTree, String> {
         Ok(FakeTree::default())

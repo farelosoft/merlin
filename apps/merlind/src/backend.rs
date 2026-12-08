@@ -3,10 +3,12 @@
 
 use merlin_domain::PermissionPolicy;
 use merlin_domain::git_template::GitProfile;
+use merlin_flow::Remote;
 use merlin_git::GitTree;
 use merlin_github::GitHub;
+use merlin_github::Token;
 use merlin_model_gemini::{ApiKey, GeminiModel};
-use merlin_ports::{IssueTracker, ModelPort, Sandbox, ToolPort, WorkingTree};
+use merlin_ports::{CodeHost, IssueTracker, ModelPort, Sandbox, ToolPort, WorkingTree};
 use merlin_sandbox::{NativeSandbox, SandboxConfig};
 use merlin_store::SqliteStore;
 use merlin_tools::{BuiltinTool, builtin_tools};
@@ -32,6 +34,8 @@ pub trait Backend: Send + Sync + 'static {
     type Sandbox: Sandbox + 'static;
     type Issues: IssueTracker + 'static;
     type Tree: WorkingTree + 'static;
+    /// Dónde se publica (`pr.open`).
+    type Host: CodeHost + 'static;
 
     /// Modelo cuando `NewSession` no trae uno.
     fn default_model(&self) -> String;
@@ -59,6 +63,9 @@ pub trait Backend: Send + Sync + 'static {
     /// La carpeta de trabajo para el flujo de git (`git.commit`), con el
     /// sandbox normal.
     fn tree(&self, workspace: &Path) -> Result<Self::Tree, String>;
+
+    /// El host y la auth del push; el error dice cómo conectarlo.
+    fn remote(&self) -> Result<Remote<Self::Host>, String>;
 
     /// El tracker, la carpeta (con el sandbox normal: crear la rama escribe
     /// en `.git`), la cuenta y el perfil git, para `NewSession { issue }`.
@@ -94,6 +101,7 @@ impl Backend for GeminiBackend {
     type Sandbox = NativeSandbox;
     type Issues = GitHub;
     type Tree = GitTree<NativeSandbox>;
+    type Host = GitHub;
 
     fn default_model(&self) -> String {
         std::env::var("MERLIN_MODEL")
@@ -156,6 +164,14 @@ impl Backend for GeminiBackend {
 
     fn tree(&self, workspace: &Path) -> Result<Self::Tree, String> {
         Ok(GitTree::new(Arc::new(sandbox(workspace, false)?)))
+    }
+
+    fn remote(&self) -> Result<Remote<GitHub>, String> {
+        let (token, _) = Token::load().map_err(|e| e.to_string())?;
+        Ok(Remote {
+            auth: token.git_auth(),
+            host: GitHub::new(merlin_github::http::UreqHttp::new(token)),
+        })
     }
 }
 

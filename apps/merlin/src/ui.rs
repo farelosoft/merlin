@@ -109,6 +109,19 @@ impl Observer for Terminal {
                 sha.get(..7).unwrap_or(sha),
                 clip(title)
             )),
+            Event::Pushed { branch, sha } => self.err(&format!(
+                "◆ push de {branch} ({})",
+                sha.get(..7).unwrap_or(sha)
+            )),
+            Event::PullRequestOpened {
+                number,
+                url,
+                updated,
+                ..
+            } => self.err(&format!(
+                "◆ PR #{number} {} · {url}",
+                if *updated { "actualizado" } else { "abierto" }
+            )),
             Event::ModelRetry {
                 attempt,
                 error,

@@ -5,6 +5,8 @@
 //! - `git.commit` (write, permitida por defecto): agrega los archivos de la
 //!   sesión y hace el commit con el título armado y validado con la
 //!   plantilla del proyecto (ADR-0015).
+//! - `pr.open` (write; pregunta la primera vez): valida, corre el `pre-push`
+//!   sin red ni token, empuja sin forzar y abre el PR o usa el que hay.
 //!
 //! El estado de la sesión vive en un [`Flow`] compartido: el perfil git, el
 //! issue, lo que estaba sucio al empezar, lo que escribieron `fs.write` y
@@ -12,16 +14,20 @@
 //! (`take_events`, como la revisión de Melba).
 
 mod commit;
+mod pr;
 
 use merlin_domain::PermissionClass;
 use merlin_domain::git_template::GitProfile;
-use merlin_ports::{PortError, ToolContext, ToolOutput, ToolPort, ToolSpec, WorkingTree};
+use merlin_ports::{
+    CodeHost, GitAuth, PortError, ToolContext, ToolOutput, ToolPort, ToolSpec, WorkingTree,
+};
 use merlin_protocol::Event;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const COMMIT: &str = "git.commit";
+pub const PR_OPEN: &str = "pr.open";
 
 /// Tools que escriben archivos: sus rutas entran al próximo commit.
 const WRITERS: &[&str] = &["fs.write", "fs.edit"];
@@ -39,6 +45,8 @@ pub struct Flow {
     /// Lo que escribieron las tools de la sesión.
     touched: BTreeSet<String>,
     events: Vec<Event>,
+    /// Ya hubo un `pr.open` en la sesión: la persona aceptó publicar.
+    pub(crate) published: bool,
 }
 
 pub type SharedFlow = Arc<Mutex<Flow>>;
@@ -57,6 +65,7 @@ impl Flow {
             baseline: baseline.into_iter().collect(),
             touched: BTreeSet::new(),
             events: Vec::new(),
+            published: false,
         }
     }
 
@@ -101,9 +110,26 @@ pub(crate) fn output(text: String, is_error: bool) -> ToolOutput {
     }
 }
 
+/// Dónde se publica: el host (PR) y la auth del push. Se arma al abrir la
+/// sesión; si no se pudo (sin token), `pr.open` dice cómo conectarlo.
+pub struct Remote<H> {
+    pub host: H,
+    pub auth: GitAuth,
+}
+
+impl<H> fmt::Debug for Remote<H> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Remote").finish_non_exhaustive()
+    }
+}
+
+/// El remoto o por qué no hay.
+pub type RemoteSlot<H> = Result<Arc<Remote<H>>, String>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowKind {
     Commit,
+    PrOpen,
 }
 
 impl FlowKind {
@@ -119,19 +145,29 @@ impl FlowKind {
                 input_schema_json: r#"{"type":"object","properties":{"type":{"type":"string"},"scope":{"type":"string"},"summary":{"type":"string","description":"Qué cambia, en una línea"},"body":{"type":"string"}},"required":["type","summary"],"additionalProperties":false}"#.into(),
                 class: PermissionClass::Write,
             },
+            FlowKind::PrOpen => ToolSpec {
+                name: PR_OPEN.into(),
+                description: format!(
+                    "Publica la rama y abre su PR (o suma el push al PR que ya existe; nunca lo duplica). Haz antes los commits con git.commit. Tú das el tipo, el scope (opcional), el resumen y el cuerpo del PR siguiendo esta plantilla:\n{}\nmerlin arma el título (`{}`), valida rama, commits, título y cuerpo, corre el pre-push del repo y empuja sin forzar. No empuja a la rama base.",
+                    profile.pr_body, profile.pr_title
+                ),
+                input_schema_json: r#"{"type":"object","properties":{"type":{"type":"string"},"scope":{"type":"string"},"summary":{"type":"string","description":"Qué cambia, en una línea"},"body":{"type":"string","description":"Cuerpo del PR según la plantilla"},"draft":{"type":"boolean"}},"required":["type","summary","body"],"additionalProperties":false}"#.into(),
+                class: PermissionClass::Write,
+            },
         }
     }
 }
 
 /// Una tool del flujo sobre el estado compartido.
-pub struct FlowTool<W> {
+pub struct FlowTool<W, H> {
     kind: FlowKind,
     spec: ToolSpec,
     flow: SharedFlow,
     tree: Arc<W>,
+    remote: RemoteSlot<H>,
 }
 
-impl<W> fmt::Debug for FlowTool<W> {
+impl<W, H> fmt::Debug for FlowTool<W, H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FlowTool")
             .field("name", &self.spec.name)
@@ -139,19 +175,25 @@ impl<W> fmt::Debug for FlowTool<W> {
     }
 }
 
-impl<W> FlowTool<W> {
-    pub fn new(kind: FlowKind, flow: SharedFlow, tree: Arc<W>) -> Result<Self, PortError> {
+impl<W, H> FlowTool<W, H> {
+    pub fn new(
+        kind: FlowKind,
+        flow: SharedFlow,
+        tree: Arc<W>,
+        remote: RemoteSlot<H>,
+    ) -> Result<Self, PortError> {
         let spec = kind.spec(&lock(&flow)?.profile);
         Ok(Self {
             kind,
             spec,
             flow,
             tree,
+            remote,
         })
     }
 }
 
-impl<W: WorkingTree> ToolPort for FlowTool<W> {
+impl<W: WorkingTree, H: CodeHost> ToolPort for FlowTool<W, H> {
     fn spec(&self) -> &ToolSpec {
         &self.spec
     }
@@ -159,6 +201,7 @@ impl<W: WorkingTree> ToolPort for FlowTool<W> {
     fn paths(&self, args_json: &str) -> Result<Vec<String>, PortError> {
         match self.kind {
             FlowKind::Commit => commit::parse(args_json).map(|_| Vec::new()),
+            FlowKind::PrOpen => pr::parse(args_json).map(|_| Vec::new()),
         }
     }
 
@@ -167,20 +210,29 @@ impl<W: WorkingTree> ToolPort for FlowTool<W> {
             FlowKind::Commit => {
                 commit::run(&self.flow, &*self.tree, commit::parse(args_json)?).await
             }
+            FlowKind::PrOpen => {
+                pr::run(&self.flow, &*self.tree, &self.remote, pr::parse(args_json)?).await
+            }
         }
+    }
+
+    /// Después del primer `pr.open` aprobado de la sesión, los siguientes
+    /// (más commits al mismo PR) no preguntan (ADR-0021 §5).
+    fn granted(&self, _: &str) -> bool {
+        self.kind == FlowKind::PrOpen && self.flow.lock().is_ok_and(|f| f.published)
     }
 }
 
 /// Las tools de una sesión con flujo: las de siempre (anotando lo que
 /// escriben) más las del flujo.
-pub enum Tracked<T, W> {
+pub enum Tracked<T, W, H> {
     Base(T, SharedFlow),
-    Flow(FlowTool<W>),
+    Flow(FlowTool<W, H>),
     /// Sin flujo (una revisión, una carpeta que no es un repo).
     Plain(T),
 }
 
-impl<T: fmt::Debug, W> fmt::Debug for Tracked<T, W> {
+impl<T: fmt::Debug, W, H> fmt::Debug for Tracked<T, W, H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Tracked::Base(t, _) | Tracked::Plain(t) => t.fmt(f),
@@ -189,21 +241,33 @@ impl<T: fmt::Debug, W> fmt::Debug for Tracked<T, W> {
     }
 }
 
-/// `base` más las tools del flujo sobre `flow` y `tree`.
-pub fn with_flow<T, W>(
+/// `base` más las tools del flujo sobre `flow`, `tree` y `remote`.
+pub fn with_flow<T, W, H>(
     base: Vec<T>,
     flow: SharedFlow,
     tree: Arc<W>,
-) -> Result<Vec<Tracked<T, W>>, PortError> {
-    let mut out: Vec<Tracked<T, W>> = base
+    remote: RemoteSlot<H>,
+) -> Result<Vec<Tracked<T, W, H>>, PortError> {
+    let mut out: Vec<Tracked<T, W, H>> = base
         .into_iter()
         .map(|t| Tracked::Base(t, Arc::clone(&flow)))
         .collect();
-    out.push(Tracked::Flow(FlowTool::new(FlowKind::Commit, flow, tree)?));
+    out.push(Tracked::Flow(FlowTool::new(
+        FlowKind::Commit,
+        Arc::clone(&flow),
+        Arc::clone(&tree),
+        remote.clone(),
+    )?));
+    out.push(Tracked::Flow(FlowTool::new(
+        FlowKind::PrOpen,
+        flow,
+        tree,
+        remote,
+    )?));
     Ok(out)
 }
 
-impl<T: ToolPort, W: WorkingTree> ToolPort for Tracked<T, W> {
+impl<T: ToolPort, W: WorkingTree, H: CodeHost> ToolPort for Tracked<T, W, H> {
     fn spec(&self) -> &ToolSpec {
         match self {
             Tracked::Base(t, _) | Tracked::Plain(t) => t.spec(),
@@ -215,6 +279,13 @@ impl<T: ToolPort, W: WorkingTree> ToolPort for Tracked<T, W> {
         match self {
             Tracked::Base(t, _) | Tracked::Plain(t) => t.paths(args_json),
             Tracked::Flow(t) => t.paths(args_json),
+        }
+    }
+
+    fn granted(&self, args_json: &str) -> bool {
+        match self {
+            Tracked::Base(t, _) | Tracked::Plain(t) => t.granted(args_json),
+            Tracked::Flow(t) => t.granted(args_json),
         }
     }
 
@@ -231,5 +302,32 @@ impl<T: ToolPort, W: WorkingTree> ToolPort for Tracked<T, W> {
             Tracked::Flow(t) => t.run(ctx, args_json).await,
             Tracked::Plain(t) => t.run(ctx, args_json).await,
         }
+    }
+}
+
+/// Host para un merlin sin conector de GitHub: nunca se llega a usar, porque
+/// el [`RemoteSlot`] ya dice por qué no hay remoto.
+#[derive(Debug, Default)]
+pub struct NoHost;
+
+impl CodeHost for NoHost {
+    async fn push(&self, _: &merlin_ports::RepoRef, _: &str) -> Result<String, PortError> {
+        Err(PortError::Invalid("sin conector de GitHub".into()))
+    }
+
+    async fn open_pull_request(
+        &self,
+        _: &merlin_ports::RepoRef,
+        _: &merlin_ports::NewPullRequest,
+    ) -> Result<merlin_ports::PullRequest, PortError> {
+        Err(PortError::Invalid("sin conector de GitHub".into()))
+    }
+
+    async fn find_pull_request(
+        &self,
+        _: &merlin_ports::RepoRef,
+        _: &str,
+    ) -> Result<Option<merlin_ports::PullRequest>, PortError> {
+        Err(PortError::Invalid("sin conector de GitHub".into()))
     }
 }

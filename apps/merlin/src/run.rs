@@ -66,8 +66,8 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
         ),
         Err(_) => None,
     };
-    let tools: Vec<Tracked<_, _>> = match &flow {
-        Some(f) => with_flow(base, Arc::clone(f), tree)?,
+    let tools: Vec<Tracked<_, _, _>> = match &flow {
+        Some(f) => with_flow(base, Arc::clone(f), tree, crate::github::remote())?,
         None => base.into_iter().map(Tracked::Plain).collect(),
     };
     let prompt = match &start {

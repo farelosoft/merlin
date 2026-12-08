@@ -316,6 +316,21 @@ pub enum Event {
         #[serde(default)]
         files: u32,
     },
+    /// El harness empujó la rama con `pr.open` (nunca forzado).
+    Pushed {
+        branch: String,
+        sha: String,
+    },
+    /// `pr.open` abrió el PR o, con `updated`, encontró el que ya había y le
+    /// sumó el push.
+    PullRequestOpened {
+        number: u64,
+        url: String,
+        #[serde(default)]
+        draft: bool,
+        #[serde(default)]
+        updated: bool,
+    },
 }
 
 /// De qué es un aviso de gasto.
@@ -351,6 +366,8 @@ impl Event {
             Event::IssueLoaded { .. } => "IssueLoaded",
             Event::BranchCreated { .. } => "BranchCreated",
             Event::Committed { .. } => "Committed",
+            Event::Pushed { .. } => "Pushed",
+            Event::PullRequestOpened { .. } => "PullRequestOpened",
         }
     }
 

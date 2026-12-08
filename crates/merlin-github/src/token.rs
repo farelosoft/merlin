@@ -58,6 +58,13 @@ impl Token {
         &self.0
     }
 
+    /// La cabecera para `git push` por HTTPS (la que usa GitHub Actions):
+    /// `basic` con `x-access-token:<token>` en base64.
+    pub fn git_auth(&self) -> merlin_ports::GitAuth {
+        let pair = format!("x-access-token:{}", self.0);
+        merlin_ports::GitAuth::new(format!("AUTHORIZATION: basic {}", base64(pair.as_bytes())))
+    }
+
     /// `GITHUB_TOKEN` o el llavero. `Unauthorized` con la forma de
     /// conectarlo si no hay ninguno.
     pub fn load() -> Result<(Self, Source), PortError> {
@@ -204,6 +211,28 @@ fn keychain_write(token: &str) -> Result<(), PortError> {
     }
 }
 
+/// Base64 estándar con relleno (RFC 4648), sin dependencias.
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for (i, shift) in [18u32, 12, 6, 0].into_iter().enumerate() {
+            if i <= chunk.len() {
+                out.push(char::from(A[((n >> shift) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +261,23 @@ mod tests {
             let line = format!("Authorization: Bearer {t}");
             assert!(!merlin_domain::redact(&line).contains(t), "{t}");
         }
+    }
+
+    #[test]
+    fn base64_y_cabecera_de_git() {
+        for (raw, enc) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("x-access-token:abc", "eC1hY2Nlc3MtdG9rZW46YWJj"),
+        ] {
+            assert_eq!(base64(raw.as_bytes()), enc, "{raw}");
+        }
+        let t = Token::new("ghp_aaaaaaaaaaaaaaaaaaaaaaaa").expect("token");
+        let a = t.git_auth();
+        assert!(a.header().starts_with("AUTHORIZATION: basic "));
+        assert!(!format!("{a:?}").contains("ghp_"));
     }
 }
