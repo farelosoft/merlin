@@ -10,6 +10,7 @@ Mapa de qué documento responde qué pregunta. Si dos documentos se contradicen,
 | Registro rápido de decisiones (una línea cada una) | [`decisions.md`](decisions.md) | Bitácora |
 | ¿Qué dolores reales de los devs ataca merlin? | [`design/pains-and-opportunities.md`](design/pains-and-opportunities.md) | Spike |
 | ¿Cómo se usa merlin? | [`guia/`](guia/) | Guía de uso |
+| ¿Cómo gastar menos tokens sin perder precisión? | [`design/economia-de-tokens.md`](design/economia-de-tokens.md) | Spike #178 (documento vivo) |
 | Visión a largo plazo de cada tema | [`design/`](design/) | Diseño exploratorio |
 
 ## Glosario corto
