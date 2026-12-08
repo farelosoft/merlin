@@ -26,7 +26,7 @@ fn read_until(c: &mut Client, stop: impl Fn(&Event) -> bool) -> Vec<Event> {
                     return got;
                 }
             }
-            ServerMsg::Delta { .. } => {}
+            ServerMsg::Delta { .. } | ServerMsg::Spend { .. } => {}
             other => panic!("mensaje inesperado: {other:?}"),
         }
     }

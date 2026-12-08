@@ -148,6 +148,7 @@ eventos de la sesión, así que al reabrir una sesión se ve igual.
 | --- | --- |
 | Estado | `● pensando` (esperando al modelo), `◆ esperando aprobación`, `● corriendo tools`, `⏸ en espera` (ya trabajan todos los agentes permitidos, ver [configuracion.md](configuracion.md)), `○ listo`, `○ cancelado` o `✗ falló`. |
 | Paso y tiempo | En qué llamada al modelo va el turno, cuánto lleva y cuánto tardó la última respuesta del modelo. |
+| Gasto | Lo gastado en la sesión en US$ (`US$ —` hasta la primera respuesta; `+ N sin precio` si hay llamadas sin precio). Ver [monitor.md](monitor.md). |
 | Tokens | Del turno y de toda la sesión: entrada (con el % que salió de la caché, más barato) y salida. |
 | Ventana | Cuánto de la ventana de trabajo ocupa el contexto (`ventana 34 % de 200,0k`); al 85 % el turno se detiene. Ver [configuracion.md](configuracion.md). |
 | Conexión | `conectado`, `atrasado, poniéndose al día` (la TUI se quedó atrás y está recuperando eventos) o `desconectado`. |

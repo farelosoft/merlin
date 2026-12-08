@@ -15,5 +15,7 @@
 mod error;
 mod schema;
 mod store;
+mod usage;
 
-pub use store::SqliteStore;
+pub use store::{Monitor, SqliteStore};
+pub use usage::{GroupBy, StepRow, UsageDb, UsageRow};

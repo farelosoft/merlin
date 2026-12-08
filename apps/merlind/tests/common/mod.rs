@@ -259,6 +259,8 @@ pub fn read_turn(c: &mut Client, seen: &mut Seen) {
                 }
             }
             ServerMsg::Delta { .. } => seen.deltas += 1,
+            // El costo en vivo (ADR-0019) no se cuenta como evento.
+            ServerMsg::Spend { .. } => {}
             ServerMsg::Lagged { last, .. } => {
                 seen.lagged = Some(last);
                 return;
@@ -292,6 +294,9 @@ pub const TOOL: &str = "escribir";
 /// contexto de 180k tokens: pasa el 85 % de la ventana de trabajo por
 /// defecto (200k) y el turno se pausa.
 pub const LLENA: &str = "llena el contexto";
+/// Mensaje que hace que el modelo responda "listo" gastando tokens (para el
+/// monitor).
+pub const GASTA: &str = "gasta tokens";
 
 fn tool_step(req: &ModelRequest) -> Option<ModelResponse> {
     let last = req.messages.last()?;
@@ -299,6 +304,25 @@ fn tool_step(req: &ModelRequest) -> Option<ModelResponse> {
         .content
         .iter()
         .any(|c| matches!(c, Content::Text { text, .. } if text == LLENA));
+    let spends = last
+        .content
+        .iter()
+        .any(|c| matches!(c, Content::Text { text, .. } if text == GASTA));
+    if spends {
+        return Some(ModelResponse {
+            content: vec![Content::Text {
+                text: "listo".into(),
+                signature: None,
+            }],
+            stop: StopReason::EndTurn,
+            usage: Usage {
+                input: 1_000,
+                output: 100,
+                cache_read: 1_000,
+                cache_write: 0,
+            },
+        });
+    }
     if full {
         return Some(ModelResponse {
             content: vec![Content::ToolUse {

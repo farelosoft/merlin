@@ -50,6 +50,10 @@ enum WriteJob {
         value: String,
         reply: Reply<()>,
     },
+    AddPrice {
+        entry: merlin_domain::PriceEntry,
+        reply: Reply<()>,
+    },
 }
 
 enum ReadJob {
@@ -76,12 +80,29 @@ enum ReadJob {
         since: i64,
         reply: Reply<Vec<Vec<u8>>>,
     },
+    Spend {
+        session: Option<String>,
+        since: u64,
+        reply: Reply<Monitor>,
+    },
     GetArtifact {
         id: i64,
         offset: usize,
         len: usize,
         reply: Reply<Option<ArtifactChunk>>,
     },
+}
+
+/// Lo que el daemon necesita para el costo en vivo.
+#[derive(Debug, Clone, Default)]
+pub struct Monitor {
+    pub book: merlin_domain::PriceBook,
+    /// Comienzo del día local (ms Unix).
+    pub today: u64,
+    pub spent: merlin_domain::Spend,
+    pub usage: merlin_domain::Usage,
+    /// Modelos usados sin ningún precio (`proveedor`, `modelo`).
+    pub unpriced: Vec<(String, String)>,
 }
 
 /// Event store sobre SQLite en modo WAL. Ver la documentación del crate.
@@ -102,6 +123,32 @@ impl SqliteStore {
         let (reply, rx) = oneshot::channel();
         let since = i64::try_from(since.0).unwrap_or(i64::MAX);
         submit(self.reads.as_ref(), ReadJob::TurnsSince { since, reply })?;
+        answer(rx).await
+    }
+
+    /// Para el monitor en vivo (ADR-0019 §6): los precios, el comienzo del
+    /// día local y lo gastado desde `since` en `session` (o en todas).
+    pub async fn spend(
+        &self,
+        session: Option<SessionId>,
+        since: UnixMillis,
+    ) -> Result<Monitor, PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(
+            self.reads.as_ref(),
+            ReadJob::Spend {
+                session: session.map(|s| s.to_string()),
+                since: since.0,
+                reply,
+            },
+        )?;
+        answer(rx).await
+    }
+
+    /// Agrega una versión de precio (nunca sobrescribe).
+    pub async fn add_price(&self, entry: merlin_domain::PriceEntry) -> Result<(), PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(self.writes.as_ref(), WriteJob::AddPrice { entry, reply })?;
         answer(rx).await
     }
 
@@ -420,6 +467,9 @@ fn writer_loop(mut conn: Connection, jobs: Receiver<WriteJob>) {
             WriteJob::AddProject { root, reply } => {
                 let _ = reply.send(add_project(&mut conn, &root));
             }
+            WriteJob::AddPrice { entry, reply } => {
+                let _ = reply.send(crate::usage::add_price(&conn, &entry));
+            }
             WriteJob::SetConfig { key, value, reply } => {
                 let _ = reply.send(
                     conn.prepare_cached(
@@ -467,6 +517,24 @@ fn reader_loop(conn: Connection, jobs: Arc<Mutex<Receiver<ReadJob>>>) {
             }
             ReadJob::Projects { reply } => {
                 let _ = reply.send(projects(&conn));
+            }
+            ReadJob::Spend {
+                session,
+                since,
+                reply,
+            } => {
+                let _ = reply.send((|| {
+                    let book = crate::usage::price_book(&conn)?;
+                    let (spent, usage) =
+                        crate::usage::spend(&conn, &book, session.as_deref(), since)?;
+                    Ok(Monitor {
+                        today: crate::usage::today_start(&conn)?,
+                        unpriced: crate::usage::unpriced_models(&conn)?,
+                        book,
+                        spent,
+                        usage,
+                    })
+                })());
             }
             ReadJob::TurnsSince { since, reply } => {
                 let _ = reply.send(
@@ -525,6 +593,7 @@ fn append(
         return to_offset(last);
     }
     let mut offset = last;
+    let mut started = None;
     {
         let mut insert = tx
             .prepare_cached(
@@ -539,6 +608,11 @@ fn append(
             insert
                 .execute(params![session, offset, ts, kind, payload])
                 .map_err(db)?;
+            match kind.as_str() {
+                "ModelResponded" => project_usage(&tx, session, offset, ts, payload)?,
+                "SessionStarted" => started = Some(payload),
+                _ => {}
+            }
         }
     }
     tx.prepare_cached(
@@ -549,8 +623,89 @@ fn append(
     )
     .and_then(|mut st| st.execute(params![session, offset]))
     .map_err(db)?;
+    if let Some(payload) = started {
+        project_session(&tx, session, ts, payload)?;
+    }
     tx.commit().map_err(db)?;
     to_offset(offset)
+}
+
+/// Lo que la fila de uso toma de un `ModelResponded`. Se lee en Rust en
+/// una pasada (el resto del payload se salta sin copiarlo): `json_extract`
+/// parseaba el JSON una vez por campo y costaba un 20 % del append.
+#[derive(Default, serde::Deserialize)]
+struct UsageFields {
+    #[serde(default)]
+    usage: Usage,
+    latency_ms: Option<i64>,
+    ttft_ms: Option<i64>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct Usage {
+    #[serde(default)]
+    input: i64,
+    #[serde(default)]
+    output: i64,
+    #[serde(default)]
+    cache_read: i64,
+    #[serde(default)]
+    cache_write: i64,
+}
+
+/// La fila de uso de un `ModelResponded` (ADR-0019), en la misma
+/// transacción que el evento. Un payload ilegible o sin `usage` da ceros:
+/// el evento ya se guardó y la fila queda marcada `no_usage`.
+fn project_usage(
+    tx: &Connection,
+    session: &str,
+    offset: i64,
+    ts: i64,
+    payload: &[u8],
+) -> Result<(), PortError> {
+    let f: UsageFields = serde_json::from_slice(payload).unwrap_or_default();
+    tx.prepare_cached(
+        "INSERT OR IGNORE INTO usage_events
+            (session_id, event_offset, ts, input, output, cache_read, cache_write, latency_ms, ttft_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )
+    .and_then(|mut st| {
+        st.execute(params![
+            session,
+            offset,
+            ts,
+            f.usage.input,
+            f.usage.output,
+            f.usage.cache_read,
+            f.usage.cache_write,
+            f.latency_ms,
+            f.ttft_ms
+        ])
+    })
+    .map_err(db)?;
+    Ok(())
+}
+
+/// Proveedor, modelo, proyecto y rol de la sesión, de su `SessionStarted`.
+fn project_session(
+    tx: &Connection,
+    session: &str,
+    ts: i64,
+    payload: &[u8],
+) -> Result<(), PortError> {
+    tx.prepare_cached(
+        "UPDATE sessions SET
+            provider = json_extract(j, '$.provider'),
+            model = json_extract(j, '$.model'),
+            project = json_extract(j, '$.project'),
+            role = COALESCE(json_extract(j, '$.role'), 'agent'),
+            started_ts = ?2
+         FROM (SELECT CAST(?3 AS TEXT) AS j)
+         WHERE session_id = ?1",
+    )
+    .and_then(|mut st| st.execute(params![session, ts, payload]))
+    .map_err(db)?;
+    Ok(())
 }
 
 fn read(

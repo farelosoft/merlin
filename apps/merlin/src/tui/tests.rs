@@ -404,6 +404,8 @@ fn seeded_turn(n: u32) -> Vec<Event> {
             cache_write: 0,
         },
         parts: None,
+        latency_ms: None,
+        ttft_ms: None,
     };
     vec![
         Event::TurnStarted {
@@ -761,7 +763,10 @@ fn si_el_daemon_se_cae_reconecta_y_el_turno_abierto_queda_interrumpido() {
         assert!(extra < 10, "la conexión debía cortarse");
     }
     a.on_disconnected("el daemon cerró la conexión");
-    assert!(text_of(&screen(&mut a, 220, 8)).contains("desconectado, reconectando…"));
+    {
+        let s = text_of(&screen(&mut a, 220, 8));
+        assert!(s.contains("desconectado, reconectando…"), "{s}");
+    }
 
     // Reintenta solo hasta que hay daemon otra vez.
     let home = d.home.path().to_owned();

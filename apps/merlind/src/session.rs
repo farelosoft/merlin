@@ -310,6 +310,9 @@ pub async fn open<B: Backend>(
         review: review.as_ref().map(|r| Arc::clone(&r.review)),
         writes: HashSet::new(),
         wrote: false,
+        monitor: Arc::clone(&state.monitor),
+        spend: crate::monitor::SessionSpend::default(),
+        warnings: Vec::new(),
     };
     let deps = AgentDeps {
         model: port,
@@ -407,6 +410,10 @@ async fn run<B: Backend>(
                 }
             }
         };
+        // Precios y umbrales al día (`merlin prices set` no pasa por el
+        // daemon). Después de tomar el lugar: así no se altera el orden en
+        // que los turnos esperan.
+        crate::monitor::refresh(&state.store, &state.monitor).await;
         // Solo cuenta un `Cancel`: si el botón se suelta sin pulsar, se
         // espera para siempre.
         let cancelled = async {
@@ -465,10 +472,14 @@ async fn finish_review<B: Backend>(
     parent: Option<SessionId>,
     state: &State<B>,
 ) -> Result<(), String> {
-    let finished = obs
-        .review
-        .as_ref()
-        .and_then(|r| r.lock().unwrap_or_else(PoisonError::into_inner).finish());
+    // El costo de la revisión, si todas sus llamadas tienen precio.
+    let spent = obs.spend.spent;
+    let cost = (spent.unpriced == 0).then_some(spent.cost.0);
+    let finished = obs.review.as_ref().and_then(|r| {
+        let mut r = r.lock().unwrap_or_else(PoisonError::into_inner);
+        r.set_cost(cost);
+        r.finish()
+    });
     agent.flush(obs).await.map_err(|e| e.to_string())?;
     let (Some(parent), Some(mut ev)) = (parent, finished) else {
         return Ok(());
@@ -551,6 +562,12 @@ struct HubObserver {
     writes: HashSet<ToolCallId>,
     /// El turno escribió algo con éxito.
     wrote: bool,
+    /// Precios, gasto del día y umbrales, compartidos (ADR-0019).
+    monitor: crate::monitor::Shared,
+    /// Lo gastado en esta sesión.
+    spend: crate::monitor::SessionSpend,
+    /// Avisos de gasto por guardar.
+    warnings: Vec<Event>,
 }
 
 impl HubObserver {
@@ -562,6 +579,27 @@ impl HubObserver {
 }
 
 impl HubObserver {
+    /// Suma el costo de un paso del modelo, lo manda en vivo y deja los
+    /// avisos de gasto que correspondan (ADR-0019 §6 y §7).
+    fn on_spend(&mut self, usage: merlin_domain::Usage, ts: u64) {
+        let (cost, day_warning, limit) = {
+            let mut m = self.monitor.lock().unwrap_or_else(PoisonError::into_inner);
+            let cost = m.cost(&self.spend.provider, &self.spend.model, ts, &usage);
+            let day = m.add_to_day(ts, cost);
+            (cost, day, m.session_limit())
+        };
+        if let Some(w) = self.spend.add(cost, usage, limit) {
+            self.warnings.push(w);
+        }
+        self.warnings.extend(day_warning);
+        self.publish(ServerMsg::Spend {
+            session: self.session,
+            cost_micro_usd: self.spend.spent.cost.0,
+            unpriced: self.spend.spent.unpriced,
+            cache_pct: self.spend.cache_pct(),
+        });
+    }
+
     /// Descarta la aprobación pendiente, si quedó una: responderla ahora es
     /// un error, no un envío a un turno que ya no existe.
     fn forget_pending(&self) {
@@ -591,11 +629,13 @@ impl HubObserver {
 
 impl Observer for HubObserver {
     fn take_extra(&mut self) -> Vec<Event> {
-        self.review.as_ref().map_or_else(Vec::new, |r| {
+        let mut out = self.review.as_ref().map_or_else(Vec::new, |r| {
             r.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take_events()
-        })
+        });
+        out.append(&mut self.warnings);
+        out
     }
 
     fn on_stored(&mut self, ev: &Event, stored: Stored<'_>) {
@@ -617,6 +657,13 @@ impl Observer for HubObserver {
             }
         }
         match ev {
+            Event::SessionStarted {
+                provider, model, ..
+            } => {
+                self.spend.provider.clone_from(provider);
+                self.spend.model.clone_from(model);
+            }
+            Event::ModelResponded { usage, .. } => self.on_spend(*usage, stored.ts.0),
             Event::ToolCallProposed {
                 call,
                 class: PermissionClass::Write,

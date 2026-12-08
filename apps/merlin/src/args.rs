@@ -12,6 +12,10 @@ pub const USAGE: &str = "uso:
   merlin project add <ruta>        registra el repo git que contiene <ruta>
   merlin project list              lista los proyectos registrados
   merlin project rm <nombre>       quita un proyecto del registro (sus sesiones quedan)
+  merlin usage [opciones]          consumo y costo por día, sesión, proyecto, modelo o rol
+  merlin prices                    precios vigentes y modelos usados sin precio
+  merlin prices set <proveedor> <modelo> --input <US$> --output <US$> [opciones]
+                                   agrega una versión de precio (US$ por millón de tokens)
   merlin config                    muestra la configuración global
   merlin config set <opción> <valor>  la cambia (se aplica sin reiniciar)
   merlin --version
@@ -30,6 +34,18 @@ opciones de melba:
   --session <id>      sesión de origen: recibe el veredicto
   --json              hallazgos en JSON
   sale con 0 sin hallazgos, 1 si rechaza, 2 con observaciones y 3 si no pudo revisar
+
+opciones de usage:
+  --today | --week | --month | --since <AAAA-MM-DD>   período (por defecto, 7 días)
+  --by day|session|project|model|role                 agrupación (por defecto, day)
+  --session <id>      detalle por paso de una sesión
+  --rebuild           rehace el consumo desde los eventos
+  --json              en JSON
+
+opciones de prices set:
+  --cache-read <US$>  --cache-write <US$>   (por defecto, 0 y el de entrada)
+  --from <AAAA-MM-DD> vale desde esa fecha (por defecto, hoy)
+  --above <tokens>    tramo: para entradas de al menos esos tokens
 ";
 
 pub const DEFAULT_MODEL: &str = "gemini-4-hydrogen";
@@ -44,6 +60,33 @@ pub enum Command {
     Project(ProjectCmd),
     Config(Option<(String, String)>),
     Melba(MelbaOpts),
+    Usage(UsageOpts),
+    Prices(Option<PriceSet>),
+}
+
+/// `merlin usage …`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageOpts {
+    /// Días hacia atrás desde hoy (0 = hoy); `None` con `since`.
+    pub days: Option<u32>,
+    pub since: Option<String>,
+    pub by: String,
+    pub session: Option<SessionId>,
+    pub rebuild: bool,
+    pub json: bool,
+}
+
+/// `merlin prices set …`: los montos tal como se escribieron.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PriceSet {
+    pub provider: String,
+    pub model: String,
+    pub input: String,
+    pub output: String,
+    pub cache_read: Option<String>,
+    pub cache_write: Option<String>,
+    pub from: Option<String>,
+    pub above: Option<u64>,
 }
 
 /// `merlin melba …`.
@@ -92,6 +135,8 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         },
         Some("project") => parse_project(it).map(Command::Project),
         Some("melba") => parse_melba(it).map(Command::Melba),
+        Some("usage") => parse_usage(it).map(Command::Usage),
+        Some("prices") => parse_prices(it).map(Command::Prices),
         Some("config") => {
             let rest: Vec<&String> = it.collect();
             match rest.as_slice() {
@@ -104,6 +149,92 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         }
         Some(other) => Err(format!("comando desconocido: {other}")),
     }
+}
+
+fn parse_usage<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<UsageOpts, String> {
+    let mut o = UsageOpts {
+        days: Some(6),
+        by: "day".into(),
+        ..UsageOpts::default()
+    };
+    while let Some(a) = it.next() {
+        let mut value = |flag: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{flag} necesita un valor"))
+        };
+        match a.as_str() {
+            "--today" => o.days = Some(0),
+            "--week" => o.days = Some(6),
+            "--month" => o.days = Some(29),
+            "--since" => {
+                o.since = Some(value("--since")?);
+                o.days = None;
+            }
+            "--by" => {
+                let by = value("--by")?;
+                if !["day", "session", "project", "model", "role"].contains(&by.as_str()) {
+                    return Err(format!(
+                        "--by {by}: se espera day, session, project, model o role"
+                    ));
+                }
+                o.by = by;
+            }
+            "--session" => {
+                let id = value("--session")?;
+                o.session = Some(
+                    id.parse()
+                        .map_err(|_| format!("id de sesión inválido: {id}"))?,
+                );
+            }
+            "--rebuild" => o.rebuild = true,
+            "--json" => o.json = true,
+            other => return Err(format!("usage: opción desconocida: {other}")),
+        }
+    }
+    Ok(o)
+}
+
+fn parse_prices<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Option<PriceSet>, String> {
+    match it.next().map(String::as_str) {
+        None => return Ok(None),
+        Some("set") => {}
+        Some(other) => return Err(format!("prices: subcomando desconocido: {other}")),
+    }
+    let (Some(provider), Some(model)) = (it.next(), it.next()) else {
+        return Err(
+            "uso: merlin prices set <proveedor> <modelo> --input <US$> --output <US$>".into(),
+        );
+    };
+    let mut p = PriceSet {
+        provider: provider.clone(),
+        model: model.clone(),
+        ..PriceSet::default()
+    };
+    while let Some(a) = it.next() {
+        let v = it
+            .next()
+            .cloned()
+            .ok_or_else(|| format!("{a} necesita un valor"))?;
+        match a.as_str() {
+            "--input" => p.input = v,
+            "--output" => p.output = v,
+            "--cache-read" => p.cache_read = Some(v),
+            "--cache-write" => p.cache_write = Some(v),
+            "--from" => p.from = Some(v),
+            "--above" => {
+                p.above = Some(
+                    v.parse()
+                        .map_err(|_| format!("--above {v}: se espera un número de tokens"))?,
+                )
+            }
+            other => return Err(format!("prices set: opción desconocida: {other}")),
+        }
+    }
+    if p.input.is_empty() || p.output.is_empty() {
+        return Err("prices set necesita --input y --output (US$ por millón de tokens)".into());
+    }
+    Ok(Some(p))
 }
 
 fn parse_project<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<ProjectCmd, String> {
@@ -365,5 +496,42 @@ mod tests {
         assert!(p(&["run", "--max-steps", "0", "x"]).is_err());
         assert!(p(&["run", "--max-steps", "muchos", "x"]).is_err());
         assert!(p(&["run", "--rapido", "x"]).is_err());
+    }
+    #[test]
+    fn usage_y_prices() {
+        let p = |a: &[&str]| parse(&a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            p(&["usage"]),
+            Ok(Command::Usage(UsageOpts {
+                days: Some(6),
+                by: "day".into(),
+                ..UsageOpts::default()
+            }))
+        );
+        assert!(matches!(
+            p(&["usage", "--month", "--by", "role", "--json"]),
+            Ok(Command::Usage(UsageOpts { days: Some(29), json: true, ref by, .. })) if by == "role"
+        ));
+        assert!(matches!(
+            p(&["usage", "--since", "2026-12-01"]),
+            Ok(Command::Usage(UsageOpts {
+                days: None,
+                since: Some(_),
+                ..
+            }))
+        ));
+        assert!(p(&["usage", "--by", "hora"]).is_err());
+        assert_eq!(p(&["prices"]), Ok(Command::Prices(None)));
+        assert!(matches!(
+            p(&[
+                "prices", "set", "gemini", "m", "--input", "1,5", "--output", "7,5", "--above",
+                "200000"
+            ]),
+            Ok(Command::Prices(Some(PriceSet {
+                above: Some(200_000),
+                ..
+            })))
+        ));
+        assert!(p(&["prices", "set", "gemini", "m", "--input", "1"]).is_err());
     }
 }

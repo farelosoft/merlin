@@ -215,6 +215,19 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    /// Lo gastado en la sesión, en vivo (ADR-0019 §6): llega al suscribirse
+    /// y después de cada paso del modelo. No se guarda; sale de
+    /// `usage_events` y la tabla de precios.
+    Spend {
+        session: SessionId,
+        cost_micro_usd: u64,
+        /// Llamadas sin precio (su costo no se suma).
+        #[serde(default)]
+        unpriced: u64,
+        /// Tokens de entrada servidos desde caché, en % de la entrada.
+        #[serde(default)]
+        cache_pct: u8,
+    },
     /// Error de un comando (sesión desconocida, aprobación ya resuelta…).
     Error {
         message: String,
@@ -694,6 +707,12 @@ mod tests {
                 session: None,
                 note: Some("no hay cambios que revisar".into()),
             },
+            ServerMsg::Spend {
+                session: sid(),
+                cost_micro_usd: 12_300,
+                unpriced: 1,
+                cache_pct: 45,
+            },
         ]
     }
 
@@ -829,6 +848,8 @@ mod bench {
             stop: merlin_ports::StopReason::EndTurn,
             usage: merlin_domain::Usage::default(),
             parts: None,
+            latency_ms: None,
+            ttft_ms: None,
         };
         let payload = ev.encode().expect("encode");
         let frames: Vec<EventFrame> = (1..=10_000)

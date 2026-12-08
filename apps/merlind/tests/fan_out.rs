@@ -33,6 +33,7 @@ fn dos_clientes_ven_los_mismos_eventos_en_el_mismo_orden() {
         match a.recv().expect("recv") {
             ServerMsg::Event(f) => seen_a.events.push((f.offset.0, f.kind)),
             ServerMsg::Delta { .. } => seen_a.deltas += 1,
+            ServerMsg::Spend { .. } => {}
             other => panic!("{other:?}"),
         }
     }

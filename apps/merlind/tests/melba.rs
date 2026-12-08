@@ -74,7 +74,7 @@ fn read_review(c: &mut Client, session: SessionId) -> Vec<Event> {
                     return out;
                 }
             }
-            ServerMsg::Delta { .. } | ServerMsg::Queued { .. } => {}
+            ServerMsg::Delta { .. } | ServerMsg::Queued { .. } | ServerMsg::Spend { .. } => {}
             other => panic!("inesperado: {other:?}"),
         }
     }

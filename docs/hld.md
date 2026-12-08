@@ -41,7 +41,7 @@ flowchart LR
         core["merlin-core<br/>loop del agente"]
     end
     sock{{"socket unix 0600<br/>protocolo v1"}}
-    db[("~/.merlin/merlin.db<br/>SQLite WAL: eventos, artifacts, proyectos, config<br/>usage_events y prices (M3, objetivo)")]
+    db[("~/.merlin/merlin.db<br/>SQLite WAL: eventos, artifacts, proyectos, config<br/>usage_events y prices (monitor v0)")]
     sbx["Sandbox<br/>Seatbelt / bubblewrap"]
 
     tui <--> sock
@@ -118,7 +118,7 @@ flowchart TB
 | `merlin-git` *(M3)* | `ChangeSource`: diff de la rama, base, sin rastrear y `linguist-generated`, con `git` dentro del sandbox en solo lectura | Sí, dentro del sandbox |
 | `merlin-model-openai` *(objetivo)* | Chat Completions con dialectos: Groq, Cerebras, OpenRouter y compatibles (ADR-0020) | Sí, red |
 
-*(M3, objetivo)*: el monitor v0 no es un crate aparte. `merlin-store` proyecta el consumo a `usage_events` en la misma transacción del append y guarda la tabla `prices`; `apps/merlin` suma `merlin usage` y `merlin prices` (ADR-0019).
+El monitor v0 no es un crate aparte. `merlin-store` proyecta el consumo a `usage_events` en la misma transacción del append y guarda la tabla `prices`; `apps/merlin` suma `merlin usage` y `merlin prices` (ADR-0019, #136–#140). El daemon calcula el costo en vivo con los precios en memoria (`ServerMsg::Spend`) y guarda los avisos de gasto (`SpendWarning`). Ver `docs/guia/monitor.md`.
 
 ## 4. Un turno (diagrama de secuencia)
 
