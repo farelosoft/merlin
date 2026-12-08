@@ -24,6 +24,7 @@ Mascota: **Manolo** (armadillo). Agente adversarial: **Melba**. Flujo multiagent
 | Arquitectura completa (memoria, Melba, context packs) | `docs/design/architecture.md` |
 | Bob configurable, separación harness/modelo | `docs/design/bob.md`, `docs/design/bob-melba-analysis.md` |
 | Monitor de consumo | `docs/design/monitor.md` |
+| Economía de tokens (costo por tarea, caché, pasos) | `docs/design/economia-de-tokens.md` |
 | Módulo Docker (v0.4) | `docs/design/containers.md` |
 | Rust: concurrencia, ownership, memoria | `docs/design/rust-performance.md` |
 | UI y tendencias de harness engineering | `docs/design/ui-and-trends.md` |
