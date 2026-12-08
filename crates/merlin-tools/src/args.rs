@@ -40,6 +40,10 @@ pub(crate) struct GrepArgs {
     #[serde(default)]
     pub case_insensitive: bool,
     pub max_results: Option<usize>,
+    pub max_per_file: Option<usize>,
+    /// Solo las rutas con su número de coincidencias.
+    #[serde(default)]
+    pub files_only: bool,
 }
 
 #[derive(Debug, Deserialize)]
