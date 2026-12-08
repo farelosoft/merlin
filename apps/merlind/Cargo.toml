@@ -39,6 +39,7 @@ merlin-sandbox.workspace = true
 merlin-store.workspace = true
 merlin-tools.workspace = true
 rustix = { workspace = true, features = ["process"] }
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

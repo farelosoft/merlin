@@ -1,0 +1,8 @@
+{
+  "kind": "unwrap sobre entrada del usuario",
+  "lang": "rust",
+  "goal": "Leer el descuento de la query `?descuento=` y aplicarlo al total del carrito.",
+  "file": "src/precio.rs",
+  "line": 17,
+  "needle": "let pct: u64 = texto.trim().parse().unwrap();"
+}
