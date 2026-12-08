@@ -13,9 +13,9 @@ use super::render::{activity_line, duration, tokens, usage};
 use super::tabs;
 use super::theme::{Role, Theme};
 use super::transcript::{Block as Item, PauseCard, Phase, ReviewCard, ToolCard, Transcript, Who};
-use merlin_domain::Project;
 use merlin_domain::SessionId;
 use merlin_domain::settings::{self, Detail, ThemeChoice};
+use merlin_domain::{MicroUsd, Project, format_usd};
 use merlin_ports::Offset;
 use merlin_protocol::wire::{ClientMsg, ConfigEntry, Overview, ServerMsg, SessionInfo};
 use ratatui::Frame;
@@ -189,6 +189,14 @@ impl App {
             } if session == self.session => self.transcript.delta(thinking, &text),
             ServerMsg::Queued { session, waiting } if session == self.session => {
                 self.transcript.set_queued(waiting);
+            }
+            ServerMsg::Spend {
+                session,
+                cost_micro_usd,
+                unpriced,
+                cache_pct,
+            } if session == self.session => {
+                self.transcript.spend = Some((cost_micro_usd, unpriced, cache_pct));
             }
             ServerMsg::Lagged { session, last } if session == self.session => {
                 // El replay sigue justo después de lo último que se aplicó.
@@ -1275,6 +1283,20 @@ impl App {
         if let Some(ms) = st.last_step_ms {
             spans.push(Span::styled(format!(" (modelo {})", duration(ms)), dim));
         }
+        // Lo gastado, siempre (ADR-0019 §6): sin precio no es 0.
+        spans.push(sep());
+        spans.push(match t.spend {
+            // El % de caché ya va con los tokens del turno y de la sesión.
+            Some((cost, unpriced, _)) => {
+                let money = match (cost, unpriced) {
+                    (_, 0) => format_usd(MicroUsd(cost)),
+                    (0, n) => format!("US$ ? ({n} sin precio)"),
+                    (_, n) => format!("{} + {n} sin precio", format_usd(MicroUsd(cost))),
+                };
+                Span::styled(money, th.text(Role::Files))
+            }
+            None => Span::styled("US$ —", dim),
+        });
         spans.push(sep());
         spans.push(Span::raw(format!("turno {}", usage(&st.turn))));
         spans.push(Span::styled(
@@ -1930,6 +1952,8 @@ pub(crate) mod tests {
                 cache_write: 0,
             },
             parts: None,
+            latency_ms: None,
+            ttft_ms: None,
         }
     }
 
@@ -3540,6 +3564,8 @@ pub(crate) mod tests {
                 stop: StopReason::ToolUse,
                 usage: Usage::default(),
                 parts: None,
+                latency_ms: None,
+                ttft_ms: None,
             },
             Event::ToolCallProposed {
                 turn: TurnId::new(1),
@@ -3696,6 +3722,8 @@ pub(crate) mod tests {
                 stop: StopReason::EndTurn,
                 usage: Usage::default(),
                 parts: None,
+                latency_ms: None,
+                ttft_ms: None,
             },
             Event::TurnFinished {
                 turn: TurnId::new(1),

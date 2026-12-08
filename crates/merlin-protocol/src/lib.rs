@@ -128,6 +128,13 @@ pub enum Event {
         /// En qué se fue la entrada de este paso (v1, opcional).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parts: Option<ContextParts>,
+        /// Cuánto tardó la llamada que respondió, sin reintentos (v1,
+        /// opcional; ADR-0019).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        latency_ms: Option<u64>,
+        /// Tiempo hasta el primer trozo de la respuesta (v1, opcional).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttft_ms: Option<u64>,
     },
     /// Error reintentable del modelo: se espera `wait_ms` y se repite el paso.
     ModelRetry {
@@ -274,6 +281,25 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff_hash: Option<String>,
     },
+    /// El gasto pasó un umbral de aviso (ADR-0019 §7). Una vez por sesión o
+    /// por día; no pausa nada. `unpriced`: llamadas sin precio, así que el
+    /// gasto real puede ser mayor.
+    SpendWarning {
+        scope: SpendScope,
+        limit_micro_usd: u64,
+        spent_micro_usd: u64,
+        #[serde(default)]
+        unpriced: u64,
+    },
+}
+
+/// De qué es un aviso de gasto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SpendScope {
+    Session,
+    Day,
 }
 
 impl Event {
@@ -296,6 +322,7 @@ impl Event {
             Event::ReviewFinished { .. } => "ReviewFinished",
             Event::ReviewSuggested { .. } => "ReviewSuggested",
             Event::ChangeMeasured { .. } => "ChangeMeasured",
+            Event::SpendWarning { .. } => "SpendWarning",
         }
     }
 
@@ -427,6 +454,12 @@ mod tests {
                 diff_hash: Some("fedcba9876543210".into()),
             },
             Event::ChangeMeasured { diff_hash: None },
+            Event::SpendWarning {
+                scope: SpendScope::Day,
+                limit_micro_usd: 10_000_000,
+                spent_micro_usd: 10_250_000,
+                unpriced: 2,
+            },
         ];
         for ev in events {
             let bytes = ev.encode().expect("encode");

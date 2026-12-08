@@ -273,7 +273,10 @@ fn figures(d: &ReviewDone, th: &Theme) -> Vec<Line<'static>> {
 /// Lo que costó: en US$ cuando el monitor lo calcule; mientras, en tokens.
 fn cost(d: &ReviewDone, th: &Theme) -> Option<Line<'static>> {
     let text = match (d.cost_micro_usd, d.usage) {
-        (Some(c), _) => format!("costo {}", usd(c)),
+        (Some(c), _) => format!(
+            "costo {}",
+            merlin_domain::format_usd(merlin_domain::MicroUsd(c))
+        ),
         (None, Some(u)) => format!("costo {}", usage(&u)),
         (None, None) => return None,
     };
@@ -337,12 +340,6 @@ fn severity_role(s: Severity) -> Role {
         Severity::Medium => Role::Paused,
         Severity::Low => Role::Read,
     }
-}
-
-/// Micro-USD legibles: `US$ 0,0123`.
-pub fn usd(micro: u64) -> String {
-    let s = format!("{:.4}", micro as f64 / 1_000_000.0).replace('.', ",");
-    format!("US$ {s}")
 }
 
 #[cfg(test)]

@@ -33,6 +33,41 @@ fn main() {
         }
         println!("append de 1 evento: {:.3} ms", ms(t, n as usize));
 
+        // Con proyección (ADR-0019): un `ModelResponded` de ~2 KB contra el
+        // mismo payload con otro kind. Presupuesto: < 5 % más.
+        let json = format!(
+            r#"{{"type":"model_responded","turn":1,"step":1,"content":[{{"type":"text","text":"{}"}}],"stop":"end_turn","usage":{{"input":1200,"output":300,"cache_read":800,"cache_write":0}},"latency_ms":900,"ttft_ms":200}}"#,
+            "x".repeat(1800)
+        );
+        let n = 2000;
+        let (mut plain, mut projected) = (0f64, 0f64);
+        for round in 0..4 {
+            let s2 = SessionId::from_u128(100 + round);
+            let t = Instant::now();
+            for i in 0..n {
+                store
+                    .append(s2, UnixMillis(i), &[("Otro", json.as_bytes())])
+                    .await
+                    .expect("append");
+            }
+            plain += ms(t, n as usize);
+            let s3 = SessionId::from_u128(200 + round);
+            let t = Instant::now();
+            for i in 0..n {
+                store
+                    .append(s3, UnixMillis(i), &[("ModelResponded", json.as_bytes())])
+                    .await
+                    .expect("append");
+            }
+            projected += ms(t, n as usize);
+        }
+        println!(
+            "append de ModelResponded: {:.4} ms con proyección, {:.4} ms sin ella ({:+.1} %)",
+            projected / 4.0,
+            plain / 4.0,
+            (projected / plain - 1.0) * 100.0
+        );
+
         let n = 100;
         let t = Instant::now();
         for i in 0..n {

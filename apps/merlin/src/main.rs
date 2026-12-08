@@ -13,6 +13,7 @@ mod sessions;
 mod settings;
 mod tui;
 mod ui;
+mod usage;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -68,6 +69,20 @@ fn main() -> ExitCode {
             Err(e) => {
                 let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
                 ExitCode::from(melba::EXIT_ERROR)
+            }
+        },
+        Ok(args::Command::Usage(opts)) => match usage::usage(opts) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(args::Command::Prices(set)) => match usage::prices(set) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
             }
         },
         Ok(args::Command::Sessions) => match sessions::sessions() {

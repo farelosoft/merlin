@@ -13,6 +13,7 @@
 mod backend;
 mod conn;
 mod hub;
+mod monitor;
 mod project;
 mod review;
 mod session;
@@ -62,6 +63,8 @@ pub(crate) struct State<B> {
     /// Huellas (`workspace\0diff_hash`) ya revisadas o sugeridas: Melba no
     /// se lanza ni se sugiere sola dos veces por el mismo cambio.
     pub reviewed: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Precios, gasto del día y umbrales de aviso (ADR-0019).
+    pub monitor: monitor::Shared,
 }
 
 impl<B> State<B> {
@@ -100,8 +103,10 @@ pub async fn serve<B: Backend>(
         hub: hub::Hub::new(limits.live_queue),
         sessions: session::Sessions::default(),
         reviewed: std::sync::Mutex::default(),
+        monitor: monitor::Shared::default(),
         limits,
     });
+    monitor::refresh(&state.store, &state.monitor).await;
     tokio::pin!(shutdown);
     loop {
         tokio::select! {

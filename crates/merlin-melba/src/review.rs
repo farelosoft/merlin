@@ -93,6 +93,8 @@ pub struct Review {
     closed: bool,
     /// Tokens que gastó el modelo en la revisión.
     usage: Usage,
+    /// Su costo en micro-USD, si lo calculó el monitor.
+    cost: Option<u64>,
     events: Vec<Event>,
 }
 
@@ -141,6 +143,7 @@ impl Review {
             finished: false,
             closed: false,
             usage: Usage::default(),
+            cost: None,
             events: vec![started],
         }
     }
@@ -165,6 +168,11 @@ impl Review {
     /// Suma lo que gastó un paso del modelo (va en `ReviewFinished`).
     pub fn add_usage(&mut self, u: Usage) {
         self.usage += u;
+    }
+
+    /// El costo de la revisión (va en `ReviewFinished`).
+    pub fn set_cost(&mut self, micro_usd: Option<u64>) {
+        self.cost = micro_usd;
     }
 
     pub fn is_finished(&self) -> bool {
@@ -331,7 +339,7 @@ impl Review {
             rejected: self.rejected,
             discarded: self.discarded,
             incomplete: self.summary.is_none(),
-            cost_micro_usd: None,
+            cost_micro_usd: self.cost,
             review_session: None,
             diff_hash: Some(self.package.fingerprint.diff_hash.clone()),
             usage: Some(self.usage),

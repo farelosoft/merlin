@@ -36,4 +36,7 @@ pub use session::Session;
 pub use settings::{Settings, WorkWindow, work_window};
 pub use tool_call::{ApprovedBy, DeniedBy, ToolCall, ToolCallState, ToolFailure};
 pub use turn::{Turn, TurnFailure, TurnPhase, TurnState};
-pub use usage::{MicroUsd, Pricing, Usage};
+pub use usage::{
+    MicroUsd, PRICE_KEY, PriceBook, PriceEntry, PriceError, Pricing, Spend, Usage, format_usd,
+    parse_price_value, parse_usd_per_mtok, price_key, price_value,
+};

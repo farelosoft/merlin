@@ -8,10 +8,13 @@
 
 use crate::ui::summary;
 use merlin_domain::melba::RiskAssessment;
-use merlin_domain::{Decision, Finding, PermissionClass, SessionId, ToolCallId, TurnState, Usage};
+use merlin_domain::{
+    Decision, Finding, MicroUsd, PermissionClass, SessionId, ToolCallId, TurnState, Usage,
+    format_usd,
+};
 use merlin_ports::Content;
 use merlin_protocol::wire::{EventFrame, Waiting};
-use merlin_protocol::{ContextParts, Event, FindingFlag, SessionRole, Verdict};
+use merlin_protocol::{ContextParts, Event, FindingFlag, SessionRole, SpendScope, Verdict};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -405,6 +408,9 @@ pub struct Transcript {
     /// Un mensaje que espera lugar (`ServerMsg::Queued`): como los deltas,
     /// solo en vivo; el daemon lo repite al suscribirse.
     pub queued: Option<Waiting>,
+    /// Lo gastado (`ServerMsg::Spend`): micro-USD, llamadas sin precio y %
+    /// de caché. Lo calcula el daemon; `None` hasta el primer paso.
+    pub spend: Option<(u64, u64, u8)>,
     /// Índices de los bloques de revisión, para marcarlos desactualizados
     /// sin recorrer la conversación.
     reviews: Vec<usize>,
@@ -1004,6 +1010,29 @@ impl Transcript {
                     stale,
                 });
             }
+            Event::SpendWarning {
+                scope,
+                limit_micro_usd,
+                spent_micro_usd,
+                unpriced,
+            } => {
+                let who = match scope {
+                    SpendScope::Day => "Hoy",
+                    _ => "Esta sesión",
+                };
+                let mut text = format!(
+                    "{who} ya gastó {} (tu aviso: {}). Nada se detiene; los umbrales se cambian en la configuración.",
+                    format_usd(MicroUsd(spent_micro_usd)),
+                    format_usd(MicroUsd(limit_micro_usd))
+                );
+                if unpriced > 0 {
+                    text.push_str(&format!(
+                        " Hay {unpriced} llamadas sin precio: el gasto real puede ser mayor."
+                    ));
+                }
+                self.drop_live();
+                self.push(Block::Note(text));
+            }
             Event::ChangeMeasured { diff_hash } => {
                 self.measured = Some(diff_hash);
                 for k in 0..self.reviews.len() {
@@ -1205,6 +1234,8 @@ pub(crate) mod tests {
                 stop: StopReason::EndTurn,
                 usage: Usage::default(),
                 parts: None,
+                latency_ms: None,
+                ttft_ms: None,
             },
             Event::TurnFinished {
                 turn: t,

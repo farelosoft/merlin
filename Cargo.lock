@@ -803,8 +803,11 @@ dependencies = [
  "futures-channel",
  "merlin-domain",
  "merlin-ports",
+ "merlin-protocol",
  "pollster",
  "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
