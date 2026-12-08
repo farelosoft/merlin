@@ -169,6 +169,7 @@ fn clases_de_permiso_las_fija_el_puerto() {
     assert_eq!(PUSH_CLASS, PermissionClass::Write);
     assert_eq!(OPEN_PR_CLASS, PermissionClass::Write);
     assert_eq!(CI_RERUN_CLASS, PermissionClass::Write);
+    assert_eq!(READ_ISSUE_CLASS, PermissionClass::Read);
 }
 
 #[test]
@@ -234,4 +235,58 @@ fn fake_change_source_respeta_base_explicita_y_error() {
         block_on(src.snapshot(&ChangeRequest::new(None, None))),
         Err(PortError::Invalid(_))
     ));
+}
+
+fn repo() -> RepoRef {
+    RepoRef {
+        owner: "o".into(),
+        name: "r".into(),
+    }
+}
+
+#[test]
+fn fake_code_host_cumple_el_contrato() {
+    block_on(contract::code_host(
+        &FakeCodeHost::default(),
+        &repo(),
+        "feat/x",
+    ))
+    .expect("contrato de CodeHost");
+}
+
+#[test]
+fn fake_ci_cumple_el_contrato() {
+    let ci = FakeCi::default();
+    ci.checks.lock().expect("lock").insert(
+        "abc".into(),
+        vec![CheckRun {
+            id: 3,
+            name: "test".into(),
+            status: CheckStatus::Completed,
+            conclusion: Some(CheckConclusion::Failure),
+        }],
+    );
+    ci.logs
+        .lock()
+        .expect("lock")
+        .insert(3, "error: falló".into());
+    block_on(contract::ci_provider(&ci, &repo(), "abc", 99)).expect("contrato de CiProvider");
+}
+
+#[test]
+fn fake_issues_cumple_el_contrato() {
+    let t = FakeIssues::default();
+    t.issues.lock().expect("lock").insert(
+        5,
+        Issue {
+            number: 5,
+            title: "Arreglar el login".into(),
+            body: String::new(),
+            labels: vec![],
+            open: true,
+            url: "https://example.invalid/o/r/issues/5".into(),
+        },
+    );
+    t.prs.lock().expect("lock").push(6);
+    block_on(contract::issue_tracker(&t, &repo(), 5, 6, 7)).expect("contrato de IssueTracker");
 }
