@@ -78,7 +78,8 @@ fn registra_todas_las_tools_con_su_spec() {
             "glob",
             "shell",
             "shell.net",
-            "artifact.read"
+            "artifact.read",
+            "code.outline"
         ]
     );
 }
@@ -379,4 +380,29 @@ fn escritura_atomica_conserva_permisos_y_no_deja_temporales() {
         .filter(|e| e.file_name().to_string_lossy().starts_with(".merlin-"))
         .collect();
     assert!(leftovers.is_empty(), "temporales: {leftovers:?}");
+}
+
+#[test]
+fn code_outline_da_el_esqueleto_y_errores_claros() {
+    let f = fx();
+    std::fs::write(
+        f.ws.join("src/agente.rs"),
+        "/// Un agente.\npub struct Agente;\n\nimpl Agente {\n    /// Corre.\n    pub fn correr(&self) -> u8 {\n        1\n    }\n}\n",
+    )
+    .expect("write");
+    let o = f.run(Builtin::CodeOutline, r#"{"path":"src/agente.rs"}"#);
+    assert!(!o.is_error, "{}", o.head);
+    let want = "src/agente.rs · Rust · 9 líneas · 3 definiciones\n\
+                2-2  pub struct Agente  // Un agente.\n\
+                4-9  impl Agente\n  \
+                6-8  pub fn correr(&self) -> u8  // Corre.\n";
+    assert_eq!(o.head, want);
+    let o = f.run(Builtin::CodeOutline, r#"{"path":"README.md"}"#);
+    assert!(o.is_error && o.head.contains("fs.read"), "{}", o.head);
+    let o = f.run(Builtin::CodeOutline, r#"{"path":"no-existe.rs"}"#);
+    assert!(o.is_error, "{}", o.head);
+    assert!(matches!(
+        f.run_with(Builtin::CodeOutline, r#"{"path":"../fuera.rs"}"#, 1024),
+        Err(PortError::Denied(_))
+    ));
 }

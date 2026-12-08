@@ -73,6 +73,11 @@ fn forms(tool: &str, args_json: &str, paths: &[String]) -> Option<Forms> {
             format!("Está leyendo {path}"),
             format!("leer {path}"),
         ),
+        "code.outline" => three(
+            format!("Miró el esqueleto de {path}"),
+            format!("Está mirando el esqueleto de {path}"),
+            format!("ver el esqueleto de {path}"),
+        ),
         "fs.write" => {
             let n = lines(field("content"));
             three(
