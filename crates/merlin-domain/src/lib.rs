@@ -14,6 +14,7 @@
 mod budget;
 mod error;
 mod finding;
+pub mod git_template;
 mod ids;
 pub mod melba;
 mod permission;
@@ -28,6 +29,7 @@ mod usage;
 pub use budget::{ContextBudget, Section, SectionStatus};
 pub use error::DomainError;
 pub use finding::{Finding, FindingError, Location, Severity};
+pub use git_template::{Enforce, GitProfile, slugify};
 pub use ids::{SessionId, ToolCallId, TurnId};
 pub use permission::{Decision, PathPattern, PermissionClass, PermissionPolicy, Rule, ToolRequest};
 pub use project::{Project, project_name};
