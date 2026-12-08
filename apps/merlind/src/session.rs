@@ -599,13 +599,21 @@ impl Observer for HubObserver {
     }
 
     fn on_stored(&mut self, ev: &Event, stored: Stored<'_>) {
-        // Melba leyó un archivo: cuenta para «revisión superficial».
-        if let (Some(r), Event::ToolCallProposed { tool, paths, .. }) = (&self.review, ev)
-            && tool == "fs.read"
-        {
-            let mut r = r.lock().unwrap_or_else(PoisonError::into_inner);
-            for p in paths {
-                r.note_read(p);
+        if let Some(r) = &self.review {
+            match ev {
+                // Melba leyó un archivo: cuenta para «revisión superficial».
+                Event::ToolCallProposed { tool, paths, .. } if tool == "fs.read" => {
+                    let mut r = r.lock().unwrap_or_else(PoisonError::into_inner);
+                    for p in paths {
+                        r.note_read(p);
+                    }
+                }
+                Event::ModelResponded { usage, .. } => {
+                    r.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .add_usage(*usage);
+                }
+                _ => {}
             }
         }
         match ev {

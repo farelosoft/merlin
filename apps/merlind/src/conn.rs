@@ -165,6 +165,10 @@ async fn command<B: Backend>(
                 .await
                 .unwrap_or_else(|e| error(&e)),
         ),
+        ClientMsg::PassFindings { review } => crate::review::pass_findings(state, review)
+            .await
+            .err()
+            .map(|e| error(&e)),
         ClientMsg::SendMessage { session, text } => {
             state.sessions.send(session, text).err().map(|e| error(&e))
         }

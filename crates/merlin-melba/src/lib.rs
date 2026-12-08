@@ -21,7 +21,7 @@ pub use package::{
     FileChange, Fingerprint, OmitReason, Omitted, PackageOptions, Prepared, ReviewPackage, build,
 };
 
-pub use context::{INSTRUCTIONS, prompt};
+pub use context::{INSTRUCTIONS, handoff, prompt, severity_name};
 pub use review::{Outcome, Report, Review};
 pub use tools::{MelbaTool, MelbaToolKind, SessionTool, review_tools};
 

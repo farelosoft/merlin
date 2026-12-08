@@ -136,6 +136,13 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         focus: Option<String>,
     },
+    /// Le pasa a la sesión de origen los hallazgos de la revisión `review`
+    /// como un mensaje (ADR-0018 §10): lo decide la persona. El daemon arma
+    /// el texto con lo guardado; responde `Error` si no hay sesión de origen
+    /// viva o la revisión no terminó.
+    PassFindings {
+        review: SessionId,
+    },
 }
 
 /// Del daemon al frontend.
@@ -549,6 +556,7 @@ mod tests {
                 base: None,
                 focus: None,
             },
+            ClientMsg::PassFindings { review: sid() },
         ]
     }
 

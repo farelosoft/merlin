@@ -296,6 +296,7 @@ fn block_lines(b: &Block, o: Opts, card: Card, members: &[&ToolCard]) -> Vec<Lin
                 .collect()
         }
         Block::Pause(p) => pause_lines(p, w, th),
+        Block::Review(r) => super::review::lines(r, w, card, o.detail, th),
         Block::Note(text) => {
             let st = th.text(Role::Paused);
             prefixed("⚠ ", "  ", text, w, st, st)

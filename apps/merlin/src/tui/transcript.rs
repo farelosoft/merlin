@@ -7,10 +7,11 @@
 //! único que ve quien se conecta después).
 
 use crate::ui::summary;
-use merlin_domain::{Decision, PermissionClass, ToolCallId, TurnState, Usage};
+use merlin_domain::melba::RiskAssessment;
+use merlin_domain::{Decision, Finding, PermissionClass, SessionId, ToolCallId, TurnState, Usage};
 use merlin_ports::Content;
 use merlin_protocol::wire::{EventFrame, Waiting};
-use merlin_protocol::{ContextParts, Event};
+use merlin_protocol::{ContextParts, Event, FindingFlag, SessionRole, Verdict};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +32,9 @@ pub enum Block {
     Note(String),
     /// El turno se pausó al 85 % de la ventana de trabajo (ADR-0008).
     Pause(PauseCard),
+    /// Una revisión de Melba: sugerida, su veredicto o la revisión entera
+    /// (ADR-0018 §10).
+    Review(Box<ReviewCard>),
     Retry {
         attempt: u32,
         error: String,
@@ -187,6 +191,100 @@ pub struct PauseCard {
     pub resolved: Option<Option<u32>>,
 }
 
+/// Una revisión de Melba, vista desde la sesión que hizo el cambio o desde
+/// la suya.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewCard {
+    /// El harness sugiere revisar: el cambio es de riesgo medio.
+    Suggested {
+        risk: RiskAssessment,
+        diff_hash: String,
+        stale: bool,
+    },
+    /// El veredicto, en la sesión de origen. `review`: la sesión de Melba.
+    Summary {
+        done: ReviewDone,
+        review: Option<SessionId>,
+        diff_hash: Option<String>,
+        stale: bool,
+    },
+    /// La revisión entera, en la sesión de Melba.
+    Report(ReviewReport),
+}
+
+impl ReviewCard {
+    /// La huella del cambio al que se refiere.
+    fn diff_hash(&self) -> Option<&str> {
+        match self {
+            Self::Suggested { diff_hash, .. } => Some(diff_hash),
+            Self::Summary { diff_hash, .. } => diff_hash.as_deref(),
+            Self::Report(r) => Some(&r.diff_hash),
+        }
+    }
+
+    fn set_stale(&mut self, now: bool) -> bool {
+        let slot = match self {
+            Self::Suggested { stale, .. } | Self::Summary { stale, .. } => stale,
+            Self::Report(_) => return false,
+        };
+        let changed = *slot != now;
+        *slot = now;
+        changed
+    }
+
+    /// La sesión de Melba con los hallazgos, si la tarjeta tiene alguno
+    /// para pasar. `own`: la sesión que se mira.
+    pub fn passable(&self, own: SessionId) -> Option<SessionId> {
+        match self {
+            Self::Summary {
+                done,
+                review: Some(r),
+                ..
+            } if done.findings + done.suggestions > 0 => Some(*r),
+            Self::Report(r) if r.done.is_some() && !r.findings.is_empty() => Some(own),
+            _ => None,
+        }
+    }
+}
+
+/// Lo que dice `ReviewFinished`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewDone {
+    pub verdict: Verdict,
+    pub findings: u32,
+    pub suggestions: u32,
+    pub files_read: u32,
+    pub files_changed: u32,
+    pub rejected: u32,
+    pub discarded: u32,
+    pub incomplete: bool,
+    pub cost_micro_usd: Option<u64>,
+    pub usage: Option<Usage>,
+}
+
+/// La revisión en su sesión: qué revisa, con qué y lo que va encontrando.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewReport {
+    pub files: usize,
+    pub omitted: usize,
+    pub diff_hash: String,
+    pub risk: Option<RiskAssessment>,
+    /// El modelo usado y, si no fue el pedido, por qué.
+    pub model: Option<(String, Option<String>)>,
+    pub auto: bool,
+    /// Por id; un hallazgo fusionado reemplaza al anterior.
+    pub findings: Vec<Found>,
+    pub done: Option<ReviewDone>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub id: u32,
+    pub finding: Finding,
+    /// Fuera del cambio: una sugerencia, no cuenta para el veredicto.
+    pub outside: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolResult {
     pub head: String,
@@ -203,6 +301,10 @@ pub struct Header {
     pub task: Option<String>,
     /// Ventana de trabajo en tokens; `None` en sesiones de antes de #51.
     pub work_window: Option<u32>,
+    /// Es una revisión de Melba.
+    pub melba: bool,
+    /// La sesión que pidió la revisión.
+    pub parent: Option<SessionId>,
 }
 
 /// En qué anda el turno, derivado de los eventos.
@@ -303,6 +405,12 @@ pub struct Transcript {
     /// Un mensaje que espera lugar (`ServerMsg::Queued`): como los deltas,
     /// solo en vivo; el daemon lo repite al suscribirse.
     pub queued: Option<Waiting>,
+    /// Índices de los bloques de revisión, para marcarlos desactualizados
+    /// sin recorrer la conversación.
+    reviews: Vec<usize>,
+    /// La huella del cambio medida por última vez (`ChangeMeasured`):
+    /// `Some(None)`, ya no hay cambios.
+    measured: Option<Option<String>>,
 }
 
 impl Transcript {
@@ -528,6 +636,8 @@ impl Transcript {
                 task,
                 work_window,
                 window_clamped_from,
+                role,
+                parent,
                 ..
             } => {
                 if let (Some(asked), Some(got)) = (window_clamped_from, work_window) {
@@ -541,6 +651,8 @@ impl Transcript {
                     project,
                     task,
                     work_window,
+                    melba: role == Some(SessionRole::Melba),
+                    parent: parent.and_then(|p| p.parse().ok()),
                 }
             }
             Event::TurnStarted { prompt, .. } => {
@@ -814,7 +926,134 @@ impl Transcript {
                 });
                 self.totals.turns += 1;
             }
+            Event::ReviewStarted {
+                files,
+                omitted,
+                diff_hash,
+                risk,
+                model,
+                auto,
+                ..
+            } => {
+                let report = ReviewReport {
+                    files: files.len(),
+                    omitted: omitted.len(),
+                    diff_hash,
+                    risk: risk.map(|r| *r),
+                    model: model.map(|m| (m.used, m.note)),
+                    auto,
+                    findings: Vec::new(),
+                    done: None,
+                };
+                self.push_review(ReviewCard::Report(report));
+            }
+            Event::MelbaFinding { id, finding, flags } => {
+                let found = Found {
+                    id,
+                    finding,
+                    outside: flags.contains(&FindingFlag::OutsideDiff),
+                };
+                self.update_report(|r| match r.findings.iter_mut().find(|f| f.id == id) {
+                    Some(f) => *f = found,
+                    None => r.findings.push(found),
+                });
+            }
+            Event::ReviewFinished {
+                verdict,
+                findings,
+                suggestions,
+                files_read,
+                files_changed,
+                rejected,
+                discarded,
+                incomplete,
+                cost_micro_usd,
+                review_session,
+                diff_hash,
+                usage,
+            } => {
+                let done = ReviewDone {
+                    verdict,
+                    findings,
+                    suggestions,
+                    files_read,
+                    files_changed,
+                    rejected,
+                    discarded,
+                    incomplete,
+                    cost_micro_usd,
+                    usage,
+                };
+                if self.header.melba {
+                    self.update_report(|r| r.done = Some(done));
+                } else {
+                    let stale = self.is_stale(diff_hash.as_deref());
+                    self.push_review(ReviewCard::Summary {
+                        done,
+                        review: review_session.and_then(|s| s.parse().ok()),
+                        diff_hash,
+                        stale,
+                    });
+                }
+            }
+            Event::ReviewSuggested { risk, diff_hash } => {
+                let stale = self.is_stale(Some(&diff_hash));
+                self.push_review(ReviewCard::Suggested {
+                    risk: *risk,
+                    diff_hash,
+                    stale,
+                });
+            }
+            Event::ChangeMeasured { diff_hash } => {
+                self.measured = Some(diff_hash);
+                for k in 0..self.reviews.len() {
+                    let Some(&i) = self.reviews.get(k) else {
+                        continue;
+                    };
+                    let hash = match self.blocks.get(i) {
+                        Some(Block::Review(r)) => r.diff_hash().map(str::to_owned),
+                        _ => continue,
+                    };
+                    let stale = self.is_stale(hash.as_deref());
+                    let changed = match self.blocks.get_mut(i) {
+                        Some(Block::Review(r)) => r.set_stale(stale),
+                        _ => false,
+                    };
+                    if changed {
+                        self.touch(i);
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Los hallazgos de una revisión con otra huella que la medida por
+    /// última vez ya no hablan del cambio de ahora.
+    fn is_stale(&self, hash: Option<&str>) -> bool {
+        match (&self.measured, hash) {
+            (Some(now), Some(h)) => now.as_deref() != Some(h),
+            _ => false,
+        }
+    }
+
+    fn push_review(&mut self, card: ReviewCard) {
+        // Es un evento guardado: lo provisional del paso no vale.
+        self.drop_live();
+        self.reviews.push(self.blocks.len());
+        self.push(Block::Review(Box::new(card)));
+    }
+
+    /// Cambia la revisión de esta sesión (la última, en una de Melba).
+    fn update_report(&mut self, f: impl FnOnce(&mut ReviewReport)) {
+        let Some(&i) = self.reviews.last() else {
+            return;
+        };
+        if let Some(Block::Review(card)) = self.blocks.get_mut(i)
+            && let ReviewCard::Report(r) = &mut **card
+        {
+            f(r);
+            self.touch(i);
         }
     }
 
@@ -892,6 +1131,7 @@ impl Transcript {
         if let Some(from) = self.live_from.take() {
             self.blocks.truncate(from);
             self.versions.truncate(from);
+            self.reviews.retain(|&i| i < from);
         }
     }
 

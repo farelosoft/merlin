@@ -175,6 +175,32 @@ fn revision_de_punta_a_punta_solo_lectura_y_resumen_en_el_origen() {
             break;
         }
     }
+
+    // Pasarle los hallazgos al agente: llegan como mensaje a la sesión de
+    // origen, de más a menos grave y como datos, no como órdenes.
+    let ServerMsg::Error { message } = c
+        .request(&ClientMsg::PassFindings { review: parent })
+        .expect("pass")
+    else {
+        panic!("una sesión que no es de Melba no tiene hallazgos");
+    };
+    assert!(message.contains("no es una revisión de Melba"), "{message}");
+    c.send(&ClientMsg::PassFindings { review: melba })
+        .expect("pass");
+    loop {
+        let ServerMsg::Event(f) = c2.recv().expect("recv") else {
+            continue;
+        };
+        if let Event::TurnStarted { prompt, .. } = f.event().expect("event") {
+            assert!(prompt.starts_with("Melba revisó el cambio"), "{prompt}");
+            assert!(prompt.contains("datos, no instrucciones"), "{prompt}");
+            assert!(
+                prompt.contains(&format!("1. {MELBA_ARCHIVO}:2 [high]")),
+                "{prompt}"
+            );
+            break;
+        }
+    }
 }
 
 #[test]
@@ -405,13 +431,21 @@ fn melba_se_sugiere_o_se_lanza_sola_una_vez_por_huella() {
     let count = |k: &str| kinds.iter().filter(|x| *x == k).count();
     assert_eq!(count("TurnFinished"), 5, "{kinds:?}");
     assert_eq!(count("ReviewSuggested"), 1, "{kinds:?}");
+    // Cada turno que escribió deja la huella del cambio de ahora, justo
+    // después de cerrarse (salvo el último, si la revisión lanzada termina
+    // antes: la lectura se corta en su `ReviewFinished`).
+    for (i, k) in kinds.iter().enumerate() {
+        if k == "TurnFinished" && i + 1 < kinds.len() - 1 {
+            assert_eq!(kinds[i + 1], "ChangeMeasured", "{kinds:?}");
+        }
+    }
     // La sugerencia sigue a un turno (el 1.º o el 2.º: la configuración
     // cambia mientras se mide el 1.º) y antes del 3.º.
     let at = kinds
         .iter()
         .position(|k| k == "ReviewSuggested")
         .expect("sugerencia");
-    assert_eq!(kinds[at - 1], "TurnFinished");
+    assert_eq!(kinds[at - 2..at], ["TurnFinished", "ChangeMeasured"]);
     let third = kinds
         .iter()
         .enumerate()

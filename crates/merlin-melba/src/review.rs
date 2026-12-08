@@ -8,7 +8,7 @@
 use crate::diff::FileStatus;
 use crate::package::{OmitReason, ReviewPackage};
 use merlin_domain::melba::{RiskAssessment, Routed};
-use merlin_domain::{Finding, Location, Severity};
+use merlin_domain::{Finding, Location, Severity, Usage};
 use merlin_ports::ChangeBase;
 use merlin_protocol::{Event, FindingFlag, OmittedFile, Verdict};
 use std::collections::BTreeSet;
@@ -91,6 +91,8 @@ pub struct Review {
     finished: bool,
     /// Ya emitió `ReviewFinished`.
     closed: bool,
+    /// Tokens que gastó el modelo en la revisión.
+    usage: Usage,
     events: Vec<Event>,
 }
 
@@ -138,6 +140,7 @@ impl Review {
             summary: None,
             finished: false,
             closed: false,
+            usage: Usage::default(),
             events: vec![started],
         }
     }
@@ -157,6 +160,11 @@ impl Review {
         if self.package.file(path).is_some() {
             self.files_read.insert(path.to_owned());
         }
+    }
+
+    /// Suma lo que gastó un paso del modelo (va en `ReviewFinished`).
+    pub fn add_usage(&mut self, u: Usage) {
+        self.usage += u;
     }
 
     pub fn is_finished(&self) -> bool {
@@ -325,6 +333,8 @@ impl Review {
             incomplete: self.summary.is_none(),
             cost_micro_usd: None,
             review_session: None,
+            diff_hash: Some(self.package.fingerprint.diff_hash.clone()),
+            usage: Some(self.usage),
         };
         self.events.push(ev.clone());
         Some(ev)
@@ -611,6 +621,8 @@ diff --git a/Cargo.lock b/Cargo.lock
                 incomplete: false,
                 cost_micro_usd: None,
                 review_session: None,
+                diff_hash: Some(r.package().fingerprint.diff_hash.clone()),
+                usage: Some(Usage::default()),
             }
         );
         assert_eq!(r.finish(), None);

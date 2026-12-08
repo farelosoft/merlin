@@ -284,6 +284,8 @@ mod tests {
             incomplete: false,
             cost_micro_usd: None,
             review_session: None,
+            diff_hash: None,
+            usage: None,
         }
     }
 
