@@ -73,6 +73,41 @@ completo antes de llevarlas a un ADR.
   las lecciones del perfil deberían poder reconstruirse desde las trazas, no
   solo vivir como texto.
 
+## Comparación con Strands (AWS), 2026-12-08
+
+Strands es un harness open source (Python, TS y Rust) con defaults
+«medidos». Leímos su documentación y dos posts con datos (nivel B, pero
+escritos por el mismo equipo que hace el harness: posible sesgo).
+
+**Lo que ya hacemos igual:** prefijo estable con punto de caché después del
+system y la guía; salidas grandes de tools guardadas aparte y un handle
+para pedirlas (`artifact.read`, su `retrieve_context`); tools en paralelo
+dentro de un paso; tope de pasos; cancelación en cualquier punto; sesiones
+que se retoman.
+
+**Lo que hacemos mejor:** la clase de permiso la aplican el puerto y el
+sandbox (Strands no trae aprobaciones por defecto y su `shell` corre en el
+host); event store con replay; presupuestos de rendimiento en el CI; Melba.
+
+**Lo que nos falta, por impacto esperado:**
+
+| Idea de Strands | Qué es | Para merlin |
+| --- | --- | --- |
+| Caché «auto» por proveedor | Cache points en Anthropic/Bedrock, clave por sesión en OpenAI, implícita en Google; el contexto que cambia por paso va **después** del punto de caché | Nosotros marcamos el punto, pero Gemini dio 0 %: falta verificar el mínimo de tokens de la caché implícita o usar `cachedContent`, y revisar que nada variable quede antes del corte |
+| Programmatic tool calling | El modelo escribe un script que llama a las tools como funciones; solo lo que imprime vuelve al contexto, con tope | Ataca la palanca 1 (pasos) y la 3 (observaciones). Tenemos sandbox; haría falta un intérprete aislado. Candidato a ADR |
+| Subagentes con contexto propio | Cada subagente empieza limpio y solo devuelve su respuesta final; profundidad máxima 2 | Melba ya trabaja así; falta como tool general (investigar, leer mucho) |
+| Esfuerzo `auto` | El harness decide el razonamiento | Hoy fijamos `thinking_level` por presupuesto; encaja con la palanca 5 (escalones) |
+| Optimizar el harness con evals | Busca prompts, descripciones de tools y ajustes (umbral de compactación, esfuerzo, caché) contra tareas propias, con train/validación/test, ranking bayesiano y restricciones (`tokens ≤ N`, `acierto ≥ 0,9`); entrega un diff que la persona aplica | Encaja con «trazas como fuente» (Breunig) y con el corpus #134 + monitor. Telecom: 60 % → 99 % de acierto con 16 % menos tokens; Terminal-Bench: −71 % tokens con acierto a ≤ 5 puntos (Haiku 5.5). Para v0.2 o después |
+
+**Lo que dicen sus datos (94 000 corridas, 8 benchmarks, 6 harnesses):**
+con el mismo modelo, cambiar de harness cambió el costo por tarea entre 2,1×
+y 3,1× con diferencias de acierto de 3 a 5 puntos; Claude Code fue el más
+caro con modelos de Anthropic (~1,57 US$ frente a ~0,74 US$ por tarea). Más
+tokens no dio más acierto. OpenCode usó menos tokens que Strands pero costó
+más: tokens y costo se miden por separado. Lo atribuyen sobre todo al
+offloading de salidas de tools, pero **no aislaron cada decisión**; el costo
+de su propio harness es estimado, no facturado.
+
 ## Lo que significa para merlin (hipótesis, por impacto esperado)
 
 | # | Palanca | Ya existe o está en el backlog | Cómo se mide |
@@ -129,6 +164,9 @@ bajar la tasa de acierto.
 | 2026-12-08 | [The Elephant and the Goldfish](https://webdirections.org/ai-engineer/speakers/tanya-dixit/?schedule_view=list&schedule_compact=0) (Tanya Dixit, Google; AI Engineer Sydney, 7 dic 2026) | Charla (solo resumen) | C | Estado persistente separado del contexto por tarea; subagentes con salidas tipadas de < 500 tokens; poda antes de tokenizar (−40–70 % de RAG); jueces con rúbricas en modelos ligeros. Promete «−70 %» sin datos en la página |
 | 2026-12-08 | [Prompts Rot. Keep the Source.](https://webdirections.org/ai-engineer/speakers/drew-breunig/?schedule_view=list&schedule_compact=0) (Drew Breunig, Cmpnd/DSPy; AI Engineer Sydney, 7 dic 2026, keynote) | Charla (solo resumen) | C | Prompts, skills y memorias se pudren; guardar trazas y ejemplos como fuente y compilarlos en flujos por tarea; código en vez de prosa. Sin cifras. Más en [dbreunig.com](https://dbreunig.com) |
 | 2026-12-08 | [The Harness Is the Agent](https://webdirections.org/ai-engineer/speakers/mike-chambers/?schedule_view=list&schedule_compact=0) (Mike Chambers, AWS, Strands Agents; AI Engineer Sydney, 7 dic 2026, keynote) | Charla (solo resumen) | C | El harness convierte el modelo en agente y es donde está la diferencia. Lo que separa un harness serio de un «toy loop»: manejo de contexto, orquestación de tools, latencia, **costo por tarea**, fiabilidad y observabilidad. Promete benchmarks del harness open source Strands; la página no los trae. Más en [blog.mikegchambers.com](https://blog.mikegchambers.com) |
+| 2026-12-08 | [Strands Agents: harness](https://strandsagents.com/docs/user-guide/harness/) (docs: contexto y caché, programmatic tool calling, subagentes, interventions, sesiones, loop) | Documentación | C | Defaults: caché `auto`, offloading con `retrieve_context`, scripts que llaman tools, subagentes aislados, esfuerzo `auto`, sin aprobaciones por defecto. Sin cifras |
+| 2026-12-08 | [We ran 94,000 trials to measure the cost of harness choice](https://strandsagents.com/blog/we-ran-94000-trials-to-measure-the-cost-of-harness-choice/) (Strands, 13 oct 2026) | Estudio del fabricante | B | Harness = 2,1–3,1× de costo con acierto parecido; no aísla decisiones; costo estimado |
+| 2026-12-08 | [From 60% to 99% task success: harness optimization in Strands Evals](https://strandsagents.com/blog/introducing-harness-optimization-strands-evals/) (Strands, 30 nov 2026) | Estudio del fabricante | B | Optimizar prompts, tools y ajustes con evals propias: 60 → 99 % (telecom, −16 % tokens), −71 % tokens (Terminal-Bench) |
 | 2026-12-08 | [Programa de AI Engineer Sydney 2026](https://webdirections.org/ai-engineer/schedule/) | Programa | C/D | Ver [charlas a seguir](#charlas-a-seguir) |
 | 2026-12-08 | [OpenRouter: Is Jevons Paradox holding?](https://openrouter.ai/blog/insights/is-jevons-paradox-holding), [Axios](https://axios.com/2026/10/22/ai-token-prices-demand) | Datos de mercado | D | Precio por token −83 % en 2026; tokens ×44, gasto ×7,6; gasto plano desde octubre |
 
