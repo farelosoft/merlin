@@ -17,6 +17,7 @@
 
 mod app;
 mod editor;
+pub mod github;
 mod keys;
 mod options;
 mod panel;
@@ -60,6 +61,8 @@ enum Input {
     /// Un intento de reconectar falló; se reintenta solo.
     Retrying(String),
     Reconnected(Attached),
+    /// Terminó lo que pidió el panel de GitHub.
+    Github(github::Outcome),
 }
 
 /// Primer intento de reconexión y tope de la espera entre intentos.
@@ -308,12 +311,22 @@ fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
                         None
                     }
                     Input::Term(_) => None,
+                    Input::Github(o) => {
+                        app.on_github(o);
+                        None
+                    }
                     Input::Server(msg) => match app.on_server(msg) {
                         // Llegó la sesión nueva que pediste: se abre.
                         None => app.take_switch().map(|to| switch(&mut app, &mut tx, to)),
                         reply => reply,
                     },
                 };
+                if let Some(op) = app.take_github() {
+                    let done = input.clone();
+                    std::thread::spawn(move || {
+                        let _ = done.send(Input::Github(crate::github::tui_op(op)));
+                    });
+                }
                 if let Some(msg) = out
                     && let Err(e) = tx.send(&msg)
                 {

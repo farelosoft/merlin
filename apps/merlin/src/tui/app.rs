@@ -123,6 +123,8 @@ pub struct App {
     options: Option<Options>,
     /// Si el fondo de la terminal es oscuro, para el tema `auto`.
     pub auto_dark: bool,
+    /// Lo que el panel de GitHub pide al bucle (corre en otro hilo).
+    github_op: Option<super::github::Op>,
 }
 
 impl App {
@@ -164,6 +166,7 @@ impl App {
             tip: None,
             options: None,
             auto_dark: true,
+            github_op: None,
         }
     }
 
@@ -281,7 +284,8 @@ impl App {
                     .flatten()
             })
             .flatten();
-        self.options = Some(Options::new(repo_window));
+        self.options = Some(Options::new(repo_window).with_github());
+        self.github_op = Some(super::github::Op::Status);
         Some(Action::Send(ClientMsg::GetConfig))
     }
 
@@ -293,6 +297,10 @@ impl App {
                 self.options = None;
                 None
             }
+            options::Out::Github(op) => {
+                self.github_op = Some(op);
+                None
+            }
             options::Out::Set { key, value } => {
                 let entries = o.entries.clone();
                 self.apply_config(&entries);
@@ -302,6 +310,10 @@ impl App {
     }
 
     pub fn on_paste(&mut self, text: &str) {
+        if let Some(g) = self.options.as_mut().and_then(Options::pasting_token) {
+            g.on_paste(text);
+            return;
+        }
         // Un pegado no envía: sus saltos de línea quedan en la caja.
         self.edited();
         self.input
@@ -782,6 +794,18 @@ impl App {
     /// La sesión a la que hay que pasar, si hay una (una nueva que pediste).
     pub fn take_switch(&mut self) -> Option<SessionId> {
         self.switch.take()
+    }
+
+    /// Lo que hay que pedirle a GitHub o al llavero fuera de este hilo.
+    pub fn take_github(&mut self) -> Option<super::github::Op> {
+        self.github_op.take()
+    }
+
+    /// Volvió lo que pidió el panel de GitHub (si sigue abierto).
+    pub fn on_github(&mut self, out: super::github::Outcome) {
+        if let Some(g) = self.options.as_mut().and_then(|o| o.github.as_mut()) {
+            g.on_outcome(out);
+        }
     }
 
     pub fn notify(&mut self, msg: String) {
@@ -2941,6 +2965,49 @@ pub(crate) mod tests {
             })
             .collect();
         ServerMsg::Config { entries }
+    }
+
+    #[test]
+    fn github_se_conecta_desde_el_panel_sin_que_el_token_toque_la_caja() {
+        use super::super::github::{Op, Outcome};
+        let mut app = app_with(vec![]);
+        app.on_key(ctrl('o'));
+        assert_eq!(
+            app.take_github(),
+            Some(Op::Status),
+            "al abrir pide el estado"
+        );
+        app.on_server(config("oscuro"));
+        app.on_github(Outcome::Status {
+            account: None,
+            problem: Some("No hay token de GitHub".into()),
+            gh: false,
+        });
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(s.contains("GitHub   sin conectar   g conecta"), "{s}");
+
+        app.on_key(key(KeyCode::Char('g')));
+        app.on_key(key(KeyCode::Enter));
+        app.on_paste("ghp_SECRETO123456789012345");
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(!s.contains("SECRETO"), "{s}");
+        assert!(app.input.is_empty(), "el pegado no va a la caja");
+        assert_eq!(app.on_key(key(KeyCode::Enter)), None);
+        assert_eq!(
+            app.take_github(),
+            Some(Op::Store("ghp_SECRETO123456789012345".into()))
+        );
+        app.on_github(Outcome::Connected {
+            login: "fabio".into(),
+            warning: None,
+        });
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(s.contains("Conectado como fabio."), "{s}");
+        // Esc vuelve a la lista, que ya dice la cuenta.
+        app.on_key(key(KeyCode::Esc));
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(s.contains("GitHub   fabio (llavero)"), "{s}");
+        assert!(s.contains("Agentes a la vez"), "{s}");
     }
 
     #[test]

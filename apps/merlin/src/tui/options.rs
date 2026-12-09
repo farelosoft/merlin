@@ -5,6 +5,7 @@
 //! Lo que acepta cada opción viene en `ConfigEntry::kind`: una opción nueva
 //! en el daemon aparece sola. Sin `kind` (daemon viejo) solo se escribe.
 
+use super::github::{self, Github};
 use super::render::wrap;
 use super::theme::{Role, Theme};
 use merlin_domain::settings;
@@ -26,6 +27,8 @@ pub enum Out {
         key: String,
         value: String,
     },
+    /// Algo para el hilo de GitHub (llavero, red).
+    Github(github::Op),
 }
 
 #[derive(Debug, Default)]
@@ -42,6 +45,9 @@ pub struct Options {
     /// La ventana que fija el `merlin.toml` del repo de la sesión, que
     /// manda sobre la global.
     pub repo_window: Option<u32>,
+    /// La cuenta de GitHub (`g` abre su sección).
+    pub github: Option<Github>,
+    github_open: bool,
 }
 
 impl Options {
@@ -52,6 +58,19 @@ impl Options {
         }
     }
 
+    /// Con la fila de GitHub (la TUI pide su estado al abrir).
+    pub fn with_github(mut self) -> Self {
+        self.github = Some(Github::checking());
+        self
+    }
+
+    /// Se está escribiendo el token: el pegado va ahí.
+    pub fn pasting_token(&mut self) -> Option<&mut Github> {
+        self.github
+            .as_mut()
+            .filter(|g| self.github_open && g.typing())
+    }
+
     /// Llegó la configuración del daemon; el cursor se queda en su lugar.
     pub fn update(&mut self, entries: Vec<ConfigEntry>) {
         self.cursor = self.cursor.min(entries.len().saturating_sub(1));
@@ -59,6 +78,18 @@ impl Options {
     }
 
     pub fn on_key(&mut self, code: KeyCode) -> Out {
+        if self.github_open
+            && let Some(g) = &mut self.github
+        {
+            return match g.on_key(code) {
+                github::Out::Nothing => Out::Nothing,
+                github::Out::Back => {
+                    self.github_open = false;
+                    Out::Nothing
+                }
+                github::Out::Run(op) => Out::Github(op),
+            };
+        }
         if let Some(t) = &mut self.typing {
             match code {
                 KeyCode::Char(c) if c.is_ascii_digit() && t.len() < 9 => t.push(c),
@@ -83,6 +114,7 @@ impl Options {
         let n = self.entries.len();
         match code {
             KeyCode::Esc => return Out::Close,
+            KeyCode::Char('g') if self.github.is_some() => self.github_open = true,
             KeyCode::Up => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Down => self.cursor = (self.cursor + 1).min(n.saturating_sub(1)),
             KeyCode::Left | KeyCode::Right => {
@@ -128,8 +160,34 @@ impl Options {
     /// siempre queda a la vista.
     pub fn lines(&self, width: u16, height: u16, th: &Theme) -> Vec<Line<'static>> {
         let inner = usize::from(width.saturating_sub(4));
+        if self.github_open
+            && let Some(g) = &self.github
+        {
+            return g.lines(width, th);
+        }
+        let head: Vec<Line<'static>> = match &self.github {
+            Some(g) => vec![
+                Line::from(vec![
+                    Span::styled("  GitHub   ", th.base()),
+                    Span::styled(
+                        g.summary(),
+                        if g.connected() {
+                            th.base()
+                        } else {
+                            th.text(Role::Paused)
+                        },
+                    ),
+                    Span::styled("   g conecta", th.muted()),
+                ]),
+                Line::default(),
+            ],
+            None => Vec::new(),
+        };
         if self.entries.is_empty() {
-            return vec![Line::styled("Pidiendo la configuración…", th.muted())];
+            return head
+                .into_iter()
+                .chain([Line::styled("Pidiendo la configuración…", th.muted())])
+                .collect();
         }
         let names: Vec<String> = self.entries.iter().map(name).collect();
         let name_w = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
@@ -186,13 +244,20 @@ impl Options {
             lines.extend(wrap(err, inner, th.text(Role::Danger)));
         }
         // Lo que queda para las opciones (al menos una).
-        let room = usize::from(height).saturating_sub(lines.len()).max(1);
+        let room = usize::from(height)
+            .saturating_sub(lines.len() + head.len())
+            .max(1);
         let rows = window(rows, self.cursor, room, th);
-        rows.into_iter().chain(lines).collect()
+        head.into_iter().chain(rows).chain(lines).collect()
     }
 
     /// Las teclas, para el borde de abajo.
     pub fn hint(&self) -> String {
+        if self.github_open
+            && let Some(g) = &self.github
+        {
+            return g.hint();
+        }
         if self.typing.is_some() {
             format!(
                 " escribe {} · {} guarda · {} deja como estaba ",
@@ -202,8 +267,13 @@ impl Options {
             )
         } else {
             format!(
-                " ↑↓ elige · ←→ cambia · {} escribe · {} cierra ",
+                " ↑↓ elige · ←→ cambia · {} escribe{} · {} cierra ",
                 super::keys::ENTER,
+                if self.github.is_some() {
+                    " · g GitHub"
+                } else {
+                    ""
+                },
                 super::keys::ESC
             )
         }
