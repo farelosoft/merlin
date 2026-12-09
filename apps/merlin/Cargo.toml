@@ -18,6 +18,7 @@ github = ["dep:merlin-github"]
 merlin-domain.workspace = true
 merlin-ports.workspace = true
 merlin-protocol.workspace = true
+manolo-core.workspace = true
 merlin-client.workspace = true
 merlin-core.workspace = true
 merlin-store.workspace = true

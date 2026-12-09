@@ -146,7 +146,7 @@ impl Theme {
         }
     }
 
-    fn colored(&self) -> bool {
+    pub fn colored(&self) -> bool {
         self.depth != Depth::None
     }
 
@@ -189,6 +189,16 @@ impl Theme {
             return Color::Reset;
         }
         self.text[r as usize]
+    }
+
+    /// Texto de un color fijo (la piedra de Manolo), según lo que pinte la
+    /// terminal.
+    pub fn rgb(&self, [r, g, b]: [u8; 3]) -> Style {
+        match self.depth {
+            Depth::True => Style::new().fg(Color::Rgb(r, g, b)),
+            Depth::Ansi256 => Style::new().fg(Color::Indexed(ansi256((r, g, b)))),
+            Depth::None => Style::new(),
+        }
     }
 
     /// Texto secundario.

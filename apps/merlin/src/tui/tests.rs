@@ -810,7 +810,7 @@ fn si_el_daemon_se_cae_reconecta_y_el_turno_abierto_queda_interrumpido() {
     a.on_attached(false);
     let status = text_of(&screen(&mut a, 300, 8));
     let status = status.lines().last().unwrap_or_default().to_owned();
-    assert!(status.starts_with("⚠ interrumpido"), "{status}");
+    assert!(status.starts_with("◇ ⚠ interrumpido"), "{status}");
     assert!(status.contains("conectado"), "{status}");
 
     // La pregunta ya no se puede responder ni el turno cancelar.

@@ -18,6 +18,7 @@ pollster = "0.4"
 merlin-domain = { path = "crates/merlin-domain" }
 merlin-ports = { path = "crates/merlin-ports" }
 merlin-protocol = { path = "crates/merlin-protocol" }
+manolo-core = { path = "crates/manolo-core" }
 merlin-core = { path = "crates/merlin-core" }
 merlin-store = { path = "crates/merlin-store" }
 merlin-tools = { path = "crates/merlin-tools" }

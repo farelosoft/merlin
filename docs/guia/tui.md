@@ -146,6 +146,7 @@ eventos de la sesión, así que al reabrir una sesión se ve igual.
 
 | Parte | Qué dice |
 | --- | --- |
+| Piedra de Manolo | El primer carácter: la piedra del sombrero de Manolo (ADR-0022). Su color dice el estado de un vistazo: ámbar tenue quieto, ámbar fuerte trabajando, azul esperándote (aprobación o pausa), verde cuando una revisión de Melba sale limpia o los checks pasan, y rojo si el turno falló (se apaga al empezar otro). Se llena con la ventana usada: `◇` menos de un tercio, `◈` hasta dos tercios, `◆` más. Sin color (`NO_COLOR`) el estado va en palabras: `◇ esperándote`. Al abrir una sesión vieja muestra cómo quedó, sin repetir lo que ya pasó. |
 | Estado | `● pensando` (esperando al modelo), `◆ esperando aprobación`, `● corriendo tools`, `⏸ en espera` (ya trabajan todos los agentes permitidos, ver [configuracion.md](configuracion.md)), `○ listo`, `○ cancelado` o `✗ falló`. |
 | Paso y tiempo | En qué llamada al modelo va el turno, cuánto lleva y cuánto tardó la última respuesta del modelo. |
 | Gasto | Lo gastado en la sesión en US$ (`US$ —` hasta la primera respuesta; `+ N sin precio` si hay llamadas sin precio). Ver [monitor.md](monitor.md). |
