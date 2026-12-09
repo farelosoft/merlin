@@ -304,7 +304,12 @@ fn run_once(d: &Real, f: &Fixture, ws: &Path) -> Run {
                 }
                 _ => {}
             },
-            ServerMsg::Delta { .. } | ServerMsg::Queued { .. } => {}
+            // Avisos de progreso y de gasto: no cambian el resultado.
+            ServerMsg::Delta { .. } | ServerMsg::Queued { .. } | ServerMsg::Spend { .. } => {}
+            ServerMsg::Error { message } => {
+                run.error = Some(message);
+                break;
+            }
             other => panic!("inesperado: {other:?}"),
         }
     }
