@@ -1,7 +1,7 @@
 use crate::args::{self, ArtifactArgs, parse};
 use crate::output::{finish, tool_error};
 use crate::spec::Builtin;
-use crate::{fs, search, shell};
+use crate::{code, fs, search, shell};
 use merlin_ports::{
     ArtifactId, ArtifactStore, PortError, Sandbox, ToolContext, ToolOutput, ToolPort, ToolSpec,
 };
@@ -68,6 +68,7 @@ impl<S: Sandbox, A: ArtifactStore> ToolPort for BuiltinTool<S, A> {
             Builtin::Shell => shell::run(sb, art, ctx, parse(k, args_json)?, false).await,
             Builtin::ShellNet => shell::run(sb, art, ctx, parse(k, args_json)?, true).await,
             Builtin::ArtifactRead => artifact_read(art, ctx, parse(k, args_json)?).await,
+            Builtin::CodeOutline => code::outline(sb, art, ctx, parse(k, args_json)?).await,
         }
     }
 }

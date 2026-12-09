@@ -12,10 +12,11 @@ pub enum Builtin {
     Shell,
     ShellNet,
     ArtifactRead,
+    CodeOutline,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 8] = [
+    pub const ALL: [Builtin; 9] = [
         Builtin::FsRead,
         Builtin::FsWrite,
         Builtin::FsEdit,
@@ -24,6 +25,7 @@ impl Builtin {
         Builtin::Shell,
         Builtin::ShellNet,
         Builtin::ArtifactRead,
+        Builtin::CodeOutline,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -36,15 +38,18 @@ impl Builtin {
             Builtin::Shell => "shell",
             Builtin::ShellNet => "shell.net",
             Builtin::ArtifactRead => "artifact.read",
+            Builtin::CodeOutline => "code.outline",
         }
     }
 
     /// La clase la fija la tool, no el modelo: `shell` no puede pedir red.
     pub const fn class(self) -> PermissionClass {
         match self {
-            Builtin::FsRead | Builtin::Grep | Builtin::Glob | Builtin::ArtifactRead => {
-                PermissionClass::Read
-            }
+            Builtin::FsRead
+            | Builtin::Grep
+            | Builtin::Glob
+            | Builtin::ArtifactRead
+            | Builtin::CodeOutline => PermissionClass::Read,
             Builtin::FsWrite | Builtin::FsEdit | Builtin::Shell => PermissionClass::Write,
             Builtin::ShellNet => PermissionClass::Destructive,
         }
@@ -83,6 +88,10 @@ impl Builtin {
             Builtin::ArtifactRead => (
                 "Lee por tramos una salida grande guardada como artifact (el handle aparece al final de la salida recortada).",
                 r#"{"type":"object","properties":{"id":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"required":["id"],"additionalProperties":false}"#,
+            ),
+            Builtin::CodeOutline => (
+                "Esqueleto de un archivo de código (Rust, TypeScript/JavaScript, Python, Go): cada función, tipo, impl o clase con su firma en una línea, su rango de líneas y la primera línea de su documentación, sin los cuerpos. Úsalo antes de fs.read para saber qué hay en un archivo y leer solo el rango que necesitas.",
+                r#"{"type":"object","properties":{"path":{"type":"string","description":"Ruta relativa al workspace"}},"required":["path"],"additionalProperties":false}"#,
             ),
         };
         ToolSpec {

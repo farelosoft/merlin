@@ -69,6 +69,12 @@ pub(crate) struct ArtifactArgs {
     pub limit: Option<usize>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OutlineArgs {
+    pub path: String,
+}
+
 pub(crate) fn parse<T: DeserializeOwned>(tool: Builtin, json: &str) -> Result<T, PortError> {
     serde_json::from_str(json)
         .map_err(|e| PortError::Invalid(format!("argumentos de {}: {e}", tool.name())))
@@ -81,6 +87,7 @@ pub(crate) fn paths(tool: Builtin, json: &str) -> Result<Vec<String>, PortError>
         Builtin::FsRead => parse::<ReadArgs>(tool, json)?.path,
         Builtin::FsWrite => parse::<WriteArgs>(tool, json)?.path,
         Builtin::FsEdit => parse::<EditArgs>(tool, json)?.path,
+        Builtin::CodeOutline => parse::<OutlineArgs>(tool, json)?.path,
         Builtin::Grep => dir(parse::<GrepArgs>(tool, json)?.path),
         Builtin::Glob => dir(parse::<GlobArgs>(tool, json)?.path),
         Builtin::Shell | Builtin::ShellNet => dir(parse::<ShellArgs>(tool, json)?.cwd),

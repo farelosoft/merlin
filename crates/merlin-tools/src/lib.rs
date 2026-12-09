@@ -11,6 +11,7 @@
 //! | `shell` | write | `/bin/sh -c` en el sandbox, sin red |
 //! | `shell.net` | destructive | Igual, con red completa: siempre pide aprobación |
 //! | `artifact.read` | read | Lee por tramos una salida grande guardada |
+//! | `code.outline` | read | Esqueleto de un archivo de código (tree-sitter, `merlin-code`) |
 //!
 //! Toda ruta pasa por `Sandbox::resolve`. Las salidas que superan
 //! `ToolContext::head_bytes` se guardan enteras como artifact y al modelo le
@@ -22,6 +23,7 @@
 //! `ToolOutput { is_error: true }`.
 
 mod args;
+mod code;
 mod fs;
 mod output;
 mod search;
