@@ -10,6 +10,7 @@ fn write_req<'a>(paths: &'a [&'a str]) -> ToolRequest<'a> {
         tool: "fs.edit",
         class: PermissionClass::Write,
         paths,
+        granted: false,
     }
 }
 fn read_req() -> ToolRequest<'static> {
@@ -17,6 +18,7 @@ fn read_req() -> ToolRequest<'static> {
         tool: "fs.read",
         class: PermissionClass::Read,
         paths: &[],
+        granted: false,
     }
 }
 

@@ -11,14 +11,16 @@
 //! que ya llegó en el replay: sin huecos ni duplicados.
 
 mod backend;
+mod ci;
 mod conn;
 mod hub;
+mod monitor;
 mod project;
 mod review;
 mod session;
 mod slots;
 
-pub use backend::{Backend, DEFAULT_MODEL, GeminiBackend, Parts, Review};
+pub use backend::{Backend, DEFAULT_MODEL, GeminiBackend, IssueSource, Parts, Review};
 
 use merlin_domain::Settings;
 use merlin_ports::ConfigStore;
@@ -35,6 +37,9 @@ pub struct Limits {
     pub live_queue: usize,
     /// Mensajes pendientes de escribir por conexión.
     pub out_queue: usize,
+    /// Unidad de espera entre consultas del CI (15 s): se espera 1, 2 y 4
+    /// unidades, y se deja a las 180 (45 min).
+    pub ci_poll: Duration,
 }
 
 impl Default for Limits {
@@ -42,6 +47,7 @@ impl Default for Limits {
         Self {
             live_queue: 1024,
             out_queue: 256,
+            ci_poll: Duration::from_secs(15),
         }
     }
 }
@@ -62,6 +68,8 @@ pub(crate) struct State<B> {
     /// Huellas (`workspace\0diff_hash`) ya revisadas o sugeridas: Melba no
     /// se lanza ni se sugiere sola dos veces por el mismo cambio.
     pub reviewed: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Precios, gasto del día y umbrales de aviso (ADR-0019).
+    pub monitor: monitor::Shared,
 }
 
 impl<B> State<B> {
@@ -100,8 +108,10 @@ pub async fn serve<B: Backend>(
         hub: hub::Hub::new(limits.live_queue),
         sessions: session::Sessions::default(),
         reviewed: std::sync::Mutex::default(),
+        monitor: monitor::Shared::default(),
         limits,
     });
+    monitor::refresh(&state.store, &state.monitor).await;
     tokio::pin!(shutdown);
     loop {
         tokio::select! {

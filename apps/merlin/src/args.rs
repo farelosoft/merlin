@@ -7,11 +7,19 @@ pub const USAGE: &str = "uso:
   merlin [--model <id>]            abre la TUI con una sesión nueva en el directorio actual
   merlin --session <id>            abre la TUI en una sesión existente
   merlin run [opciones] <tarea…>   resuelve una tarea en el directorio actual, sin TUI
+  merlin run --issue <n> [tarea…]  trabaja el issue <n> del repo en su propia rama
   merlin sessions                  lista las sesiones (levanta el daemon si no corre)
   merlin melba [opciones]          Melba revisa el cambio de la rama del directorio actual
   merlin project add <ruta>        registra el repo git que contiene <ruta>
   merlin project list              lista los proyectos registrados
   merlin project rm <nombre>       quita un proyecto del registro (sus sesiones quedan)
+  merlin usage [opciones]          consumo y costo por día, sesión, proyecto, modelo o rol
+  merlin prices                    precios vigentes y modelos usados sin precio
+  merlin prices set <proveedor> <modelo> --input <US$> --output <US$> [opciones]
+                                   agrega una versión de precio (US$ por millón de tokens)
+  merlin github connect            conecta tu cuenta de GitHub (token en el llavero)
+  merlin github status             dice con qué cuenta y en qué repo
+  merlin github forget             borra el token del llavero
   merlin config                    muestra la configuración global
   merlin config set <opción> <valor>  la cambia (se aplica sin reiniciar)
   merlin --version
@@ -23,6 +31,13 @@ opciones de run:
   --max-steps <n>     llamadas al modelo por turno (por defecto 40)
   --yes, -y           aprueba sin preguntar lo de clase write (editar, shell sin red);
                       lo destructive (shell.net) siempre pregunta
+  --issue <n>         empieza desde el issue <n> de GitHub: exige la carpeta limpia,
+                      crea la rama con la plantilla del proyecto y le pasa el issue
+  --type <tipo>       tipo de la rama del issue (feat, fix, docs…; si no, se deduce)
+
+opciones de github connect:
+  --from-gh           importa el token de `gh auth token` sin preguntar
+  --stdin             lee el token de la entrada estándar (scripts)
 
 opciones de melba:
   --base <ref>        compara contra <ref> (por defecto la rama base: main o master)
@@ -30,6 +45,18 @@ opciones de melba:
   --session <id>      sesión de origen: recibe el veredicto
   --json              hallazgos en JSON
   sale con 0 sin hallazgos, 1 si rechaza, 2 con observaciones y 3 si no pudo revisar
+
+opciones de usage:
+  --today | --week | --month | --since <AAAA-MM-DD>   período (por defecto, 7 días)
+  --by day|session|project|model|role                 agrupación (por defecto, day)
+  --session <id>      detalle por paso de una sesión
+  --rebuild           rehace el consumo desde los eventos
+  --json              en JSON
+
+opciones de prices set:
+  --cache-read <US$>  --cache-write <US$>   (por defecto, 0 y el de entrada)
+  --from <AAAA-MM-DD> vale desde esa fecha (por defecto, hoy)
+  --above <tokens>    tramo: para entradas de al menos esos tokens
 ";
 
 pub const DEFAULT_MODEL: &str = "gemini-4-hydrogen";
@@ -42,8 +69,36 @@ pub enum Command {
     Run(RunOpts),
     Sessions,
     Project(ProjectCmd),
+    Github(GithubCmd),
     Config(Option<(String, String)>),
     Melba(MelbaOpts),
+    Usage(UsageOpts),
+    Prices(Option<PriceSet>),
+}
+
+/// `merlin usage …`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageOpts {
+    /// Días hacia atrás desde hoy (0 = hoy); `None` con `since`.
+    pub days: Option<u32>,
+    pub since: Option<String>,
+    pub by: String,
+    pub session: Option<SessionId>,
+    pub rebuild: bool,
+    pub json: bool,
+}
+
+/// `merlin prices set …`: los montos tal como se escribieron.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PriceSet {
+    pub provider: String,
+    pub model: String,
+    pub input: String,
+    pub output: String,
+    pub cache_read: Option<String>,
+    pub cache_write: Option<String>,
+    pub from: Option<String>,
+    pub above: Option<u64>,
 }
 
 /// `merlin melba …`.
@@ -53,6 +108,14 @@ pub struct MelbaOpts {
     pub focus: Option<String>,
     pub session: Option<SessionId>,
     pub json: bool,
+}
+
+/// `merlin github …` (ADR-0021).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GithubCmd {
+    Connect { from_gh: bool, stdin: bool },
+    Status,
+    Forget,
 }
 
 /// `merlin project …`.
@@ -76,6 +139,10 @@ pub struct RunOpts {
     pub workspace: Option<PathBuf>,
     pub max_steps: Option<u32>,
     pub yes: bool,
+    /// Empezar desde este issue (ADR-0021 §7); la tarea, si hay, se suma.
+    pub issue: Option<u64>,
+    /// `{type}` de la rama del issue.
+    pub kind: Option<String>,
 }
 
 pub fn parse(argv: &[String]) -> Result<Command, String> {
@@ -91,7 +158,10 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
             Some(a) => Err(format!("sessions no lleva argumentos: {a}")),
         },
         Some("project") => parse_project(it).map(Command::Project),
+        Some("github") => parse_github(it).map(Command::Github),
         Some("melba") => parse_melba(it).map(Command::Melba),
+        Some("usage") => parse_usage(it).map(Command::Usage),
+        Some("prices") => parse_prices(it).map(Command::Prices),
         Some("config") => {
             let rest: Vec<&String> = it.collect();
             match rest.as_slice() {
@@ -103,6 +173,119 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
             }
         }
         Some(other) => Err(format!("comando desconocido: {other}")),
+    }
+}
+
+fn parse_usage<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<UsageOpts, String> {
+    let mut o = UsageOpts {
+        days: Some(6),
+        by: "day".into(),
+        ..UsageOpts::default()
+    };
+    while let Some(a) = it.next() {
+        let mut value = |flag: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{flag} necesita un valor"))
+        };
+        match a.as_str() {
+            "--today" => o.days = Some(0),
+            "--week" => o.days = Some(6),
+            "--month" => o.days = Some(29),
+            "--since" => {
+                o.since = Some(value("--since")?);
+                o.days = None;
+            }
+            "--by" => {
+                let by = value("--by")?;
+                if !["day", "session", "project", "model", "role"].contains(&by.as_str()) {
+                    return Err(format!(
+                        "--by {by}: se espera day, session, project, model o role"
+                    ));
+                }
+                o.by = by;
+            }
+            "--session" => {
+                let id = value("--session")?;
+                o.session = Some(
+                    id.parse()
+                        .map_err(|_| format!("id de sesión inválido: {id}"))?,
+                );
+            }
+            "--rebuild" => o.rebuild = true,
+            "--json" => o.json = true,
+            other => return Err(format!("usage: opción desconocida: {other}")),
+        }
+    }
+    Ok(o)
+}
+
+fn parse_prices<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Option<PriceSet>, String> {
+    match it.next().map(String::as_str) {
+        None => return Ok(None),
+        Some("set") => {}
+        Some(other) => return Err(format!("prices: subcomando desconocido: {other}")),
+    }
+    let (Some(provider), Some(model)) = (it.next(), it.next()) else {
+        return Err(
+            "uso: merlin prices set <proveedor> <modelo> --input <US$> --output <US$>".into(),
+        );
+    };
+    let mut p = PriceSet {
+        provider: provider.clone(),
+        model: model.clone(),
+        ..PriceSet::default()
+    };
+    while let Some(a) = it.next() {
+        let v = it
+            .next()
+            .cloned()
+            .ok_or_else(|| format!("{a} necesita un valor"))?;
+        match a.as_str() {
+            "--input" => p.input = v,
+            "--output" => p.output = v,
+            "--cache-read" => p.cache_read = Some(v),
+            "--cache-write" => p.cache_write = Some(v),
+            "--from" => p.from = Some(v),
+            "--above" => {
+                p.above = Some(
+                    v.parse()
+                        .map_err(|_| format!("--above {v}: se espera un número de tokens"))?,
+                )
+            }
+            other => return Err(format!("prices set: opción desconocida: {other}")),
+        }
+    }
+    if p.input.is_empty() || p.output.is_empty() {
+        return Err("prices set necesita --input y --output (US$ por millón de tokens)".into());
+    }
+    Ok(Some(p))
+}
+
+fn parse_github<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<GithubCmd, String> {
+    let cmd = match it.next().map(String::as_str) {
+        Some("connect") => {
+            let (mut from_gh, mut stdin) = (false, false);
+            for a in it.by_ref() {
+                match a.as_str() {
+                    "--from-gh" => from_gh = true,
+                    "--stdin" => stdin = true,
+                    other => return Err(format!("github connect: opción desconocida: {other}")),
+                }
+            }
+            if from_gh && stdin {
+                return Err("github connect: --from-gh o --stdin, no los dos".into());
+            }
+            GithubCmd::Connect { from_gh, stdin }
+        }
+        Some("status") => GithubCmd::Status,
+        Some("forget") => GithubCmd::Forget,
+        None => return Err("github necesita un subcomando: connect, status o forget".into()),
+        Some(other) => return Err(format!("github: subcomando desconocido: {other}")),
+    };
+    match it.next() {
+        Some(extra) => Err(format!("argumento de más: {extra}")),
+        None => Ok(cmd),
     }
 }
 
@@ -183,6 +366,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Command, St
         workspace: None,
         max_steps: None,
         yes: false,
+        issue: None,
+        kind: None,
     };
     let mut words: Vec<&str> = Vec::new();
     let mut rest_is_prompt = false;
@@ -211,6 +396,17 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Command, St
                 }
                 opts.max_steps = Some(n);
             }
+            "--issue" => {
+                let v = value("--issue")?;
+                let n: u64 = v
+                    .trim_start_matches('#')
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("--issue espera un número, no {v:?}"))?;
+                opts.issue = Some(n);
+            }
+            "--type" => opts.kind = Some(value("--type")?),
             flag if flag.starts_with('-') && flag.len() > 1 => {
                 return Err(format!("opción desconocida: {flag}"));
             }
@@ -218,7 +414,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Command, St
         }
     }
     opts.prompt = words.join(" ").trim().to_owned();
-    if opts.prompt.is_empty() {
+    if opts.kind.is_some() && opts.issue.is_none() {
+        return Err("--type solo vale con --issue".into());
+    }
+    if opts.prompt.is_empty() && opts.issue.is_none() {
         return Err("falta la tarea: merlin run \"…\"".into());
     }
     Ok(Command::Run(opts))
@@ -365,5 +564,91 @@ mod tests {
         assert!(p(&["run", "--max-steps", "0", "x"]).is_err());
         assert!(p(&["run", "--max-steps", "muchos", "x"]).is_err());
         assert!(p(&["run", "--rapido", "x"]).is_err());
+    }
+    #[test]
+    fn usage_y_prices() {
+        let p = |a: &[&str]| parse(&a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            p(&["usage"]),
+            Ok(Command::Usage(UsageOpts {
+                days: Some(6),
+                by: "day".into(),
+                ..UsageOpts::default()
+            }))
+        );
+        assert!(matches!(
+            p(&["usage", "--month", "--by", "role", "--json"]),
+            Ok(Command::Usage(UsageOpts { days: Some(29), json: true, ref by, .. })) if by == "role"
+        ));
+        assert!(matches!(
+            p(&["usage", "--since", "2026-12-01"]),
+            Ok(Command::Usage(UsageOpts {
+                days: None,
+                since: Some(_),
+                ..
+            }))
+        ));
+        assert!(p(&["usage", "--by", "hora"]).is_err());
+        assert_eq!(p(&["prices"]), Ok(Command::Prices(None)));
+        assert!(matches!(
+            p(&[
+                "prices", "set", "gemini", "m", "--input", "1,5", "--output", "7,5", "--above",
+                "200000"
+            ]),
+            Ok(Command::Prices(Some(PriceSet {
+                above: Some(200_000),
+                ..
+            })))
+        ));
+        assert!(p(&["prices", "set", "gemini", "m", "--input", "1"]).is_err());
+    }
+
+    #[test]
+    fn subcomandos_de_github() {
+        let v = |a: &[&str]| parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            v(&["github", "connect"]),
+            Ok(Command::Github(GithubCmd::Connect {
+                from_gh: false,
+                stdin: false
+            }))
+        );
+        assert_eq!(
+            v(&["github", "connect", "--from-gh"]),
+            Ok(Command::Github(GithubCmd::Connect {
+                from_gh: true,
+                stdin: false
+            }))
+        );
+        assert_eq!(
+            v(&["github", "status"]),
+            Ok(Command::Github(GithubCmd::Status))
+        );
+        assert_eq!(
+            v(&["github", "forget"]),
+            Ok(Command::Github(GithubCmd::Forget))
+        );
+        assert!(v(&["github"]).is_err());
+        assert!(v(&["github", "connect", "--from-gh", "--stdin"]).is_err());
+        assert!(v(&["github", "status", "x"]).is_err());
+    }
+
+    #[test]
+    fn run_desde_un_issue() {
+        let o = run_opts(&["run", "--issue", "#165"]);
+        assert_eq!((o.issue, o.prompt.as_str(), o.kind), (Some(165), "", None));
+        let o = run_opts(&[
+            "run", "--issue", "7", "--type", "fix", "y", "agrega", "tests",
+        ]);
+        assert_eq!(o.issue, Some(7));
+        assert_eq!(o.kind.as_deref(), Some("fix"));
+        assert_eq!(o.prompt, "y agrega tests");
+        assert!(p(&["run", "--issue", "x"]).is_err());
+        assert!(p(&["run", "--issue", "0"]).is_err());
+        assert!(
+            p(&["run", "--type", "fix", "algo"]).is_err(),
+            "--type sin --issue"
+        );
+        assert!(p(&["run"]).is_err(), "sin tarea ni issue");
     }
 }

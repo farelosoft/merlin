@@ -1,0 +1,178 @@
+//! `merlin github connect|status|forget` (HU #163, ADR-0021): conectar la
+//! cuenta de GitHub una vez, sin editar archivos. El token queda en el
+//! llavero; antes de guardarlo se comprueba con GitHub a quién pertenece.
+
+use crate::args::GithubCmd;
+use crate::config;
+use anyhow::{Context, Result, anyhow, bail};
+use merlin_git::GitChangeSource;
+use merlin_github::http::UreqHttp;
+use merlin_github::token::{self, KEYCHAIN_SERVICE, Source};
+use merlin_github::{Account, GitHub, Token};
+use merlin_sandbox::{NativeSandbox, SandboxConfig};
+use std::io::{BufRead, IsTerminal, Write};
+use std::sync::Arc;
+
+pub fn github(cmd: GithubCmd) -> Result<()> {
+    match cmd {
+        GithubCmd::Connect { from_gh, stdin } => connect(from_gh, stdin),
+        GithubCmd::Status => status(),
+        GithubCmd::Forget => forget(),
+    }
+}
+
+fn account(token: Token) -> Result<Account> {
+    pollster::block_on(GitHub::new(UreqHttp::new(token)).account())
+        .map_err(|e| anyhow!("GitHub no aceptó el token: {e}"))
+}
+
+fn connect(from_gh: bool, stdin: bool) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    let token = if from_gh {
+        Token::from_gh()?
+    } else if stdin {
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        Token::new(line)?
+    } else {
+        if !std::io::stdin().is_terminal() {
+            bail!("sin terminal: usa `merlin github connect --stdin` o `--from-gh`");
+        }
+        match Token::from_gh() {
+            Ok(t)
+                if ask(
+                    &mut out,
+                    "Encontré tu sesión de `gh`. ¿Importo su token? [S/n] ",
+                )? =>
+            {
+                t
+            }
+            _ => {
+                writeln!(
+                    out,
+                    "Crea un fine-grained token en https://github.com/settings/personal-access-tokens\n\
+                     con acceso a tus repos y estos permisos: Contents, Pull requests, Issues\n\
+                     y Actions (lectura y escritura), y Metadata (lectura)."
+                )?;
+                Token::new(read_hidden(
+                    &mut out,
+                    "Pega el token (no se ve al escribir): ",
+                )?)?
+            }
+        }
+    };
+    let who = account(token.clone())?;
+    token.store()?;
+    writeln!(
+        out,
+        "GitHub conectado como {} (llavero: {KEYCHAIN_SERVICE}).",
+        who.login
+    )?;
+    if let Some(scopes) = who.scopes.filter(|s| !s.contains("repo")) {
+        writeln!(
+            out,
+            "Ojo: el token no tiene el permiso `repo` (tiene: {scopes}); no podrá abrir PR."
+        )?;
+    }
+    Ok(())
+}
+
+fn status() -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    match Token::load() {
+        Ok((t, source)) => {
+            let from = match source {
+                Source::Env => "GITHUB_TOKEN",
+                Source::Keychain => "el llavero",
+            };
+            match account(t) {
+                Ok(a) => writeln!(out, "GitHub: conectado como {} (token de {from})", a.login)?,
+                Err(e) => writeln!(out, "GitHub: hay token en {from}, pero {e:#}")?,
+            }
+        }
+        Err(e) => writeln!(out, "GitHub: sin conectar. {e}")?,
+    }
+    let dir = std::env::current_dir().context("directorio actual")?;
+    let mut sandbox = SandboxConfig::new(&dir, config::home_dir().as_deref());
+    sandbox.read_only = true;
+    let git = GitChangeSource::new(Arc::new(NativeSandbox::new(sandbox, config::home_dir())?));
+    match pollster::block_on(git.github_repo()) {
+        Ok(Some(repo)) => writeln!(out, "Repo de este directorio: {repo}")?,
+        Ok(None) => writeln!(out, "Este directorio no tiene un `origin` de GitHub.")?,
+        Err(_) => writeln!(out, "Este directorio no es un repo git.")?,
+    }
+    Ok(())
+}
+
+fn forget() -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    if token::forget()? {
+        writeln!(out, "Token de GitHub borrado del llavero.")?;
+    } else {
+        writeln!(out, "No había token de GitHub en el llavero.")?;
+    }
+    if std::env::var_os(token::ENV).is_some() {
+        writeln!(out, "Ojo: GITHUB_TOKEN sigue definido en este entorno.")?;
+    }
+    Ok(())
+}
+
+fn ask(out: &mut impl Write, question: &str) -> Result<bool> {
+    write!(out, "{question}")?;
+    out.flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    let a = line.trim().to_lowercase();
+    Ok(a.is_empty() || a == "s" || a == "si" || a == "sí" || a == "y")
+}
+
+/// Lee una línea sin eco en la terminal; el eco vuelve aunque falle la lectura.
+fn read_hidden(out: &mut impl Write, prompt: &str) -> Result<String> {
+    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+    write!(out, "{prompt}")?;
+    out.flush()?;
+    let stdin = std::io::stdin();
+    let before = tcgetattr(&stdin).context("leyendo la configuración de la terminal")?;
+    let mut hidden = before.clone();
+    hidden.local_modes.remove(LocalModes::ECHO);
+    tcsetattr(&stdin, OptionalActions::Now, &hidden).context("ocultando lo que se escribe")?;
+    let mut line = String::new();
+    let read = stdin.lock().read_line(&mut line);
+    let _ = tcsetattr(&stdin, OptionalActions::Now, &before);
+    writeln!(out)?;
+    read?;
+    Ok(line)
+}
+
+/// Deja la carpeta lista para trabajar el issue `number` (ADR-0021 §7):
+/// limpia, en la rama del issue, con el issue leído. `{user}` es la cuenta de
+/// GitHub del token.
+pub fn start_issue(
+    workspace: &std::path::Path,
+    number: u64,
+    kind: Option<&str>,
+) -> Result<merlin_core::IssueStart> {
+    let home = config::home_dir();
+    let sandbox = NativeSandbox::new(SandboxConfig::new(workspace, home.as_deref()), home.clone())
+        .context("sandbox")?;
+    let tree = merlin_git::GitTree::new(Arc::new(sandbox));
+    let gh = GitHub::connect()
+        .map_err(|e| anyhow!("{e}. Conecta tu cuenta con `merlin github connect`"))?;
+    let user = pollster::block_on(gh.account())
+        .map_err(|e| anyhow!("GitHub no aceptó el token: {e}"))?
+        .login;
+    let profile = merlin_core::git_profile(workspace, home.as_deref())?;
+    pollster::block_on(merlin_core::start_from_issue(
+        &tree, &gh, &profile, &user, kind, number,
+    ))
+    .map_err(|e| anyhow!("{e}"))
+}
+
+/// El host y la auth para `pr.open`; el error dice cómo conectarlo.
+pub fn remote() -> merlin_flow::RemoteSlot<GitHub> {
+    let (token, _) = Token::load().map_err(|e| e.to_string())?;
+    Ok(Arc::new(merlin_flow::Remote {
+        auth: token.git_auth(),
+        host: GitHub::new(UreqHttp::new(token)),
+    }))
+}

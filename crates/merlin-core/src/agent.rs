@@ -7,8 +7,8 @@ use merlin_domain::{
     ToolRequest, TurnId, TurnState, Usage,
 };
 use merlin_ports::{
-    Clock, Content, EventStore, Message, ModelPort, ModelRequest, ModelResponse, ModelSink, Offset,
-    PortError, Role, StopReason, ToolContext, ToolOutput, ToolPort, UnixMillis,
+    Clock, Content, EventStore, Message, ModelEvent, ModelPort, ModelRequest, ModelResponse,
+    ModelSink, Offset, PortError, Role, StopReason, ToolContext, ToolOutput, ToolPort, UnixMillis,
 };
 use merlin_protocol::{ContextParts, Event, PROTOCOL_VERSION, ProtocolError, SessionRole};
 use std::future::Future;
@@ -251,6 +251,12 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         Ok(agent)
     }
 
+    /// Guarda un evento del harness en la sesión (`IssueLoaded`,
+    /// `BranchCreated`…): lo que pasó fuera del loop pero es parte de ella.
+    pub async fn record<O: Observer>(&self, ev: Event, obs: &mut O) -> Result<(), CoreError> {
+        self.emit(ev, obs).await
+    }
+
     pub fn session_id(&self) -> SessionId {
         self.session.id
     }
@@ -310,8 +316,8 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 }
                 Err(e) => return Err(e.into()),
             };
-            let resp = match self.complete(turn, obs, cancel.as_mut()).await? {
-                Called::Done(resp) => resp,
+            let (resp, timing) = match self.complete(turn, obs, cancel.as_mut()).await? {
+                Called::Done(resp, timing) => (resp, timing),
                 Called::Failed(e) => {
                     self.session.open_turn_mut()?.fail(short(&e.to_string()))?;
                     return self.close(turn, usage, String::new(), last_stop, obs).await;
@@ -335,6 +341,8 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     stop: resp.stop,
                     usage: resp.usage,
                     parts: Some(parts),
+                    latency_ms: Some(timing.latency_ms),
+                    ttft_ms: timing.ttft_ms,
                 },
                 obs,
             )
@@ -493,12 +501,26 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
     ) -> Result<Called, CoreError> {
         let mut attempt = 0u32;
         loop {
-            let Some(res) = or_cancel(self.model.complete(&self.req, obs), cancel.as_mut()).await
+            let started = self.clock.now().0;
+            let mut timed = Timed {
+                inner: &mut *obs,
+                clock: &self.clock,
+                first: None,
+            };
+            let Some(res) =
+                or_cancel(self.model.complete(&self.req, &mut timed), cancel.as_mut()).await
             else {
                 return Ok(Called::Cancelled);
             };
+            let first = timed.first;
             match res {
-                Ok(resp) => return Ok(Called::Done(resp)),
+                Ok(resp) => {
+                    let timing = Timing {
+                        latency_ms: self.clock.now().0.saturating_sub(started),
+                        ttft_ms: first.map(|t| t.saturating_sub(started)),
+                    };
+                    return Ok(Called::Done(resp, timing));
+                }
                 Err(e) if e.is_retryable() && attempt < self.config.max_retries => {
                     attempt += 1;
                     let wait_ms = match e {
@@ -568,6 +590,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     tool: name,
                     class,
                     paths: &refs,
+                    granted: self.tools[idx].granted(args),
                 },
                 args.clone(),
             )?;
@@ -808,9 +831,33 @@ enum Paused {
 }
 
 enum Called {
-    Done(ModelResponse),
+    Done(ModelResponse, Timing),
     Failed(PortError),
     Cancelled,
+}
+
+/// Cuánto tardó la llamada que respondió (ADR-0019).
+#[derive(Debug, Clone, Copy)]
+struct Timing {
+    latency_ms: u64,
+    /// Hasta el primer trozo en streaming; `None` si no hubo streaming.
+    ttft_ms: Option<u64>,
+}
+
+/// Pasa los trozos del modelo al observer y anota cuándo llegó el primero.
+struct Timed<'a, O, C> {
+    inner: &'a mut O,
+    clock: &'a C,
+    first: Option<u64>,
+}
+
+impl<O: ModelSink, C: Clock> ModelSink for Timed<'_, O, C> {
+    fn on_event(&mut self, ev: ModelEvent<'_>) {
+        if self.first.is_none() {
+            self.first = Some(self.clock.now().0);
+        }
+        self.inner.on_event(ev);
+    }
 }
 
 /// Espera `f` salvo que `cancel` termine antes; `None` si se canceló. Mira

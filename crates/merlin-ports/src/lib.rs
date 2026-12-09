@@ -20,11 +20,13 @@ mod code_host;
 mod config;
 mod error;
 mod events;
+mod issue_tracker;
 mod model;
 mod projects;
 mod sandbox;
 mod time;
 mod tool;
+mod working_tree;
 
 #[cfg(feature = "test-support")]
 pub mod contract;
@@ -43,6 +45,7 @@ pub use code_host::{
 pub use config::ConfigStore;
 pub use error::PortError;
 pub use events::{EventStore, Offset, StoredEvent};
+pub use issue_tracker::{Issue, IssueTracker, READ_ISSUE_CLASS};
 pub use model::{
     Block, Capabilities, Content, Message, ModelEvent, ModelPort, ModelRequest, ModelResponse,
     ModelSink, Role, StopReason, ToolSpec,
@@ -51,3 +54,4 @@ pub use projects::ProjectStore;
 pub use sandbox::{Access, Command, ExecOutput, NetworkAccess, Sandbox};
 pub use time::{Clock, IdGen, UnixMillis};
 pub use tool::{ArtifactId, ToolContext, ToolOutput, ToolPort};
+pub use working_tree::{BRANCH_CLASS, BranchSwitch, Commit, GitAuth, WorkingTree};

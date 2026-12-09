@@ -20,6 +20,7 @@ fn open(c: &mut Client, workspace: &Path) -> Result<SessionId, String> {
         model: None,
         project: None,
         task: None,
+        issue: None,
     };
     match c.request(&msg).expect("new") {
         ServerMsg::SessionCreated { session } => Ok(session),

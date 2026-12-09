@@ -6,6 +6,28 @@
 
 mod args;
 mod config;
+#[cfg(feature = "github")]
+mod github;
+#[cfg(not(feature = "github"))]
+mod github {
+    const SIN: &str = "este merlin se compiló sin el conector GitHub (feature `github`)";
+
+    pub fn github(_: crate::args::GithubCmd) -> anyhow::Result<()> {
+        anyhow::bail!(SIN)
+    }
+
+    pub fn remote() -> merlin_flow::RemoteSlot<merlin_flow::NoHost> {
+        Err(SIN.into())
+    }
+
+    pub fn start_issue(
+        _: &std::path::Path,
+        _: u64,
+        _: Option<&str>,
+    ) -> anyhow::Result<merlin_core::IssueStart> {
+        anyhow::bail!(SIN)
+    }
+}
 mod melba;
 mod projects;
 mod run;
@@ -13,6 +35,7 @@ mod sessions;
 mod settings;
 mod tui;
 mod ui;
+mod usage;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -56,6 +79,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(args::Command::Github(cmd)) => match github::github(cmd) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(args::Command::Config(set)) => match settings::config(set) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -68,6 +98,20 @@ fn main() -> ExitCode {
             Err(e) => {
                 let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
                 ExitCode::from(melba::EXIT_ERROR)
+            }
+        },
+        Ok(args::Command::Usage(opts)) => match usage::usage(opts) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(args::Command::Prices(set)) => match usage::prices(set) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
             }
         },
         Ok(args::Command::Sessions) => match sessions::sessions() {

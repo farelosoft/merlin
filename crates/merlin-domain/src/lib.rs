@@ -14,6 +14,7 @@
 mod budget;
 mod error;
 mod finding;
+pub mod git_template;
 mod ids;
 pub mod melba;
 mod permission;
@@ -28,6 +29,7 @@ mod usage;
 pub use budget::{ContextBudget, Section, SectionStatus};
 pub use error::DomainError;
 pub use finding::{Finding, FindingError, Location, Severity};
+pub use git_template::{Enforce, GitProfile, slugify};
 pub use ids::{SessionId, ToolCallId, TurnId};
 pub use permission::{Decision, PathPattern, PermissionClass, PermissionPolicy, Rule, ToolRequest};
 pub use project::{Project, project_name};
@@ -36,4 +38,7 @@ pub use session::Session;
 pub use settings::{Settings, WorkWindow, work_window};
 pub use tool_call::{ApprovedBy, DeniedBy, ToolCall, ToolCallState, ToolFailure};
 pub use turn::{Turn, TurnFailure, TurnPhase, TurnState};
-pub use usage::{MicroUsd, Pricing, Usage};
+pub use usage::{
+    MicroUsd, PRICE_KEY, PriceBook, PriceEntry, PriceError, Pricing, Spend, Usage, format_usd,
+    parse_price_value, parse_usd_per_mtok, price_key, price_value,
+};

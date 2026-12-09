@@ -32,7 +32,7 @@ fn read_until(c: &mut Client, stop: impl Fn(&Event) -> bool) -> Vec<Got> {
                     return got;
                 }
             }
-            ServerMsg::Delta { .. } => {}
+            ServerMsg::Delta { .. } | ServerMsg::Spend { .. } => {}
             ServerMsg::Error { .. } => got.push(Got::Error),
             other => panic!("mensaje inesperado: {other:?}"),
         }

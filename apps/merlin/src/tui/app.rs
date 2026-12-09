@@ -13,9 +13,9 @@ use super::render::{activity_line, duration, tokens, usage};
 use super::tabs;
 use super::theme::{Role, Theme};
 use super::transcript::{Block as Item, PauseCard, Phase, ReviewCard, ToolCard, Transcript, Who};
-use merlin_domain::Project;
 use merlin_domain::SessionId;
 use merlin_domain::settings::{self, Detail, ThemeChoice};
+use merlin_domain::{MicroUsd, Project, format_usd};
 use merlin_ports::Offset;
 use merlin_protocol::wire::{ClientMsg, ConfigEntry, Overview, ServerMsg, SessionInfo};
 use ratatui::Frame;
@@ -190,6 +190,14 @@ impl App {
             ServerMsg::Queued { session, waiting } if session == self.session => {
                 self.transcript.set_queued(waiting);
             }
+            ServerMsg::Spend {
+                session,
+                cost_micro_usd,
+                unpriced,
+                cache_pct,
+            } if session == self.session => {
+                self.transcript.spend = Some((cost_micro_usd, unpriced, cache_pct));
+            }
             ServerMsg::Lagged { session, last } if session == self.session => {
                 // El replay sigue justo después de lo último que se aplicó.
                 let from = Offset(last.0.max(self.transcript.last_offset()) + 1);
@@ -352,6 +360,7 @@ impl App {
             }
             KeyCode::Char('o') if ctrl => return self.open_options(),
             KeyCode::Char('r') if ctrl => return self.review_key(),
+            KeyCode::Char('g') if ctrl => return self.pass_ci_failure(),
             KeyCode::Char('t') if ctrl => self.fold_thinking = !self.fold_thinking,
             KeyCode::Char('p') if ctrl => self.panel = !self.panel,
             KeyCode::Char('s') if ctrl => {
@@ -523,8 +532,10 @@ impl App {
             let i = at.map_or(0, |i| i.saturating_add_signed(d));
             ids.get(i.min(ids.len().saturating_sub(1))).copied()
         };
+        // `#7` o `7` en la caja y `n`: sesión desde ese issue (ADR-0021 §7).
+        let issue = issue_number(self.input.text());
         match code {
-            KeyCode::Char('n') if self.input.is_empty() => {
+            KeyCode::Char('n') if self.input.is_empty() || issue.is_some() => {
                 // En el proyecto de la sesión elegida; si no, en el de ahora.
                 let project = cursor
                     .and_then(|c| self.sessions.iter().find(|s| s.session == c))
@@ -541,11 +552,15 @@ impl App {
                 }
                 self.picker = None;
                 self.awaiting_new = true;
+                if issue.is_some() {
+                    self.input.take();
+                }
                 return Some(Some(Action::Send(ClientMsg::NewSession {
                     workspace,
                     model: None,
                     project: None,
                     task: None,
+                    issue,
                 })));
             }
             KeyCode::Up => self.picker = Some(moved(-1)),
@@ -724,6 +739,20 @@ impl App {
         self.notice = Some("hallazgos enviados al agente".into());
         self.selected = None;
         Some(Action::Send(ClientMsg::PassFindings { review }))
+    }
+
+    /// `ctrl-g`: le pasa al agente la cola del log del check que falló en
+    /// el último `ChecksUpdated`.
+    fn pass_ci_failure(&mut self) -> Option<Action> {
+        let Some((check_id, name)) = self.transcript.ci_failure().cloned() else {
+            self.notice = Some("no hay un check fallido que pasar".into());
+            return None;
+        };
+        self.notice = Some(format!("log de {name} enviado al agente"));
+        Some(Action::Send(ClientMsg::PassCiFailure {
+            session: self.session,
+            check_id,
+        }))
     }
 
     /// Si hay al menos una tarjeta a la que `Tab` pueda ir.
@@ -964,7 +993,7 @@ impl App {
                         .title(Span::styled(" Inicio ", th.fill(Role::Files)))
                         .title_bottom(Line::styled(
                             format!(
-                                " ↑↓ elige · {} abre · n sesión nueva · {} vuelve ",
+                                " ↑↓ elige · {} abre · n sesión nueva · #12 n desde el issue 12 · {} vuelve ",
                                 keys::ENTER,
                                 keys::ESC
                             ),
@@ -1232,6 +1261,9 @@ impl App {
             } else if !h.melba && !self.transcript.totals.written.is_empty() {
                 v.push((k(keys::CTRL_R), "revisa con Melba", Role::Danger));
             }
+            if self.transcript.ci_failure().is_some() {
+                v.push((k(keys::CTRL_G), "pasa el fallo del CI", Role::Danger));
+            }
             v.extend([
                 (k(CTRL_S), "sesiones", Role::Files),
                 (k(CTRL_P), "panel", Role::Merlin),
@@ -1275,6 +1307,20 @@ impl App {
         if let Some(ms) = st.last_step_ms {
             spans.push(Span::styled(format!(" (modelo {})", duration(ms)), dim));
         }
+        // Lo gastado, siempre (ADR-0019 §6): sin precio no es 0.
+        spans.push(sep());
+        spans.push(match t.spend {
+            // El % de caché ya va con los tokens del turno y de la sesión.
+            Some((cost, unpriced, _)) => {
+                let money = match (cost, unpriced) {
+                    (_, 0) => format_usd(MicroUsd(cost)),
+                    (0, n) => format!("US$ ? ({n} sin precio)"),
+                    (_, n) => format!("{} + {n} sin precio", format_usd(MicroUsd(cost))),
+                };
+                Span::styled(money, th.text(Role::Files))
+            }
+            None => Span::styled("US$ —", dim),
+        });
         spans.push(sep());
         spans.push(Span::raw(format!("turno {}", usage(&st.turn))));
         spans.push(Span::styled(
@@ -1379,6 +1425,10 @@ fn help_rows() -> Vec<(String, String)> {
         (
             CTRL_R.into(),
             "revisa el cambio con Melba · en su revisión, vuelve a la sesión".into(),
+        ),
+        (
+            keys::CTRL_G.into(),
+            "le pasa al agente el log del check que falló en el CI".into(),
         ),
         (
             "p (en una revisión)".into(),
@@ -1653,6 +1703,15 @@ pub enum Conn {
     /// Llegó `Lagged`: se pidió el replay y aún no llegó nada nuevo.
     Lagged,
     Disconnected,
+}
+
+/// `#7` o `7` (con espacios alrededor) → 7.
+fn issue_number(text: &str) -> Option<u64> {
+    text.trim()
+        .trim_start_matches('#')
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)
 }
 
 #[cfg(test)]
@@ -1930,6 +1989,8 @@ pub(crate) mod tests {
                 cache_write: 0,
             },
             parts: None,
+            latency_ms: None,
+            ttft_ms: None,
         }
     }
 
@@ -2825,6 +2886,42 @@ pub(crate) mod tests {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
     }
 
+    fn checks(failed: &[(u64, &str)], pending: u32) -> Event {
+        Event::ChecksUpdated {
+            sha: "abcdef0123456789".into(),
+            passed: 3,
+            failed: failed.len() as u32,
+            pending,
+            failed_names: failed.iter().map(|(_, n)| (*n).to_owned()).collect(),
+            failed_ids: failed.iter().map(|(id, _)| *id).collect(),
+            timed_out: false,
+        }
+    }
+
+    #[test]
+    fn un_check_fallido_se_anuncia_y_ctrl_g_le_pasa_el_log_al_agente() {
+        let mut app = app_with(vec![]);
+        assert!(app.on_key(ctrl('g')).is_none());
+        assert!(text_of(&screen(&mut app, 100, 20)).contains("no hay un check fallido"));
+
+        let mut app = app_with(vec![checks(&[(42, "clippy")], 1)]);
+        let s = text_of(&screen(&mut app, 120, 20));
+        assert!(
+            s.contains("Checks de abcdef0: 3 ok · 1 fallaron (clippy) · 1 en curso"),
+            "{s}"
+        );
+        assert!(s.contains("pasa el fallo del CI"), "{s}");
+        let session = app.session;
+        assert!(matches!(
+            app.on_key(ctrl('g')),
+            Some(Action::Send(ClientMsg::PassCiFailure { session: s, check_id: 42 })) if s == session
+        ));
+
+        // Un empuje nuevo que pasa limpia el fallo.
+        let mut app = app_with(vec![checks(&[(42, "clippy")], 0), checks(&[], 0)]);
+        assert!(app.on_key(ctrl('g')).is_none());
+    }
+
     /// La configuración como la manda el daemon de ahora.
     fn config(theme: &str) -> ServerMsg {
         let entries = settings::KEYS
@@ -3540,6 +3637,8 @@ pub(crate) mod tests {
                 stop: StopReason::ToolUse,
                 usage: Usage::default(),
                 parts: None,
+                latency_ms: None,
+                ttft_ms: None,
             },
             Event::ToolCallProposed {
                 turn: TurnId::new(1),
@@ -3674,6 +3773,7 @@ pub(crate) mod tests {
                 model: None,
                 project: None,
                 task: None,
+                issue: None,
             }))
         );
         assert!(app.picker.is_none(), "el inicio se cierra");
@@ -3686,6 +3786,48 @@ pub(crate) mod tests {
         assert_eq!(app.take_switch(), None);
     }
 
+    #[test]
+    fn numero_de_issue_y_n_abre_la_sesion_desde_el_issue() {
+        assert_eq!(issue_number(" #12 "), Some(12));
+        assert_eq!(issue_number("7"), Some(7));
+        assert_eq!(issue_number("#0"), None);
+        assert_eq!(issue_number("nuevo"), None);
+        let mut app = detailed();
+        app.on_server(ServerMsg::Sessions {
+            sessions: vec![info(1, false)],
+            overview: Some(Overview::default()),
+        });
+        app.on_server(ServerMsg::Projects {
+            projects: vec![Project {
+                name: "pagos".into(),
+                root: "/repos/pagos".into(),
+            }],
+        });
+        app.on_key(ctrl('s'));
+        for c in "#12".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        let got = app.on_key(key(KeyCode::Char('n')));
+        assert!(
+            matches!(
+                got,
+                Some(Action::Send(ClientMsg::NewSession {
+                    issue: Some(12),
+                    ..
+                }))
+            ),
+            "{got:?}"
+        );
+        assert!(app.input.is_empty(), "la caja queda limpia");
+        // Con texto que no es un número, `n` escribe.
+        app.on_key(ctrl('s'));
+        for c in "hola".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(app.on_key(key(KeyCode::Char('n'))), None);
+        assert_eq!(app.input.text(), "holan");
+    }
+
     fn finish(app: &mut App, state: TurnState) {
         let at = app.transcript.last_offset();
         let events = vec![
@@ -3696,6 +3838,8 @@ pub(crate) mod tests {
                 stop: StopReason::EndTurn,
                 usage: Usage::default(),
                 parts: None,
+                latency_ms: None,
+                ttft_ms: None,
             },
             Event::TurnFinished {
                 turn: TurnId::new(1),

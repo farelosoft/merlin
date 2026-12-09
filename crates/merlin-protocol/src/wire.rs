@@ -63,6 +63,11 @@ pub enum ClientMsg {
         project: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
+        /// Empezar desde este issue del repo de `origin` (ADR-0021 §7): el
+        /// daemon exige la carpeta limpia, crea la rama y manda el issue
+        /// como primer mensaje.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<u64>,
     },
     /// Replay desde `from` (inclusive) y luego eventos en vivo.
     Subscribe {
@@ -143,6 +148,12 @@ pub enum ClientMsg {
     PassFindings {
         review: SessionId,
     },
+    /// Le pasa a la sesión la cola del log de un check fallido (ADR-0021
+    /// §4), como un mensaje: lo decide la persona.
+    PassCiFailure {
+        session: SessionId,
+        check_id: u64,
+    },
 }
 
 /// Del daemon al frontend.
@@ -214,6 +225,19 @@ pub enum ServerMsg {
         session: Option<SessionId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+    },
+    /// Lo gastado en la sesión, en vivo (ADR-0019 §6): llega al suscribirse
+    /// y después de cada paso del modelo. No se guarda; sale de
+    /// `usage_events` y la tabla de precios.
+    Spend {
+        session: SessionId,
+        cost_micro_usd: u64,
+        /// Llamadas sin precio (su costo no se suma).
+        #[serde(default)]
+        unpriced: u64,
+        /// Tokens de entrada servidos desde caché, en % de la entrada.
+        #[serde(default)]
+        cache_pct: u8,
     },
     /// Error de un comando (sesión desconocida, aprobación ya resuelta…).
     Error {
@@ -500,12 +524,14 @@ mod tests {
                 model: Some("gemini-4-hydrogen".into()),
                 project: Some("pagos".into()),
                 task: Some("HU-12".into()),
+                issue: None,
             },
             ClientMsg::NewSession {
                 workspace: "/ws".into(),
                 model: None,
                 project: None,
                 task: None,
+                issue: None,
             },
             ClientMsg::Subscribe {
                 session: sid(),
@@ -557,6 +583,10 @@ mod tests {
                 focus: None,
             },
             ClientMsg::PassFindings { review: sid() },
+            ClientMsg::PassCiFailure {
+                session: sid(),
+                check_id: 42,
+            },
         ]
     }
 
@@ -694,6 +724,12 @@ mod tests {
                 session: None,
                 note: Some("no hay cambios que revisar".into()),
             },
+            ServerMsg::Spend {
+                session: sid(),
+                cost_micro_usd: 12_300,
+                unpriced: 1,
+                cache_pct: 45,
+            },
         ]
     }
 
@@ -829,6 +865,8 @@ mod bench {
             stop: merlin_ports::StopReason::EndTurn,
             usage: merlin_domain::Usage::default(),
             parts: None,
+            latency_ms: None,
+            ttft_ms: None,
         };
         let payload = ev.encode().expect("encode");
         let frames: Vec<EventFrame> = (1..=10_000)

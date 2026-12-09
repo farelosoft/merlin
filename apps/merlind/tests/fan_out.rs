@@ -33,6 +33,7 @@ fn dos_clientes_ven_los_mismos_eventos_en_el_mismo_orden() {
         match a.recv().expect("recv") {
             ServerMsg::Event(f) => seen_a.events.push((f.offset.0, f.kind)),
             ServerMsg::Delta { .. } => seen_a.deltas += 1,
+            ServerMsg::Spend { .. } => {}
             other => panic!("{other:?}"),
         }
     }
@@ -68,6 +69,7 @@ fn un_cliente_que_no_lee_recibe_lagged_y_no_frena_a_nadie() {
     let limits = Limits {
         live_queue: 256,
         out_queue: 8,
+        ..Limits::default()
     };
     let d = Daemon::start(6_000, limits);
     let mut rapido = d.client();

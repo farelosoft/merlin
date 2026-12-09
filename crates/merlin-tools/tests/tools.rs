@@ -78,7 +78,8 @@ fn registra_todas_las_tools_con_su_spec() {
             "glob",
             "shell",
             "shell.net",
-            "artifact.read"
+            "artifact.read",
+            "code.outline"
         ]
     );
 }
@@ -235,7 +236,12 @@ fn grep_respeta_gitignore_y_filtra_por_glob() {
     );
     assert_eq!(o.head, "README.md:1:Hola mundo\n");
     let o = f.run(Builtin::Grep, r#"{"pattern":"hola","max_results":1}"#);
-    assert!(o.head.contains("se cortó en 1"), "{}", o.head);
+    assert!(
+        o.head
+            .contains("[… 1 coincidencias más en 1 archivos. Todas: artifact.read id="),
+        "{}",
+        o.head
+    );
     assert_eq!(
         f.run(Builtin::Grep, r#"{"pattern":"zzz"}"#).head,
         "sin coincidencias"
@@ -379,4 +385,89 @@ fn escritura_atomica_conserva_permisos_y_no_deja_temporales() {
         .filter(|e| e.file_name().to_string_lossy().starts_with(".merlin-"))
         .collect();
     assert!(leftovers.is_empty(), "temporales: {leftovers:?}");
+}
+
+#[test]
+fn grep_agrupa_corta_y_deja_todo_en_un_artifact() {
+    let f = fx();
+    let many: String = (1..=30).map(|i| format!("hola {i}\n")).collect();
+    std::fs::write(f.ws.join("src/muchas.rs"), &many).expect("write");
+    let largo = format!("hola {}\n", "x".repeat(500));
+    std::fs::write(f.ws.join("src/larga.rs"), &largo).expect("write");
+    let o = f.run(Builtin::Grep, r#"{"pattern":"hola","glob":"src/**"}"#);
+    let h = &o.head;
+    // Una sola coincidencia: ruta:línea:texto, como siempre.
+    assert!(h.contains("src/lib.rs:2:// TODO: hola\n"), "{h}");
+    // Varias: la ruta una vez y debajo las líneas, con el tope por archivo.
+    assert!(
+        h.contains("src/muchas.rs (10 de 30)\n 1:hola 1\n 2:hola 2\n"),
+        "{h}"
+    );
+    assert!(!h.contains(" 11:hola 11"), "{h}");
+    // La línea larga se corta con «…».
+    let larga = h
+        .lines()
+        .find(|l| l.starts_with("src/larga.rs:1:"))
+        .expect("larga");
+    assert!(larga.ends_with('…') && larga.len() < 260, "{larga}");
+    // El pie dice cuánto falta y dónde está todo.
+    let id = h
+        .split("artifact.read id=")
+        .nth(1)
+        .and_then(|r| r.strip_suffix(']'))
+        .expect("handle");
+    assert!(h.contains("[… 20 coincidencias más en 1 archivos."), "{h}");
+    let all = f.run(
+        Builtin::ArtifactRead,
+        &format!(r#"{{"id":"{id}","limit":100000}}"#),
+    );
+    assert!(
+        all.head.contains("src/muchas.rs:30:hola 30"),
+        "{}",
+        all.head
+    );
+    // Solo rutas.
+    let o = f.run(
+        Builtin::Grep,
+        r#"{"pattern":"hola","glob":"src/**","files_only":true}"#,
+    );
+    assert_eq!(
+        o.head,
+        "src/larga.rs (1)\nsrc/lib.rs (1)\nsrc/main.rs (1)\nsrc/muchas.rs (30)\n"
+    );
+    // Más por archivo si se pide.
+    let o = f.run(
+        Builtin::Grep,
+        r#"{"pattern":"hola","glob":"src/muchas.rs","max_per_file":50}"#,
+    );
+    assert!(
+        o.head.contains(" 30:hola 30") && !o.head.contains("más en"),
+        "{}",
+        o.head
+    );
+}
+
+#[test]
+fn code_outline_da_el_esqueleto_y_errores_claros() {
+    let f = fx();
+    std::fs::write(
+        f.ws.join("src/agente.rs"),
+        "/// Un agente.\npub struct Agente;\n\nimpl Agente {\n    /// Corre.\n    pub fn correr(&self) -> u8 {\n        1\n    }\n}\n",
+    )
+    .expect("write");
+    let o = f.run(Builtin::CodeOutline, r#"{"path":"src/agente.rs"}"#);
+    assert!(!o.is_error, "{}", o.head);
+    let want = "src/agente.rs · Rust · 9 líneas · 3 definiciones\n\
+                2-2  pub struct Agente  // Un agente.\n\
+                4-9  impl Agente\n  \
+                6-8  pub fn correr(&self) -> u8  // Corre.\n";
+    assert_eq!(o.head, want);
+    let o = f.run(Builtin::CodeOutline, r#"{"path":"README.md"}"#);
+    assert!(o.is_error && o.head.contains("fs.read"), "{}", o.head);
+    let o = f.run(Builtin::CodeOutline, r#"{"path":"no-existe.rs"}"#);
+    assert!(o.is_error, "{}", o.head);
+    assert!(matches!(
+        f.run_with(Builtin::CodeOutline, r#"{"path":"../fuera.rs"}"#, 1024),
+        Err(PortError::Denied(_))
+    ));
 }

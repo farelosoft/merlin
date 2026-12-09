@@ -16,9 +16,12 @@
 use futures_util::future::{join3, try_join4};
 use merlin_ports::{
     Access, ChangeBase, ChangeRequest, ChangeSnapshot, ChangeSource, Command, EmptyTreeReason,
-    ExecOutput, NetworkAccess, PortError, Sandbox, UntrackedFile,
+    ExecOutput, NetworkAccess, PortError, RepoRef, Sandbox, UntrackedFile,
 };
 use std::sync::Arc;
+
+mod tree;
+pub use tree::GitTree;
 
 /// Tope del diff completo. Más grande, se pide otra base.
 const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
@@ -50,32 +53,102 @@ impl<S> GitChangeSource<S> {
     }
 }
 
+/// `git` en el sandbox, sin red, con la configuración que no se deja al repo.
+pub(crate) async fn run_git<S: Sandbox>(
+    sandbox: &S,
+    args: &[&str],
+    max_output: usize,
+) -> Result<ExecOutput, PortError> {
+    exec_git(sandbox, args, max_output, GitOpts::default()).await
+}
+
+/// Lo que cambia entre llamadas a git del harness.
+#[derive(Debug, Default)]
+pub(crate) struct GitOpts {
+    /// Corren los hooks del repo (el commit, el `pre-push`).
+    pub hooks: bool,
+    /// Red completa (solo el push; ver ADR-0021 §3).
+    pub network: bool,
+    /// Variables extra (el token del push, por `GIT_CONFIG_*`).
+    pub env: Vec<(String, String)>,
+    pub timeout_ms: Option<u64>,
+}
+
+/// Como [`run_git`], pero `hooks` deja correr los del repo (el commit:
+/// ADR-0021 §3). Igual sin red y con el entorno limpio: sin token.
+pub(crate) async fn exec_git<S: Sandbox>(
+    sandbox: &S,
+    args: &[&str],
+    max_output: usize,
+    opts: GitOpts,
+) -> Result<ExecOutput, PortError> {
+    let mut all = vec![
+        "-c",
+        "core.quotePath=false",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.untrackedCache=false",
+    ];
+    if !opts.hooks {
+        // Ningún hook del repo corre por el harness (ADR-0021 §3).
+        all.extend_from_slice(&["-c", "core.hooksPath=/dev/null"]);
+    }
+    all.extend_from_slice(args);
+    sandbox
+        .exec(&Command {
+            program: "git".into(),
+            args: all.into_iter().map(str::to_owned).collect(),
+            cwd: ".".into(),
+            env: [
+                ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
+                ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+                ("LC_ALL".into(), "C".into()),
+            ]
+            .into_iter()
+            .chain(opts.env)
+            .collect(),
+            network: if opts.network {
+                NetworkAccess::Full
+            } else {
+                NetworkAccess::None
+            },
+            timeout_ms: opts.timeout_ms.unwrap_or(TIMEOUT_MS),
+            max_output_bytes: max_output,
+        })
+        .await
+}
+
 impl<S: Sandbox> GitChangeSource<S> {
     async fn git(&self, args: &[&str], max_output: usize) -> Result<ExecOutput, PortError> {
-        let mut all = vec![
-            "-c",
-            "core.quotePath=false",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.untrackedCache=false",
-        ];
-        all.extend_from_slice(args);
-        self.sandbox
-            .exec(&Command {
-                program: "git".into(),
-                args: all.into_iter().map(str::to_owned).collect(),
-                cwd: ".".into(),
-                env: vec![
-                    ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
-                    ("GIT_TERMINAL_PROMPT".into(), "0".into()),
-                    ("LC_ALL".into(), "C".into()),
-                ],
-                network: NetworkAccess::None,
-                timeout_ms: TIMEOUT_MS,
-                max_output_bytes: max_output,
-            })
-            .await
+        run_git(&*self.sandbox, args, max_output).await
+    }
+
+    /// URL del remoto `name` (`origin` normalmente). `None` si no existe.
+    pub async fn remote_url(&self, name: &str) -> Result<Option<String>, PortError> {
+        let valid = !name.is_empty()
+            && !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+        if !valid {
+            return Err(PortError::Invalid(format!("remoto inválido: {name:?}")));
+        }
+        let out = self.git(&["remote", "get-url", name], 4096).await?;
+        match out.exit_code {
+            Some(0) => Ok(Some(first_line(&out.stdout)).filter(|u| !u.is_empty())),
+            // 2: no existe el remoto.
+            Some(2) => Ok(None),
+            _ => Err(failure(&["remote"], &out)),
+        }
+    }
+
+    /// El repo de GitHub de `origin`, si lo es (ADR-0021).
+    pub async fn github_repo(&self) -> Result<Option<RepoRef>, PortError> {
+        Ok(self
+            .remote_url("origin")
+            .await?
+            .and_then(|u| RepoRef::from_remote_url(&u)))
     }
 
     /// Como [`Self::git`], pero exige salir con 0.
@@ -317,7 +390,7 @@ fn missing_base(tried: &[String]) -> PortError {
     ))
 }
 
-fn failure(args: &[&str], out: &ExecOutput) -> PortError {
+pub(crate) fn failure(args: &[&str], out: &ExecOutput) -> PortError {
     let err = String::from_utf8_lossy(&out.stderr);
     let msg = err.lines().next().unwrap_or("").trim();
     if out.timed_out {
@@ -330,7 +403,7 @@ fn failure(args: &[&str], out: &ExecOutput) -> PortError {
     ))
 }
 
-fn first_line(bytes: &[u8]) -> String {
+pub(crate) fn first_line(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes)
         .lines()
         .next()
@@ -339,7 +412,7 @@ fn first_line(bytes: &[u8]) -> String {
         .to_owned()
 }
 
-fn split_z(bytes: &[u8]) -> Vec<String> {
+pub(crate) fn split_z(bytes: &[u8]) -> Vec<String> {
     bytes
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())

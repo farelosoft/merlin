@@ -12,10 +12,11 @@ pub enum Builtin {
     Shell,
     ShellNet,
     ArtifactRead,
+    CodeOutline,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 8] = [
+    pub const ALL: [Builtin; 9] = [
         Builtin::FsRead,
         Builtin::FsWrite,
         Builtin::FsEdit,
@@ -24,6 +25,7 @@ impl Builtin {
         Builtin::Shell,
         Builtin::ShellNet,
         Builtin::ArtifactRead,
+        Builtin::CodeOutline,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -36,15 +38,18 @@ impl Builtin {
             Builtin::Shell => "shell",
             Builtin::ShellNet => "shell.net",
             Builtin::ArtifactRead => "artifact.read",
+            Builtin::CodeOutline => "code.outline",
         }
     }
 
     /// La clase la fija la tool, no el modelo: `shell` no puede pedir red.
     pub const fn class(self) -> PermissionClass {
         match self {
-            Builtin::FsRead | Builtin::Grep | Builtin::Glob | Builtin::ArtifactRead => {
-                PermissionClass::Read
-            }
+            Builtin::FsRead
+            | Builtin::Grep
+            | Builtin::Glob
+            | Builtin::ArtifactRead
+            | Builtin::CodeOutline => PermissionClass::Read,
             Builtin::FsWrite | Builtin::FsEdit | Builtin::Shell => PermissionClass::Write,
             Builtin::ShellNet => PermissionClass::Destructive,
         }
@@ -65,8 +70,8 @@ impl Builtin {
                 r#"{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_string","new_string"],"additionalProperties":false}"#,
             ),
             Builtin::Grep => (
-                "Busca una expresión regular en los archivos del workspace (respeta .gitignore). Devuelve ruta:línea:texto.",
-                r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Directorio o archivo; por defecto el workspace"},"glob":{"type":"string","description":"Filtra archivos, p. ej. **/*.rs"},"case_insensitive":{"type":"boolean"},"max_results":{"type":"integer","minimum":1}},"required":["pattern"],"additionalProperties":false}"#,
+                "Busca una expresión regular en los archivos del workspace (respeta .gitignore). Agrupa por archivo: la ruta y debajo línea:texto (con una sola coincidencia, ruta:línea:texto). Muestra hasta max_results en total (100) y max_per_file por archivo (10); si se corta, al final dice cuántas faltan y el handle con todas. files_only: solo las rutas con su número de coincidencias.",
+                r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Directorio o archivo; por defecto el workspace"},"glob":{"type":"string","description":"Filtra archivos, p. ej. **/*.rs"},"case_insensitive":{"type":"boolean"},"max_results":{"type":"integer","minimum":1},"max_per_file":{"type":"integer","minimum":1},"files_only":{"type":"boolean"}},"required":["pattern"],"additionalProperties":false}"#,
             ),
             Builtin::Glob => (
                 "Lista archivos del workspace que coinciden con un patrón glob (respeta .gitignore), ordenados por ruta.",
@@ -83,6 +88,10 @@ impl Builtin {
             Builtin::ArtifactRead => (
                 "Lee por tramos una salida grande guardada como artifact (el handle aparece al final de la salida recortada).",
                 r#"{"type":"object","properties":{"id":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"required":["id"],"additionalProperties":false}"#,
+            ),
+            Builtin::CodeOutline => (
+                "Esqueleto de un archivo de código (Rust, TypeScript/JavaScript, Python, Go): cada función, tipo, impl o clase con su firma en una línea, su rango de líneas y la primera línea de su documentación, sin los cuerpos. Úsalo antes de fs.read para saber qué hay en un archivo y leer solo el rango que necesitas.",
+                r#"{"type":"object","properties":{"path":{"type":"string","description":"Ruta relativa al workspace"}},"required":["path"],"additionalProperties":false}"#,
             ),
         };
         ToolSpec {

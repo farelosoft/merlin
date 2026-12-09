@@ -1,0 +1,315 @@
+//! Empezar una sesión desde un issue (ADR-0021 §7): lo determinista lo hace
+//! el harness antes de que el modelo vea nada. Exige la carpeta limpia, lee
+//! el issue, arma el nombre de la rama con la plantilla (ADR-0015) y la crea
+//! desde la base. Devuelve los eventos para la sesión y el primer mensaje.
+
+use merlin_domain::git_template::GitProfile;
+use merlin_ports::{BranchSwitch, Issue, IssueTracker, PortError, RepoRef, WorkingTree};
+use merlin_protocol::Event;
+
+/// Archivos sucios que se nombran en el error; el resto se cuenta.
+const SHOW_DIRTY: usize = 10;
+
+#[derive(Debug, thiserror::Error)]
+pub enum IssueError {
+    #[error("la carpeta no tiene un remoto `origin` de GitHub: no sé de qué repo es el issue")]
+    NoRepo,
+    #[error("{}", dirty_message(.0))]
+    Dirty(Vec<String>),
+    #[error("la plantilla de ramas no sirve para este issue: {0}")]
+    Template(String),
+    #[error(transparent)]
+    Port(#[from] PortError),
+}
+
+fn dirty_message(files: &[String]) -> String {
+    let mut shown: Vec<&str> = files.iter().take(SHOW_DIRTY).map(String::as_str).collect();
+    let more = files.len().saturating_sub(SHOW_DIRTY);
+    if more > 0 {
+        shown.push("…");
+    }
+    let tail = if more > 0 {
+        format!(" ({more} más)")
+    } else {
+        String::new()
+    };
+    format!(
+        "la carpeta tiene cambios sin commit: {}{tail}. Haz commit o stash antes de empezar desde un issue; no creé la rama",
+        shown.join(", ")
+    )
+}
+
+/// Lo que dejó listo el harness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueStart {
+    pub repo: RepoRef,
+    pub issue: Issue,
+    pub branch: BranchSwitch,
+    /// `{user}` con el que se armó la rama.
+    pub user: String,
+}
+
+impl IssueStart {
+    /// `IssueLoaded` y `BranchCreated`, en ese orden.
+    pub fn events(&self) -> [Event; 2] {
+        [
+            Event::IssueLoaded {
+                repo: format!("{}/{}", self.repo.owner, self.repo.name),
+                number: self.issue.number,
+                title: self.issue.title.clone(),
+                url: self.issue.url.clone(),
+            },
+            Event::BranchCreated {
+                name: self.branch.name.clone(),
+                base: self.branch.base.clone(),
+                existed: self.branch.existed,
+            },
+        ]
+    }
+
+    /// El primer mensaje: el issue tal cual, con dónde se trabaja.
+    pub fn prompt(&self) -> String {
+        let body = self.issue.body.trim();
+        let body = if body.is_empty() {
+            "(el issue no tiene descripción)"
+        } else {
+            body
+        };
+        let rama = if self.branch.existed {
+            format!("Sigues en la rama `{}`, que ya existía.", self.branch.name)
+        } else {
+            format!(
+                "Estás en la rama `{}`, recién creada desde `{}`.",
+                self.branch.name, self.branch.base
+            )
+        };
+        format!(
+            "Trabaja en el issue #{} de {}/{}: {}\n{}\n\n{body}\n\n{rama}",
+            self.issue.number, self.repo.owner, self.repo.name, self.issue.title, self.issue.url
+        )
+    }
+}
+
+/// El `{type}` de la rama: por las etiquetas del issue o el principio del
+/// título; si no dice nada, `feat`. Siempre uno de `types`.
+pub fn branch_kind(issue: &Issue, types: &[String]) -> String {
+    let by_label = issue.labels.iter().find_map(|l| {
+        Some(match l.to_lowercase().as_str() {
+            "bug" | "fix" => "fix",
+            "documentation" | "docs" => "docs",
+            "refactor" => "refactor",
+            "performance" | "perf" => "perf",
+            "test" | "tests" => "test",
+            "ci" => "ci",
+            "chore" => "chore",
+            _ => return None,
+        })
+    });
+    let title = issue.title.to_lowercase();
+    let by_title = [
+        ("bug", "fix"),
+        ("fix", "fix"),
+        ("docs", "docs"),
+        ("perf", "perf"),
+        ("refactor", "refactor"),
+        ("test", "test"),
+        ("ci", "ci"),
+        ("chore", "chore"),
+        ("spike", "docs"),
+    ]
+    .into_iter()
+    .find(|(p, _)| {
+        title
+            .strip_prefix(p)
+            .is_some_and(|rest| rest.starts_with([':', '(', ' ']))
+    })
+    .map(|(_, k)| k);
+    let want = by_label.or(by_title).unwrap_or("feat");
+    if types.iter().any(|t| t == want) {
+        want.to_owned()
+    } else {
+        types.first().cloned().unwrap_or_else(|| want.to_owned())
+    }
+}
+
+/// Deja todo listo para trabajar el issue `number`: carpeta limpia, issue
+/// leído y rama creada (o retomada). Si algo falla, no se cambió de rama.
+pub async fn start_from_issue<W: WorkingTree, I: IssueTracker>(
+    tree: &W,
+    issues: &I,
+    profile: &GitProfile,
+    user: &str,
+    kind: Option<&str>,
+    number: u64,
+) -> Result<IssueStart, IssueError> {
+    let repo = tree.origin().await?.ok_or(IssueError::NoRepo)?;
+    // Primero lo local: sin red no se pierde tiempo si la carpeta está sucia.
+    let dirty = tree.dirty().await?;
+    if !dirty.is_empty() {
+        return Err(IssueError::Dirty(dirty));
+    }
+    let issue = issues.issue(&repo, number).await?;
+    let kind = match kind {
+        Some(k) if profile.types.iter().any(|t| t == k) => k.to_owned(),
+        Some(k) => {
+            return Err(IssueError::Template(format!(
+                "el tipo `{k}` no está en la lista ({})",
+                profile.types.join(", ")
+            )));
+        }
+        None => branch_kind(&issue, &profile.types),
+    };
+    let name = profile
+        .branch_name(user, &kind, number, &issue.title)
+        .map_err(|e| IssueError::Template(e.to_string()))?;
+    let base = tree.default_base().await?;
+    let branch = tree.switch_branch(&name, &base).await?;
+    Ok(IssueStart {
+        repo,
+        issue,
+        branch,
+        user: user.to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merlin_ports::fakes::{FakeIssues, FakeTree};
+    use pollster::block_on;
+
+    fn issue(n: u64, title: &str, labels: &[&str]) -> Issue {
+        Issue {
+            number: n,
+            title: title.into(),
+            body: "Como persona…\n\n## Criterios\n- [ ] algo".into(),
+            labels: labels.iter().map(|l| (*l).into()).collect(),
+            open: true,
+            url: format!("https://github.com/farelosoft/merlin/issues/{n}"),
+        }
+    }
+
+    fn issues(list: &[Issue]) -> FakeIssues {
+        let f = FakeIssues::default();
+        for i in list {
+            f.issues.lock().expect("lock").insert(i.number, i.clone());
+        }
+        f
+    }
+
+    #[test]
+    fn crea_la_rama_con_la_plantilla_y_arma_el_mensaje() {
+        let tree = FakeTree::default();
+        let tracker = issues(&[issue(165, "HU: empezar una sesión desde un issue", &[])]);
+        let s = block_on(start_from_issue(
+            &tree,
+            &tracker,
+            &GitProfile::default(),
+            "victorfrl",
+            None,
+            165,
+        ))
+        .expect("start");
+        assert_eq!(
+            s.branch.name,
+            "victorfrl/feat/165-hu-empezar-una-sesion-desde-un-issue"
+        );
+        assert_eq!(s.branch.base, "main");
+        assert!(!s.branch.existed);
+        assert_eq!(*tree.current.lock().expect("lock"), s.branch.name);
+        let p = s.prompt();
+        assert!(
+            p.starts_with("Trabaja en el issue #165 de farelosoft/merlin: HU: empezar"),
+            "{p}"
+        );
+        assert!(p.contains("## Criterios"), "{p}");
+        assert!(p.contains("recién creada desde `main`"), "{p}");
+        let kinds: Vec<_> = s.events().iter().map(Event::kind).collect();
+        assert_eq!(kinds, ["IssueLoaded", "BranchCreated"]);
+    }
+
+    #[test]
+    fn carpeta_sucia_no_crea_la_rama_y_dice_que_hay() {
+        let tree = FakeTree::default();
+        *tree.dirty.lock().expect("lock") = (0..12).map(|i| format!("f{i}.rs")).collect();
+        let tracker = issues(&[issue(1, "x", &[])]);
+        let e = block_on(start_from_issue(
+            &tree,
+            &tracker,
+            &GitProfile::default(),
+            "yo",
+            None,
+            1,
+        ))
+        .expect_err("sucia");
+        let msg = e.to_string();
+        assert!(
+            msg.contains("f0.rs, f1.rs") && msg.contains("(2 más)"),
+            "{msg}"
+        );
+        assert_eq!(*tree.current.lock().expect("lock"), "main");
+        assert_eq!(tree.branches.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn errores_sin_repo_issue_inexistente_y_tipo_raro() {
+        let mut tree = FakeTree::default();
+        let tracker = issues(&[issue(1, "x", &[])]);
+        let p = GitProfile::default();
+        let e = block_on(start_from_issue(&tree, &tracker, &p, "yo", None, 2)).expect_err("no hay");
+        assert!(matches!(e, IssueError::Port(PortError::NotFound(_))), "{e}");
+        let e = block_on(start_from_issue(
+            &tree,
+            &tracker,
+            &p,
+            "yo",
+            Some("feature"),
+            1,
+        ))
+        .expect_err("tipo");
+        assert!(e.to_string().contains("feature"), "{e}");
+        tree.origin = None;
+        let e =
+            block_on(start_from_issue(&tree, &tracker, &p, "yo", None, 1)).expect_err("sin repo");
+        assert!(matches!(e, IssueError::NoRepo));
+    }
+
+    #[test]
+    fn retoma_la_rama_si_ya_existe() {
+        let tree = FakeTree::default();
+        tree.branches
+            .lock()
+            .expect("lock")
+            .push("yo/fix/3-bug-se-cae".into());
+        let tracker = issues(&[issue(3, "Bug: se cae", &[])]);
+        let s = block_on(start_from_issue(
+            &tree,
+            &tracker,
+            &GitProfile::default(),
+            "yo",
+            None,
+            3,
+        ))
+        .expect("start");
+        assert!(s.branch.existed);
+        assert!(s.prompt().contains("que ya existía"));
+    }
+
+    #[test]
+    fn tipo_por_etiqueta_o_titulo() {
+        let types = GitProfile::default().types;
+        let k = |t: &str, l: &[&str]| branch_kind(&issue(1, t, l), &types);
+        assert_eq!(k("HU: algo", &[]), "feat");
+        assert_eq!(k("algo", &["bug"]), "fix");
+        assert_eq!(k("Bug: se cae", &[]), "fix");
+        assert_eq!(k("docs(design): x", &[]), "docs");
+        assert_eq!(k("Spike: medir", &[]), "docs");
+        assert_eq!(k("perf(gemini): x", &["enhancement"]), "perf");
+        assert_eq!(k("Fixture nueva", &[]), "feat", "«Fixture» no es fix");
+        // Un tipo que el perfil no tiene cae en el primero de la lista.
+        assert_eq!(
+            branch_kind(&issue(1, "Bug: x", &[]), &["feat".into()]),
+            "feat"
+        );
+    }
+}

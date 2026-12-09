@@ -482,4 +482,42 @@ mod tests {
         assert_eq!(grouped("8000"), "8000");
         assert_eq!(grouped("auto"), "auto");
     }
+    #[test]
+    fn los_precios_son_filas_del_panel_y_guardar_manda_la_version_nueva() {
+        let text = Some(ConfigKind::Text {
+            hint: "p. ej. 1,5 7,5 0,075".into(),
+        });
+        let mut base = entry(
+            "price:gemini/gemini-4-hydrogen",
+            "1,5 7,5 0,075 1,5",
+            text.clone(),
+        );
+        base.label = Some("Precio · gemini/gemini-4-hydrogen".into());
+        let mut missing = entry("price:gemini/nuevo", "", text);
+        missing.label = Some("Precio · gemini/nuevo (sin precio)".into());
+        let mut o = Options::new(None);
+        o.update(vec![base, missing]);
+        let th = Theme::default();
+        let all: String = o
+            .lines(WIDTH, 30, &th)
+            .iter()
+            .map(|l| l.to_string() + "\n")
+            .collect();
+        assert!(all.contains("Precio · gemini/gemini-4-hydrogen"), "{all}");
+        assert!(all.contains("1,5 7,5 0,075 1,5"), "{all}");
+        assert!(all.contains("(sin precio)"), "{all}");
+        // El que no tiene precio: se escribe y se manda con su clave.
+        o.on_key(KeyCode::Down);
+        o.on_key(KeyCode::Enter);
+        for c in "2 8".chars() {
+            o.on_key(KeyCode::Char(c));
+        }
+        assert_eq!(
+            o.on_key(KeyCode::Enter),
+            Out::Set {
+                key: "price:gemini/nuevo".into(),
+                value: "2 8".into()
+            }
+        );
+    }
 }

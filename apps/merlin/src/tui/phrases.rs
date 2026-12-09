@@ -73,6 +73,21 @@ fn forms(tool: &str, args_json: &str, paths: &[String]) -> Option<Forms> {
             format!("Está leyendo {path}"),
             format!("leer {path}"),
         ),
+        "code.outline" => three(
+            format!("Miró el esqueleto de {path}"),
+            format!("Está mirando el esqueleto de {path}"),
+            format!("ver el esqueleto de {path}"),
+        ),
+        "git.commit" => three(
+            format!("Hizo un commit: {}", field("summary")),
+            "Está haciendo un commit".into(),
+            format!("hacer un commit: {}", field("summary")),
+        ),
+        "pr.open" => three(
+            format!("Publicó la rama y el PR: {}", field("summary")),
+            "Está publicando la rama".into(),
+            format!("publicar la rama y abrir el PR: {}", field("summary")),
+        ),
         "fs.write" => {
             let n = lines(field("content"));
             three(

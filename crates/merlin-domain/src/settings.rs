@@ -49,6 +49,10 @@ pub const MELBA_LONG_TOKENS: &str = "melba.long_tokens";
 pub const MELBA_RISK_LINES: &str = "melba.risk.lines";
 pub const MELBA_RISK_FILES: &str = "melba.risk.files";
 pub const MELBA_RISK_PATHS: &str = "melba.risk.paths";
+/// Aviso de gasto por sesión, en US$ (ADR-0019 §7); vacío = apagado.
+pub const SPEND_SESSION: &str = "monitor.aviso_sesion_usd";
+/// Aviso de gasto por día, en US$; vacío = apagado.
+pub const SPEND_DAY: &str = "monitor.aviso_dia_usd";
 
 /// [`crate::melba::DEFAULT_CRITICAL`] separado por comas (un test lo vigila).
 const DEFAULT_RISK_PATHS: &str = "**/auth/**, **/security/**, **/pagos/**, **/payments/**, **/billing/**, **/migrations/**, **/infra/**, **/deploy/**, .github/workflows/**, Dockerfile*, **/*sandbox*/**";
@@ -202,6 +206,16 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         DEFAULT_RISK_PATHS,
         "rutas críticas, separadas por comas: un cambio que las toca es de riesgo alto",
     ),
+    (
+        SPEND_SESSION,
+        "2",
+        "avisa una vez cuando una sesión gasta más de estos US$ (vacío: sin aviso); no pausa nada",
+    ),
+    (
+        SPEND_DAY,
+        "10",
+        "avisa una vez cuando el día gasta más de estos US$ (vacío: sin aviso); no pausa nada",
+    ),
 ];
 
 /// Qué valores acepta una opción, para que una interfaz los ofrezca sin
@@ -288,6 +302,18 @@ pub fn spec(key: &str) -> Option<(&'static str, Kind)> {
             "Riesgo alto · rutas",
             Kind::Text {
                 hint: "patrones separados por comas, p. ej. **/auth/**, Dockerfile*",
+            },
+        ),
+        SPEND_SESSION => (
+            "Aviso de gasto · sesión (US$)",
+            Kind::Text {
+                hint: "US$, p. ej. 2 o 0,50; vacío: sin aviso",
+            },
+        ),
+        SPEND_DAY => (
+            "Aviso de gasto · día (US$)",
+            Kind::Text {
+                hint: "US$, p. ej. 10; vacío: sin aviso",
             },
         ),
         _ => return None,
@@ -392,6 +418,15 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
                 Ok(parts.join(", "))
             }
         }
+        SPEND_SESSION | SPEND_DAY => {
+            let v = value.trim();
+            if v.is_empty() {
+                return Ok(String::new());
+            }
+            crate::usage::parse_usd_per_mtok(v)
+                .map(|m| (m.0 as f64 / 1e6).to_string())
+                .map_err(|_| format!("{key}: un monto en US$ ≥ 0 o vacío, no {value:?}"))
+        }
         other => {
             let known: Vec<&str> = KEYS.iter().map(|(k, _, _)| *k).collect();
             Err(format!(
@@ -446,6 +481,18 @@ pub fn melba(pairs: &[(&str, &str)]) -> (Routing, RiskRules) {
         max_files: num(MELBA_RISK_FILES, DEFAULT_MAX_FILES),
     };
     (routing, rules)
+}
+
+/// Los umbrales de aviso de gasto `(sesión, día)` en micro-USD; `None`:
+/// apagado.
+pub fn spend_limits(pairs: &[(&str, &str)]) -> (Option<crate::MicroUsd>, Option<crate::MicroUsd>) {
+    let get = |k| {
+        let v = value_of(pairs, k);
+        (!v.is_empty())
+            .then(|| crate::usage::parse_usd_per_mtok(&v).ok())
+            .flatten()
+    };
+    (get(SPEND_SESSION), get(SPEND_DAY))
 }
 
 /// Qué hacer solo con un cambio de riesgo `risk`.

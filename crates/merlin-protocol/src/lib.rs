@@ -128,6 +128,13 @@ pub enum Event {
         /// En qué se fue la entrada de este paso (v1, opcional).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parts: Option<ContextParts>,
+        /// Cuánto tardó la llamada que respondió, sin reintentos (v1,
+        /// opcional; ADR-0019).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        latency_ms: Option<u64>,
+        /// Tiempo hasta el primer trozo de la respuesta (v1, opcional).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttft_ms: Option<u64>,
     },
     /// Error reintentable del modelo: se espera `wait_ms` y se repite el paso.
     ModelRetry {
@@ -274,6 +281,82 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff_hash: Option<String>,
     },
+    /// El gasto pasó un umbral de aviso (ADR-0019 §7). Una vez por sesión o
+    /// por día; no pausa nada. `unpriced`: llamadas sin precio, así que el
+    /// gasto real puede ser mayor.
+    SpendWarning {
+        scope: SpendScope,
+        limit_micro_usd: u64,
+        spent_micro_usd: u64,
+        #[serde(default)]
+        unpriced: u64,
+    },
+    /// La sesión empezó desde un issue (ADR-0021 §6). Su cuerpo va como
+    /// primer mensaje.
+    IssueLoaded {
+        /// `owner/nombre`.
+        repo: String,
+        number: u64,
+        title: String,
+        url: String,
+    },
+    /// El harness dejó la carpeta en la rama del issue: la creó desde
+    /// `base` o, con `existed`, cambió a la que ya había.
+    BranchCreated {
+        name: String,
+        base: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        existed: bool,
+    },
+    /// El harness hizo un commit con `git.commit` (ADR-0021 §3).
+    Committed {
+        sha: String,
+        title: String,
+        /// Archivos que entraron.
+        #[serde(default)]
+        files: u32,
+    },
+    /// El harness empujó la rama con `pr.open` (nunca forzado).
+    Pushed {
+        branch: String,
+        sha: String,
+    },
+    /// `pr.open` abrió el PR o, con `updated`, encontró el que ya había y le
+    /// sumó el push.
+    PullRequestOpened {
+        number: u64,
+        url: String,
+        #[serde(default)]
+        draft: bool,
+        #[serde(default)]
+        updated: bool,
+    },
+    /// Cambió el estado de los checks de un push (ADR-0021 §4). Lo consulta
+    /// el daemon, sin modelo; el último de un `sha` es el vigente.
+    ChecksUpdated {
+        sha: String,
+        passed: u32,
+        failed: u32,
+        pending: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed_names: Vec<String>,
+        /// Ids de los fallidos, en el orden de `failed_names`: el de
+        /// `PassCiFailure`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed_ids: Vec<u64>,
+        /// Se dejó de consultar sin que terminaran (45 min).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        timed_out: bool,
+    },
+}
+
+/// De qué es un aviso de gasto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SpendScope {
+    Session,
+    Day,
 }
 
 impl Event {
@@ -296,6 +379,13 @@ impl Event {
             Event::ReviewFinished { .. } => "ReviewFinished",
             Event::ReviewSuggested { .. } => "ReviewSuggested",
             Event::ChangeMeasured { .. } => "ChangeMeasured",
+            Event::SpendWarning { .. } => "SpendWarning",
+            Event::IssueLoaded { .. } => "IssueLoaded",
+            Event::BranchCreated { .. } => "BranchCreated",
+            Event::Committed { .. } => "Committed",
+            Event::Pushed { .. } => "Pushed",
+            Event::PullRequestOpened { .. } => "PullRequestOpened",
+            Event::ChecksUpdated { .. } => "ChecksUpdated",
         }
     }
 
@@ -427,6 +517,12 @@ mod tests {
                 diff_hash: Some("fedcba9876543210".into()),
             },
             Event::ChangeMeasured { diff_hash: None },
+            Event::SpendWarning {
+                scope: SpendScope::Day,
+                limit_micro_usd: 10_000_000,
+                spent_micro_usd: 10_250_000,
+                unpriced: 2,
+            },
         ];
         for ev in events {
             let bytes = ev.encode().expect("encode");

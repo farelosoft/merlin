@@ -149,8 +149,9 @@ async fn command<B: Backend>(
             model,
             project,
             task,
+            issue,
         } => Some(
-            match session::create(state, workspace, model, project, task).await {
+            match session::create(state, workspace, model, project, task, issue).await {
                 Ok(session) => ServerMsg::SessionCreated { session },
                 Err(e) => error(&e),
             },
@@ -169,6 +170,12 @@ async fn command<B: Backend>(
             .await
             .err()
             .map(|e| error(&e)),
+        ClientMsg::PassCiFailure { session, check_id } => {
+            crate::ci::pass_failure(state, session, check_id)
+                .await
+                .err()
+                .map(|e| error(&e))
+        }
         ClientMsg::SendMessage { session, text } => {
             state.sessions.send(session, text).err().map(|e| error(&e))
         }
@@ -249,6 +256,27 @@ async fn forward(
     mut live: broadcast::Receiver<Live>,
     out: Out,
 ) {
+    // Lo gastado hasta ahora (no se guarda: sale del consumo y los precios).
+    // Va antes del replay: es un total, y así quien abre la sesión lo tiene
+    // desde el primer cuadro.
+    if let Ok(m) = store
+        .spend(Some(session), merlin_ports::UnixMillis(0))
+        .await
+        && m.usage != merlin_domain::Usage::default()
+    {
+        let cache = (m.usage.cache_hit_ratio() * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u8;
+        let msg = ServerMsg::Spend {
+            session,
+            cost_micro_usd: m.spent.cost.0,
+            unpriced: m.spent.unpriced,
+            cache_pct: cache,
+        };
+        if out.send(Arc::new(msg)).await.is_err() {
+            return;
+        }
+    }
     // Siguiente offset que le falta al cliente.
     let mut next = from.0.max(1);
     if replay(&store, session, &mut next, &out).await.is_err() {
@@ -517,6 +545,9 @@ async fn list_sessions<B: Backend>(state: &State<B>) -> Result<Vec<SessionInfo>,
 
 /// Valida, guarda y aplica en caliente una opción de la configuración.
 async fn set_config<B>(state: &State<B>, key: &str, value: &str) -> ServerMsg {
+    if let Some((provider, model)) = merlin_domain::price_key(key) {
+        return set_price(state, provider, model, value).await;
+    }
     let value = match settings::validate(key, value) {
         Ok(v) => v,
         Err(e) => return error(&e),
@@ -529,7 +560,87 @@ async fn set_config<B>(state: &State<B>, key: &str, value: &str) -> ServerMsg {
     {
         state.slots.set_max(n);
     }
+    if key == settings::SPEND_SESSION || key == settings::SPEND_DAY {
+        crate::monitor::refresh(&state.store, &state.monitor).await;
+    }
     get_config(state).await
+}
+
+/// Una fila de precio del panel: agrega una versión desde ahora; la
+/// historia queda (ADR-0019 §4).
+async fn set_price<B>(state: &State<B>, provider: &str, model: &str, value: &str) -> ServerMsg {
+    let pricing = match merlin_domain::parse_price_value(value) {
+        Ok(p) => p,
+        Err(e) => return error(&format!("precio de {provider}/{model}: {e}")),
+    };
+    let now = merlin_ports::Clock::now(&merlin_core::SystemClock).0;
+    let entry = merlin_domain::PriceEntry {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        valid_from: now,
+        above_input_tokens: 0,
+        pricing,
+        source: Some("panel de configuración".into()),
+    };
+    if let Err(e) = entry.validate(now) {
+        return error(&e.to_string());
+    }
+    if let Err(e) = state.store.add_price(entry).await {
+        return error(&format!("guardando el precio: {e}"));
+    }
+    crate::monitor::refresh(&state.store, &state.monitor).await;
+    get_config(state).await
+}
+
+/// Las filas de precios del panel: el vigente (tramo base) de cada modelo
+/// y, vacíos, los usados sin precio.
+async fn price_entries<B>(state: &State<B>) -> Vec<ConfigEntry> {
+    let Ok(m) = state
+        .store
+        .spend(None, merlin_ports::UnixMillis(u64::MAX))
+        .await
+    else {
+        return Vec::new();
+    };
+    let now = merlin_ports::Clock::now(&merlin_core::SystemClock).0;
+    let mut current: std::collections::BTreeMap<(String, String), String> =
+        std::collections::BTreeMap::new();
+    for e in m.book.entries() {
+        if e.above_input_tokens == 0 && e.valid_from <= now {
+            current.insert(
+                (e.provider.clone(), e.model.clone()),
+                merlin_domain::price_value(&e.pricing),
+            );
+        }
+    }
+    let mut out: Vec<ConfigEntry> = current
+        .into_iter()
+        .map(|((p, model), value)| price_entry(&p, &model, value, false))
+        .collect();
+    out.extend(
+        m.unpriced
+            .iter()
+            .map(|(p, model)| price_entry(p, model, String::new(), true)),
+    );
+    out
+}
+
+fn price_entry(provider: &str, model: &str, value: String, missing: bool) -> ConfigEntry {
+    let label = if missing {
+        format!("Precio · {provider}/{model} (sin precio)")
+    } else {
+        format!("Precio · {provider}/{model}")
+    };
+    ConfigEntry {
+        key: format!("{}{provider}/{model}", merlin_domain::PRICE_KEY),
+        value,
+        default: String::new(),
+        about: "US$ por millón de tokens: entrada salida [caché leída] [caché escrita]. Guardar agrega una versión desde ahora; lo anterior se sigue costeando con su precio.".into(),
+        label: Some(label),
+        kind: Some(merlin_protocol::wire::ConfigKind::Text {
+            hint: "p. ej. 1,5 7,5 0,075".into(),
+        }),
+    }
 }
 
 async fn get_config<B>(state: &State<B>) -> ServerMsg {
@@ -551,7 +662,9 @@ async fn get_config<B>(state: &State<B>) -> ServerMsg {
             label: settings::spec(key).map(|(l, _)| l.to_owned()),
             kind: settings::spec(key).map(|(_, k)| k.into()),
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let mut entries = entries;
+    entries.extend(price_entries(state).await);
     ServerMsg::Config { entries }
 }
 

@@ -1,0 +1,144 @@
+# GitHub
+
+merlin lleva un issue hasta un PR con checks (ADR-0021). Para eso necesita
+tu cuenta de GitHub una sola vez. El token queda en el llavero del sistema
+(servicio `merlin-github`): no va a la base de datos ni a los logs, y el
+modelo nunca lo ve.
+
+```sh
+merlin github connect      # conecta tu cuenta (te pregunta cómo)
+merlin github status       # con qué cuenta estás y qué repo ve en este directorio
+merlin github forget       # borra el token del llavero
+```
+
+## Conectar
+
+`merlin github connect` ofrece dos caminos:
+
+1. **Importar el token de `gh`**, si ya usas la CLI de GitHub y tiene sesión.
+   Se copia una vez; merlin no vuelve a llamar a `gh`.
+2. **Pegar un *fine-grained token*** creado en
+   <https://github.com/settings/personal-access-tokens>, con acceso a tus
+   repos y estos permisos:
+
+   | Permiso | Acceso | Para qué |
+   | --- | --- | --- |
+   | Contents | lectura y escritura | Push de la rama |
+   | Pull requests | lectura y escritura | Abrir y buscar el PR |
+   | Issues | lectura | Empezar una sesión desde un issue |
+   | Actions | lectura y escritura | Leer el log de un check fallido y volver a correrlo |
+   | Metadata | lectura | Obligatorio en GitHub |
+
+   Lo que escribes no se ve en la pantalla.
+
+Antes de guardarlo, merlin le pregunta a GitHub de quién es el token y te
+lo muestra (`GitHub conectado como …`). Un token que GitHub rechaza no se
+guarda.
+
+Para scripts: `merlin github connect --from-gh` (sin preguntar) o
+`… --stdin` (lee el token de la entrada estándar).
+
+## Variable de entorno
+
+`GITHUB_TOKEN` manda sobre el llavero. Sirve para el CI y para pruebas; en
+tu máquina conviene el llavero.
+
+## En Linux
+
+El llavero es `secret-tool` (paquete `libsecret-tools`). Si no está
+instalado, usa `GITHUB_TOKEN`.
+
+## Qué repo usa
+
+El de `origin` en el directorio del proyecto, si es de `github.com` (HTTPS o
+SSH). `merlin github status` te lo muestra. GitHub Enterprise llega después.
+
+## Empezar desde un issue
+
+```sh
+merlin run --issue 165                 # sin TUI
+merlin run --issue 165 --type fix      # si quieres otro tipo de rama
+```
+
+En la TUI: abre el Inicio (`ctrl-s`), escribe `#165` en la caja y pulsa `n`.
+
+Antes de que el modelo vea nada, merlin:
+
+1. **Exige la carpeta limpia.** Si hay cambios sin commit, dice qué archivos
+   son y no crea la rama: haz commit o `git stash` y vuelve a intentarlo.
+2. **Lee el issue** del repo de `origin`.
+3. **Crea la rama** con la plantilla del proyecto
+   ([git.md](git.md)), desde la rama por defecto del remoto (`main`, por
+   ejemplo). Si la rama ya existe, cambia a ella y sigue ahí: así se retoma
+   un issue. Los hooks del repo no corren al crearla.
+4. **Le pasa el issue** como primer mensaje: título, enlace, cuerpo y en qué
+   rama está.
+
+El `{type}` de la rama sale de las etiquetas del issue (`bug` → `fix`,
+`documentation` → `docs`…) o del principio del título (`Bug:`, `docs(…)`,
+`Spike:` → `docs`); si nada lo dice, `feat`. Con `--type` lo eliges tú.
+
+En la sesión quedan dos eventos: `IssueLoaded` (qué issue) y `BranchCreated`
+(qué rama y desde dónde).
+
+## Publicar: `pr.open`
+
+Cuando el trabajo está en commits (`git.commit`), el agente publica con la
+tool `pr.open`. El modelo da el tipo, el scope, el resumen y el cuerpo del
+PR según la plantilla; lo demás lo hace merlin, en este orden, y se detiene
+en el primer problema:
+
+1. **No empuja a la rama base** ni a `main` o `master`.
+2. **Valida** la rama, los títulos de todos los commits nuevos, el título y
+   el cuerpo del PR con la plantilla ([git.md](git.md)). Con
+   `enforce = "block"` no publica y le dice al modelo qué corregir.
+3. **Corre tu hook `pre-push`** (si hay) sin red y sin el token.
+4. **Empuja** con un comando fijo: `git push --no-verify <https del repo>
+   <rama>:<rama>`. Nunca forzado y sin flags del modelo. Va a la URL HTTPS
+   del repo aunque tu `origin` sea SSH, así que `origin/<rama>` no se
+   actualiza hasta tu próximo `git fetch`.
+5. **Abre el PR** o, si la rama ya tiene uno abierto, le suma el push sin
+   duplicarlo (el título y el cuerpo no cambian).
+
+**El token** solo llega al proceso `git push`, en su entorno
+(`GIT_CONFIG_*` con `http.extraHeader`): no queda en `.git/config`, no
+aparece en `ps` y ni los hooks ni `shell` lo ven.
+
+**Permisos:** el primer `pr.open` de la sesión pide tu aprobación (publica
+trabajo hacia otras personas). Los siguientes (más commits al mismo PR) no
+vuelven a preguntar. Una regla en `merlin.toml` puede exigir aprobar
+siempre.
+
+En la sesión quedan los eventos `Pushed` y `PullRequestOpened`.
+
+**Límite conocido:** el sandbox todavía no filtra la red por host, así que
+el `git push` corre con red completa, siempre hacia la URL fija de GitHub.
+
+## Esperar el CI
+
+Después de cada push, el daemon mira los checks del commit **sin el
+modelo**: no gasta tokens ni tiene un turno abierto. Pregunta a los 15 s,
+luego a los 30 s y después cada 60 s, hasta que todos terminen o pasen
+45 min. Usa `ETag`, así que una respuesta sin cambios (`304`) no gasta la
+cuota de la API. Si tras 8 consultas la rama no tiene ningún check, deja de
+mirar: el repo no tiene CI para ella. Un push nuevo reemplaza la espera del
+anterior.
+
+Cada cambio queda en la sesión como `ChecksUpdated` y en la TUI como una
+nota:
+
+```
+Checks de abcdef0: 3 ok · 1 fallaron (clippy) · 0 en curso. ctrl-g le pasa el log de clippy al agente
+```
+
+**Si algo falla, decides tú.** `ctrl-g` le pasa al agente los últimos 6 KB
+del log del primer check fallido, redactados (sin secretos), como un
+mensaje nuevo. El agente lo arregla, hace commit y vuelve a publicar con
+`pr.open`; la espera arranca otra vez con el sha nuevo.
+
+El agente también tiene dos tools:
+
+- `ci.status` (lectura): el estado de los checks del último push, sin
+  esperar; con `check_id`, también la cola del log de ese check, redactada.
+- `ci.rerun` (escritura, pide aprobación): vuelve a correr un check de
+  Actions, para un fallo que parece intermitente.

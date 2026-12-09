@@ -74,7 +74,7 @@ fn read_review(c: &mut Client, session: SessionId) -> Vec<Event> {
                     return out;
                 }
             }
-            ServerMsg::Delta { .. } | ServerMsg::Queued { .. } => {}
+            ServerMsg::Delta { .. } | ServerMsg::Queued { .. } | ServerMsg::Spend { .. } => {}
             other => panic!("inesperado: {other:?}"),
         }
     }
@@ -377,6 +377,7 @@ fn melba_se_sugiere_o_se_lanza_sola_una_vez_por_huella() {
             model: None,
             project: None,
             task: None,
+            issue: None,
         })
         .expect("new")
     {

@@ -11,9 +11,12 @@ merlin-domain.workspace = true
 merlin-ports.workspace = true
 rusqlite.workspace = true
 futures-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 merlin-ports = { workspace = true, features = ["test-support"] }
+merlin-protocol.workspace = true
 pollster.workspace = true
 tempfile.workspace = true
 

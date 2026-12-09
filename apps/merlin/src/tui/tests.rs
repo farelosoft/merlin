@@ -208,9 +208,27 @@ impl Backend for FakeBackend {
     type Model = Fake;
     type Tool = Escribir;
     type Sandbox = merlin_sandbox::NativeSandbox;
+    type Issues = merlin_ports::fakes::FakeIssues;
+    type Tree = merlin_ports::fakes::FakeTree;
+    type Host = merlin_ports::fakes::FakeCodeHost;
+
+    fn remote(&self) -> Result<merlin_flow::Remote<Self::Host>, String> {
+        Err("sin GitHub en los tests".into())
+    }
 
     fn default_model(&self) -> String {
         "falso".into()
+    }
+
+    fn tree(&self, _: &Path) -> Result<Self::Tree, String> {
+        Ok(merlin_ports::fakes::FakeTree::default())
+    }
+
+    async fn issue_source(
+        &self,
+        _: &Path,
+    ) -> Result<merlind::IssueSource<Self::Issues, Self::Tree>, String> {
+        Err("sin issues en este test".into())
     }
 
     fn build(
@@ -404,6 +422,8 @@ fn seeded_turn(n: u32) -> Vec<Event> {
             cache_write: 0,
         },
         parts: None,
+        latency_ms: None,
+        ttft_ms: None,
     };
     vec![
         Event::TurnStarted {
@@ -721,6 +741,7 @@ fn tras_lagged_se_pone_al_dia_sola_y_sin_huecos() {
     let d = Daemon::start_with(Limits {
         live_queue: 256,
         out_queue: 8,
+        ..Limits::default()
     });
     let (mut lento, mut tx_lento, rx_lento) = d.open_raw(None);
     let (mut rapido, mut tx_r, inbox_r) = d.open(Some(lento.session));
@@ -761,7 +782,10 @@ fn si_el_daemon_se_cae_reconecta_y_el_turno_abierto_queda_interrumpido() {
         assert!(extra < 10, "la conexión debía cortarse");
     }
     a.on_disconnected("el daemon cerró la conexión");
-    assert!(text_of(&screen(&mut a, 220, 8)).contains("desconectado, reconectando…"));
+    {
+        let s = text_of(&screen(&mut a, 300, 8));
+        assert!(s.contains("desconectado, reconectando…"), "{s}");
+    }
 
     // Reintenta solo hasta que hay daemon otra vez.
     let home = d.home.path().to_owned();
@@ -784,7 +808,7 @@ fn si_el_daemon_se_cae_reconecta_y_el_turno_abierto_queda_interrumpido() {
     };
     assert!(!attached.live, "el agente murió con el daemon");
     a.on_attached(false);
-    let status = text_of(&screen(&mut a, 220, 8));
+    let status = text_of(&screen(&mut a, 300, 8));
     let status = status.lines().last().unwrap_or_default().to_owned();
     assert!(status.starts_with("⚠ interrumpido"), "{status}");
     assert!(status.contains("conectado"), "{status}");
@@ -884,6 +908,7 @@ fn el_selector_muestra_las_sesiones_por_proyecto_y_cambia_de_una_a_otra() {
             model: None,
             project: Some(project.into()),
             task: None,
+            issue: None,
         };
         match d.client().request(&msg).expect("new") {
             ServerMsg::SessionCreated { session } => session,

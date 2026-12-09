@@ -1,7 +1,6 @@
 //! Esquema y migraciones, versionadas con `PRAGMA user_version`.
 //!
 //! Las migraciones solo se agregan al final; nunca se editan las ya publicadas.
-//! Las demás tablas del MVP (`usage_events`, `config`…) llegan con su primer uso.
 
 use crate::error::db;
 use merlin_ports::PortError;
@@ -67,6 +66,69 @@ const MIGRATIONS: &[&str] = &[
     // v6: los cierres de turno por hora, para el consumo reciente (inicio de
     // la TUI) sin recorrer todos los eventos. Parcial: solo esos eventos.
     "CREATE INDEX turns_by_ts ON events (ts) WHERE kind = 'TurnFinished';",
+    // v7: monitor v0 (ADR-0019). Una fila de uso por `ModelResponded`,
+    // proyectada en la misma transacción del append; los datos de la sesión
+    // (proveedor, modelo, proyecto, rol) van una vez en `sessions`. Los
+    // precios, versionados por fecha y tramo; el costo se calcula al leer.
+    // La clave empieza por `ts`: las consultas por período recorren un
+    // tramo de la tabla sin un índice aparte, que costaba otra escritura
+    // por append. `no_usage` marca las llamadas sin tokens, que no son gratis: el
+    // proveedor no los informó.
+    "ALTER TABLE sessions ADD COLUMN provider TEXT;
+    ALTER TABLE sessions ADD COLUMN model TEXT;
+    ALTER TABLE sessions ADD COLUMN project TEXT;
+    ALTER TABLE sessions ADD COLUMN role TEXT;
+    ALTER TABLE sessions ADD COLUMN started_ts INTEGER;
+    CREATE TABLE usage_events (
+        session_id   TEXT    NOT NULL,
+        event_offset INTEGER NOT NULL,
+        ts           INTEGER NOT NULL,
+        input        INTEGER NOT NULL,
+        output       INTEGER NOT NULL,
+        cache_read   INTEGER NOT NULL,
+        cache_write  INTEGER NOT NULL,
+        latency_ms   INTEGER,
+        ttft_ms      INTEGER,
+        no_usage     INTEGER GENERATED ALWAYS AS
+            (input + output + cache_read + cache_write = 0) VIRTUAL,
+        PRIMARY KEY (ts, session_id, event_offset)
+    ) WITHOUT ROWID;
+    CREATE TABLE prices (
+        provider           TEXT    NOT NULL,
+        model              TEXT    NOT NULL,
+        valid_from         INTEGER NOT NULL,
+        above_input_tokens INTEGER NOT NULL DEFAULT 0,
+        input              INTEGER NOT NULL,
+        output             INTEGER NOT NULL,
+        cache_read         INTEGER NOT NULL,
+        cache_write        INTEGER NOT NULL,
+        source             TEXT,
+        PRIMARY KEY (provider, model, valid_from, above_input_tokens)
+    ) WITHOUT ROWID;
+    -- Precio base (tarifa pagada estándar, US$/Mtok: 1,50 entrada, 7,50
+    -- salida con razonamiento, 0,075 caché). Vale desde siempre: es la base;
+    -- un cambio se agrega como versión nueva con `merlin prices set`.
+    INSERT INTO prices VALUES ('gemini', 'gemini-4-hydrogen', 0, 0,
+        1500000, 7500000, 75000, 1500000,
+        'https://ai.google.dev/gemini-api/docs/pricing (consultado 2026-12-08)');
+    INSERT INTO usage_events
+        (session_id, event_offset, ts, input, output, cache_read, cache_write, latency_ms, ttft_ms)
+    SELECT session_id, event_offset, ts,
+        COALESCE(json_extract(CAST(payload AS TEXT), '$.usage.input'), 0),
+        COALESCE(json_extract(CAST(payload AS TEXT), '$.usage.output'), 0),
+        COALESCE(json_extract(CAST(payload AS TEXT), '$.usage.cache_read'), 0),
+        COALESCE(json_extract(CAST(payload AS TEXT), '$.usage.cache_write'), 0),
+        json_extract(CAST(payload AS TEXT), '$.latency_ms'),
+        json_extract(CAST(payload AS TEXT), '$.ttft_ms')
+    FROM events WHERE kind = 'ModelResponded';
+    UPDATE sessions SET
+        provider = json_extract(CAST(e.payload AS TEXT), '$.provider'),
+        model = json_extract(CAST(e.payload AS TEXT), '$.model'),
+        project = json_extract(CAST(e.payload AS TEXT), '$.project'),
+        role = COALESCE(json_extract(CAST(e.payload AS TEXT), '$.role'), 'agent'),
+        started_ts = e.ts
+    FROM events AS e
+    WHERE e.session_id = sessions.session_id AND e.kind = 'SessionStarted';",
 ];
 
 /// Tamaño de un trozo de artifact. Fijo: la migración v3 lo usa literal (65536).

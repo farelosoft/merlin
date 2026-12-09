@@ -9,6 +9,7 @@ description = "Tools nativas de merlin: fs.read/write/edit, grep, glob, shell, a
 [dependencies]
 merlin-domain.workspace = true
 merlin-ports.workspace = true
+merlin-code.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures-channel.workspace = true

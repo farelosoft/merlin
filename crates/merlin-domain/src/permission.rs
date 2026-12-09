@@ -30,6 +30,10 @@ pub struct ToolRequest<'a> {
     pub class: PermissionClass,
     /// Rutas relativas al workspace que la tool toca (vacío si no aplica).
     pub paths: &'a [&'a str],
+    /// La persona ya aceptó esta acción en la sesión (p. ej. publicar la
+    /// rama con `pr.open`): una escritura así no vuelve a preguntar, salvo
+    /// que una regla lo pida.
+    pub granted: bool,
 }
 
 /// Patrón tipo glob: `*` no cruza `/`, `**` sí. Sin dependencias.
@@ -96,9 +100,14 @@ impl Rule {
     }
 }
 
+/// Tools de clase `write` permitidas sin reglas (ADR-0021 §5): son locales y
+/// se deshacen con git. Una regla del repo las puede endurecer.
+pub const ALLOWED_WRITES: &[&str] = &["git.commit"];
+
 /// Política de permisos de un repo.
 ///
-/// Sin reglas que apliquen: `Read → Allow`, `Write → Ask`, `Destructive → Ask`.
+/// Sin reglas que apliquen: `Read → Allow`, `Write → Ask` (salvo
+/// [`ALLOWED_WRITES`]), `Destructive → Ask`.
 /// Con varias reglas que aplican gana la más restrictiva (independiente del orden).
 /// `Destructive` nunca termina en `Allow`, diga lo que diga una regla.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +130,9 @@ impl PermissionPolicy {
             .max();
         let d = from_rules.unwrap_or(match req.class {
             PermissionClass::Read => Decision::Allow,
+            PermissionClass::Write if req.granted || ALLOWED_WRITES.contains(&req.tool) => {
+                Decision::Allow
+            }
             PermissionClass::Write | PermissionClass::Destructive => Decision::Ask,
         });
         if req.class == PermissionClass::Destructive {
@@ -136,7 +148,12 @@ mod tests {
     use super::*;
 
     fn req<'a>(tool: &'a str, class: PermissionClass, paths: &'a [&'a str]) -> ToolRequest<'a> {
-        ToolRequest { tool, class, paths }
+        ToolRequest {
+            tool,
+            class,
+            paths,
+            granted: false,
+        }
     }
     fn rule(
         class: Option<PermissionClass>,
@@ -250,5 +267,46 @@ mod tests {
         let json = r#"{"rules":[{"class":"write","path":"src/**","decision":"allow"}]}"#;
         let p: PermissionPolicy = serde_json::from_str(json).expect("json válido");
         assert_eq!(p.rules[0].decision, Decision::Allow);
+    }
+
+    #[test]
+    fn git_commit_permitido_salvo_que_el_repo_lo_endurezca() {
+        let p = PermissionPolicy::default();
+        assert_eq!(
+            p.decide(&req("git.commit", PermissionClass::Write, &[])),
+            Decision::Allow
+        );
+        assert_eq!(
+            p.decide(&req("fs.write", PermissionClass::Write, &["a"])),
+            Decision::Ask
+        );
+        let strict = PermissionPolicy::new(vec![Rule {
+            class: Some(PermissionClass::Write),
+            tool: None,
+            path: None,
+            decision: Decision::Ask,
+        }]);
+        assert_eq!(
+            strict.decide(&req("git.commit", PermissionClass::Write, &[])),
+            Decision::Ask
+        );
+    }
+
+    #[test]
+    fn una_escritura_concedida_no_vuelve_a_preguntar() {
+        let mut r = req("pr.open", PermissionClass::Write, &[]);
+        assert_eq!(PermissionPolicy::default().decide(&r), Decision::Ask);
+        r.granted = true;
+        assert_eq!(PermissionPolicy::default().decide(&r), Decision::Allow);
+        // Una regla la endurece; lo destructive nunca se concede.
+        let strict = PermissionPolicy::new(vec![Rule {
+            class: None,
+            tool: Some(PathPattern::new("pr.*")),
+            path: None,
+            decision: Decision::Ask,
+        }]);
+        assert_eq!(strict.decide(&r), Decision::Ask);
+        r.class = PermissionClass::Destructive;
+        assert_eq!(PermissionPolicy::default().decide(&r), Decision::Ask);
     }
 }

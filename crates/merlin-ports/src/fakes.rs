@@ -199,6 +199,8 @@ impl EventStore for MemEventStore {
 pub struct FakeCodeHost {
     pushes: Mutex<Vec<String>>,
     prs: Mutex<Vec<PullRequest>>,
+    /// El CI del mismo host (GitHub es los dos).
+    pub ci: FakeCi,
 }
 
 impl FakeCodeHost {
@@ -253,6 +255,25 @@ impl CodeHost for FakeCodeHost {
     }
 }
 
+impl CiProvider for FakeCodeHost {
+    async fn checks(&self, repo: &RepoRef, sha: &str) -> Result<Vec<CheckRun>, PortError> {
+        self.ci.checks(repo, sha).await
+    }
+
+    async fn failed_log(
+        &self,
+        repo: &RepoRef,
+        check_id: u64,
+        max_bytes: usize,
+    ) -> Result<String, PortError> {
+        self.ci.failed_log(repo, check_id, max_bytes).await
+    }
+
+    async fn rerun(&self, repo: &RepoRef, check_id: u64) -> Result<(), PortError> {
+        self.ci.rerun(repo, check_id).await
+    }
+}
+
 /// CI en memoria: checks por sha y logs por check.
 #[derive(Debug, Default)]
 pub struct FakeCi {
@@ -293,6 +314,145 @@ impl CiProvider for FakeCi {
     async fn rerun(&self, _repo: &RepoRef, check_id: u64) -> Result<(), PortError> {
         lock(&self.reruns)?.push(check_id);
         Ok(())
+    }
+}
+
+/// Issues en memoria; los números de `prs` son PR, no issues.
+#[derive(Debug, Default)]
+pub struct FakeIssues {
+    pub issues: Mutex<HashMap<u64, Issue>>,
+    pub prs: Mutex<Vec<u64>>,
+}
+
+impl IssueTracker for FakeIssues {
+    async fn issue(&self, _repo: &RepoRef, number: u64) -> Result<Issue, PortError> {
+        if lock(&self.prs)?.contains(&number) {
+            return Err(PortError::Invalid(format!(
+                "#{number} es un PR, no un issue"
+            )));
+        }
+        lock(&self.issues)?
+            .get(&number)
+            .cloned()
+            .ok_or_else(|| PortError::NotFound(format!("issue #{number}")))
+    }
+}
+
+/// Carpeta de trabajo en memoria: `dirty` es lo que devuelve, `branches`
+/// las que existen y `current` la rama en la que está.
+#[derive(Debug)]
+pub struct FakeTree {
+    pub dirty: Mutex<Vec<String>>,
+    pub base: String,
+    pub branches: Mutex<Vec<String>>,
+    pub current: Mutex<String>,
+    pub origin: Option<RepoRef>,
+    /// Commits hechos: `(archivos, título, cuerpo)`. Se limpian los sucios
+    /// que entraron.
+    pub commits: Mutex<Vec<(Vec<String>, String, String)>>,
+    /// Si hay, el commit falla con este motivo (un hook que rechaza).
+    pub reject: Mutex<Option<String>>,
+    /// Si hay, el hook `pre-push` rechaza con este motivo.
+    pub reject_push: Mutex<Option<String>>,
+    /// Pushes hechos: `(repo, rama, cabecera de auth)`.
+    pub pushes: Mutex<Vec<(String, String, String)>>,
+}
+
+impl Default for FakeTree {
+    fn default() -> Self {
+        Self {
+            dirty: Mutex::default(),
+            base: "main".into(),
+            branches: Mutex::new(vec!["main".into()]),
+            current: Mutex::new("main".into()),
+            origin: Some(RepoRef {
+                owner: "farelosoft".into(),
+                name: "merlin".into(),
+            }),
+            commits: Mutex::default(),
+            reject: Mutex::default(),
+            reject_push: Mutex::default(),
+            pushes: Mutex::default(),
+        }
+    }
+}
+
+impl WorkingTree for FakeTree {
+    async fn dirty(&self) -> Result<Vec<String>, PortError> {
+        Ok(lock(&self.dirty)?.clone())
+    }
+
+    async fn default_base(&self) -> Result<String, PortError> {
+        Ok(self.base.clone())
+    }
+
+    async fn switch_branch(&self, name: &str, base: &str) -> Result<BranchSwitch, PortError> {
+        let mut branches = lock(&self.branches)?;
+        let existed = branches.iter().any(|b| b == name);
+        if !existed {
+            if !branches.iter().any(|b| b == base) {
+                return Err(PortError::NotFound(format!("rama base {base}")));
+            }
+            branches.push(name.to_owned());
+        }
+        *lock(&self.current)? = name.to_owned();
+        Ok(BranchSwitch {
+            name: name.to_owned(),
+            base: base.to_owned(),
+            existed,
+        })
+    }
+
+    async fn commit(&self, paths: &[String], title: &str, body: &str) -> Result<Commit, PortError> {
+        if let Some(why) = lock(&self.reject)?.clone() {
+            return Err(PortError::Invalid(why));
+        }
+        let mut dirty = lock(&self.dirty)?;
+        if !paths.iter().any(|p| dirty.contains(p)) {
+            return Err(PortError::Invalid("nada que agregar al commit".into()));
+        }
+        dirty.retain(|d| !paths.contains(d));
+        let mut commits = lock(&self.commits)?;
+        commits.push((paths.to_vec(), title.to_owned(), body.to_owned()));
+        Ok(Commit {
+            sha: format!("{:040x}", commits.len()),
+            files: paths.len(),
+        })
+    }
+
+    async fn current_branch(&self) -> Result<Option<String>, PortError> {
+        Ok(Some(lock(&self.current)?.clone()))
+    }
+
+    /// Los títulos de todos los commits hechos (la base no tiene ninguno).
+    async fn commit_titles(&self, _base: &str) -> Result<Vec<String>, PortError> {
+        Ok(lock(&self.commits)?.iter().map(|c| c.1.clone()).collect())
+    }
+
+    async fn pre_push(&self, _repo: &RepoRef) -> Result<(), PortError> {
+        match lock(&self.reject_push)?.clone() {
+            Some(why) => Err(PortError::Invalid(why)),
+            None => Ok(()),
+        }
+    }
+
+    async fn push(
+        &self,
+        repo: &RepoRef,
+        branch: &str,
+        auth: &GitAuth,
+    ) -> Result<String, PortError> {
+        let mut p = lock(&self.pushes)?;
+        p.push((
+            repo.to_string(),
+            branch.to_owned(),
+            auth.header().to_owned(),
+        ));
+        Ok(format!("{:040x}", lock(&self.commits)?.len()))
+    }
+
+    async fn origin(&self) -> Result<Option<RepoRef>, PortError> {
+        Ok(self.origin.clone())
     }
 }
 
