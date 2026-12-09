@@ -33,7 +33,6 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "signal", "macros", "sync"] }
 
 [dev-dependencies]
-serde_json.workspace = true
 merlin-flow.workspace = true
 merlin-client.workspace = true
 merlin-domain.workspace = true
