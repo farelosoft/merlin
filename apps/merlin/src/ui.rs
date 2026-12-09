@@ -15,9 +15,18 @@ pub struct Terminal {
     /// Hay texto en stdout sin salto de línea final.
     open_line: bool,
     thinking_shown: bool,
+    /// El flujo de git: sus eventos (commits) van a la sesión.
+    flow: Option<merlin_flow::SharedFlow>,
 }
 
 impl Terminal {
+    pub fn with_flow(flow: Option<merlin_flow::SharedFlow>) -> Self {
+        Self {
+            flow,
+            ..Self::default()
+        }
+    }
+
     fn err(&mut self, msg: &str) {
         self.end_line();
         let _ = writeln!(std::io::stderr().lock(), "{msg}");
@@ -50,6 +59,14 @@ impl ModelSink for Terminal {
 }
 
 impl Observer for Terminal {
+    fn take_extra(&mut self) -> Vec<Event> {
+        self.flow.as_ref().map_or_else(Vec::new, |f| {
+            f.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take_events()
+        })
+    }
+
     fn on_stored(&mut self, ev: &Event, _: merlin_core::Stored<'_>) {
         match ev {
             Event::ModelResponded { .. } => {
@@ -72,6 +89,39 @@ impl Observer for Terminal {
                 let first = head.lines().next().unwrap_or_default();
                 self.err(&format!("  {mark} {} ({total_bytes} B)", clip(first)));
             }
+            Event::IssueLoaded {
+                repo,
+                number,
+                title,
+                ..
+            } => self.err(&format!("◆ issue #{number} de {repo}: {}", clip(title))),
+            Event::BranchCreated {
+                name,
+                base,
+                existed,
+            } => self.err(&if *existed {
+                format!("◆ rama {name} (ya existía)")
+            } else {
+                format!("◆ rama {name} creada desde {base}")
+            }),
+            Event::Committed { sha, title, files } => self.err(&format!(
+                "◆ commit {} · {} ({files} archivos)",
+                sha.get(..7).unwrap_or(sha),
+                clip(title)
+            )),
+            Event::Pushed { branch, sha } => self.err(&format!(
+                "◆ push de {branch} ({})",
+                sha.get(..7).unwrap_or(sha)
+            )),
+            Event::PullRequestOpened {
+                number,
+                url,
+                updated,
+                ..
+            } => self.err(&format!(
+                "◆ PR #{number} {} · {url}",
+                if *updated { "actualizado" } else { "abierto" }
+            )),
             Event::ModelRetry {
                 attempt,
                 error,

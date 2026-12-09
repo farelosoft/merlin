@@ -27,8 +27,10 @@ use merlin_core::{
 };
 use merlin_domain::Settings;
 use merlin_domain::{Decision, PermissionClass, SessionId, ToolCallId, TurnId};
+use merlin_flow::{Flow, SharedFlow, Tracked, with_flow};
 use merlin_melba::{Review, SessionTool};
 use merlin_ports::Clock;
+use merlin_ports::WorkingTree;
 use merlin_ports::{ConfigStore, IdGen, ModelEvent, ModelSink};
 use merlin_protocol::Event;
 use merlin_protocol::wire::{self, EventFrame, ServerMsg};
@@ -206,17 +208,21 @@ impl Sessions {
     }
 }
 
+/// Las tools base de una sesión: las del backend, anotando lo que escriben
+/// para el flujo de git (ADR-0021), más `git.commit`.
+pub type BaseTool<B> = Tracked<<B as Backend>::Tool, <B as Backend>::Tree, <B as Backend>::Host>;
+
 /// El agente de una sesión del daemon.
 type SessionAgent<B> = Agent<
     <B as Backend>::Model,
-    SessionTool<<B as Backend>::Tool, <B as Backend>::Sandbox>,
+    SessionTool<BaseTool<B>, <B as Backend>::Sandbox>,
     merlin_store::SqliteStore,
     SystemClock,
 >;
 
 /// Las partes de una sesión, con sus tools ya envueltas.
 pub type SessionParts<B> =
-    Parts<<B as Backend>::Model, SessionTool<<B as Backend>::Tool, <B as Backend>::Sandbox>>;
+    Parts<<B as Backend>::Model, SessionTool<BaseTool<B>, <B as Backend>::Sandbox>>;
 
 /// Una sesión que es una revisión de Melba: corre un solo turno con
 /// `prompt` y, al terminar, cierra la revisión (ADR-0018 §6).
@@ -248,14 +254,24 @@ pub async fn work_window<B>(state: &State<B>, workspace: &std::path::Path) -> Re
     }
 }
 
+/// Lo que el harness deja en la sesión antes del primer turno: sus eventos
+/// y el primer mensaje (una sesión desde un issue, ADR-0021 §7).
+#[derive(Debug)]
+pub struct Intro {
+    pub events: Vec<Event>,
+    pub prompt: String,
+}
+
 /// Pide al daemon una sesión nueva: la abre (registra `SessionStarted`) y
-/// deja su tarea esperando mensajes.
+/// deja su tarea esperando mensajes. Con `issue`, antes deja la carpeta en
+/// la rama del issue y se lo manda como primer mensaje.
 pub async fn create<B: Backend>(
     state: &Arc<State<B>>,
     workspace: String,
     model: Option<String>,
     project: Option<String>,
     task: Option<String>,
+    issue: Option<u64>,
 ) -> Result<SessionId, String> {
     let workspace = canonical(&workspace)?;
     // Dentro de un repo, el proyecto queda registrado y la sesión lo lleva
@@ -274,23 +290,127 @@ pub async fn create<B: Backend>(
         task,
         ..AgentConfig::default()
     };
+    // Después de armar el modelo: sin key no se toca la rama.
+    let mut user = None;
+    let intro = match issue {
+        Some(n) => {
+            let src = state.backend.issue_source(&workspace).await?;
+            user = Some(src.user.clone());
+            let start = merlin_core::start_from_issue(
+                &src.tree,
+                &src.issues,
+                &src.profile,
+                &src.user,
+                None,
+                n,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Some(Intro {
+                events: start.events().to_vec(),
+                prompt: start.prompt(),
+            })
+        }
+        None => None,
+    };
+    let flow = flow(state, &workspace, user, issue).await;
+    let mut ci = None;
+    let tools: Vec<BaseTool<B>> = match &flow {
+        Some((flow, tree)) => {
+            let remote = state.backend.remote().map(Arc::new);
+            // Con remoto y repo de GitHub, el daemon mira el CI de cada push.
+            if let (Ok(remote), Ok(Some(repo))) = (&remote, tree.origin().await) {
+                ci = Some(crate::ci::CiWatch {
+                    repo,
+                    remote: Arc::clone(remote),
+                });
+            }
+            with_flow(tools, Arc::clone(flow), Arc::clone(tree), remote)
+                .map_err(|e| e.to_string())?
+        }
+        None => tools.into_iter().map(Tracked::Plain).collect(),
+    };
     let parts = Parts {
         model: port,
         tools: tools.into_iter().map(SessionTool::Base).collect(),
         policy,
     };
-    open(state, workspace, parts, config, None).await
+    let extras = Extras {
+        intro,
+        flow: flow.map(|(f, _)| f),
+        ci,
+    };
+    open(state, workspace, parts, config, None, extras).await
+}
+
+/// Lo que una sesión normal suma al abrirse (una revisión no lleva nada).
+pub struct Extras<B: Backend> {
+    /// Eventos y primer mensaje (sesión desde un issue).
+    pub intro: Option<Intro>,
+    /// El flujo de git: sus eventos los guarda el observador.
+    pub flow: Option<SharedFlow>,
+    /// Mirar el CI de cada push.
+    pub ci: Option<crate::ci::CiWatch<B::Host>>,
+}
+
+impl<B: Backend> Default for Extras<B> {
+    fn default() -> Self {
+        Self {
+            intro: None,
+            flow: None,
+            ci: None,
+        }
+    }
+}
+
+/// El flujo de git de la sesión, si la carpeta es un repo: lo que ya está
+/// sucio no es de esta sesión. Con un perfil git inválido no hay flujo (se
+/// avisa en el log; las demás tools siguen).
+async fn flow<B: Backend>(
+    state: &State<B>,
+    workspace: &std::path::Path,
+    user: Option<String>,
+    issue: Option<u64>,
+) -> Option<(SharedFlow, Arc<B::Tree>)> {
+    let tree = match state.backend.tree(workspace) {
+        Ok(t) => Arc::new(t),
+        Err(e) => {
+            log(&format!("sin flujo git en {}: {e}", workspace.display()));
+            return None;
+        }
+    };
+    // Fuera de un repo, `dirty` falla: sin flujo, en silencio.
+    let baseline = tree.dirty().await.ok()?;
+    let home = std::env::home_dir();
+    let profile = match merlin_core::git_profile(workspace, home.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            log(&format!("sin git.commit en {}: {e}", workspace.display()));
+            return None;
+        }
+    };
+    Some((Flow::new(profile, user, issue, baseline).shared(), tree))
 }
 
 /// Abre la sesión con sus partes y deja su tarea esperando mensajes. Con
-/// `review`, le manda el primer mensaje y la cierra después de ese turno.
+/// `review`, le manda el primer mensaje y la cierra después de ese turno;
+/// con `extras.intro`, guarda sus eventos y le manda su primer mensaje.
 pub async fn open<B: Backend>(
     state: &Arc<State<B>>,
     workspace: PathBuf,
     parts: SessionParts<B>,
     config: AgentConfig,
     review: Option<ReviewRun>,
+    extras: Extras<B>,
 ) -> Result<SessionId, String> {
+    let Extras { intro, flow, ci } = extras;
+    let (pushes, shas) = match ci {
+        Some(_) => {
+            let (tx, rx) = mpsc::unbounded_channel();
+            (Some(tx), Some(rx))
+        }
+        None => (None, None),
+    };
     let Parts {
         model: port,
         tools,
@@ -308,6 +428,8 @@ pub async fn open<B: Backend>(
         pause_answer: PauseAnswer::default(),
         changes: state.changes.clone(),
         review: review.as_ref().map(|r| Arc::clone(&r.review)),
+        flow,
+        pushes,
         writes: HashSet::new(),
         wrote: false,
         monitor: Arc::clone(&state.monitor),
@@ -324,6 +446,18 @@ pub async fn open<B: Backend>(
         .await
         .map_err(|e| e.to_string())?;
     let (messages, rx) = mpsc::channel(PENDING_MESSAGES);
+    if let Some(intro) = intro {
+        for ev in intro.events {
+            agent
+                .record(ev, &mut obs)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        // El canal está vacío: entra seguro.
+        messages
+            .try_send(intro.prompt)
+            .map_err(|_| "no se pudo encolar el issue".to_owned())?;
+    }
     let mut finish = None;
     if let Some(r) = review {
         // El canal está vacío: entra seguro.
@@ -354,6 +488,9 @@ pub async fn open<B: Backend>(
         review: finish,
         workspace,
     };
+    if let (Some(watch), Some(shas)) = (ci, shas) {
+        crate::ci::spawn(Arc::clone(state), id, watch, shas);
+    }
     tokio::spawn(run(agent, rx, obs, parts, Arc::clone(state)));
     Ok(id)
 }
@@ -558,6 +695,10 @@ struct HubObserver {
     changes: tokio::sync::watch::Sender<u64>,
     /// La revisión, si la sesión es de Melba.
     review: Option<Arc<Mutex<Review>>>,
+    /// El flujo de git (commits…), si la sesión tiene.
+    flow: Option<SharedFlow>,
+    /// Cada push va al vigilante del CI de la sesión.
+    pushes: Option<mpsc::UnboundedSender<String>>,
     /// Llamadas de clase `write` del turno, hasta que terminan.
     writes: HashSet<ToolCallId>,
     /// El turno escribió algo con éxito.
@@ -634,6 +775,13 @@ impl Observer for HubObserver {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take_events()
         });
+        if let Some(f) = &self.flow {
+            out.extend(
+                f.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take_events(),
+            );
+        }
         out.append(&mut self.warnings);
         out
     }
@@ -657,6 +805,11 @@ impl Observer for HubObserver {
             }
         }
         match ev {
+            Event::Pushed { sha, .. } => {
+                if let Some(tx) = &self.pushes {
+                    let _ = tx.send(sha.clone());
+                }
+            }
             Event::SessionStarted {
                 provider, model, ..
             } => {

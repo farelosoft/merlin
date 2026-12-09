@@ -7,6 +7,7 @@ pub const USAGE: &str = "uso:
   merlin [--model <id>]            abre la TUI con una sesión nueva en el directorio actual
   merlin --session <id>            abre la TUI en una sesión existente
   merlin run [opciones] <tarea…>   resuelve una tarea en el directorio actual, sin TUI
+  merlin run --issue <n> [tarea…]  trabaja el issue <n> del repo en su propia rama
   merlin sessions                  lista las sesiones (levanta el daemon si no corre)
   merlin melba [opciones]          Melba revisa el cambio de la rama del directorio actual
   merlin project add <ruta>        registra el repo git que contiene <ruta>
@@ -30,6 +31,9 @@ opciones de run:
   --max-steps <n>     llamadas al modelo por turno (por defecto 40)
   --yes, -y           aprueba sin preguntar lo de clase write (editar, shell sin red);
                       lo destructive (shell.net) siempre pregunta
+  --issue <n>         empieza desde el issue <n> de GitHub: exige la carpeta limpia,
+                      crea la rama con la plantilla del proyecto y le pasa el issue
+  --type <tipo>       tipo de la rama del issue (feat, fix, docs…; si no, se deduce)
 
 opciones de github connect:
   --from-gh           importa el token de `gh auth token` sin preguntar
@@ -135,6 +139,10 @@ pub struct RunOpts {
     pub workspace: Option<PathBuf>,
     pub max_steps: Option<u32>,
     pub yes: bool,
+    /// Empezar desde este issue (ADR-0021 §7); la tarea, si hay, se suma.
+    pub issue: Option<u64>,
+    /// `{type}` de la rama del issue.
+    pub kind: Option<String>,
 }
 
 pub fn parse(argv: &[String]) -> Result<Command, String> {
@@ -358,6 +366,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Command, St
         workspace: None,
         max_steps: None,
         yes: false,
+        issue: None,
+        kind: None,
     };
     let mut words: Vec<&str> = Vec::new();
     let mut rest_is_prompt = false;
@@ -386,6 +396,17 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Command, St
                 }
                 opts.max_steps = Some(n);
             }
+            "--issue" => {
+                let v = value("--issue")?;
+                let n: u64 = v
+                    .trim_start_matches('#')
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("--issue espera un número, no {v:?}"))?;
+                opts.issue = Some(n);
+            }
+            "--type" => opts.kind = Some(value("--type")?),
             flag if flag.starts_with('-') && flag.len() > 1 => {
                 return Err(format!("opción desconocida: {flag}"));
             }
@@ -393,7 +414,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Command, St
         }
     }
     opts.prompt = words.join(" ").trim().to_owned();
-    if opts.prompt.is_empty() {
+    if opts.kind.is_some() && opts.issue.is_none() {
+        return Err("--type solo vale con --issue".into());
+    }
+    if opts.prompt.is_empty() && opts.issue.is_none() {
         return Err("falta la tarea: merlin run \"…\"".into());
     }
     Ok(Command::Run(opts))
@@ -607,5 +631,24 @@ mod tests {
         assert!(v(&["github"]).is_err());
         assert!(v(&["github", "connect", "--from-gh", "--stdin"]).is_err());
         assert!(v(&["github", "status", "x"]).is_err());
+    }
+
+    #[test]
+    fn run_desde_un_issue() {
+        let o = run_opts(&["run", "--issue", "#165"]);
+        assert_eq!((o.issue, o.prompt.as_str(), o.kind), (Some(165), "", None));
+        let o = run_opts(&[
+            "run", "--issue", "7", "--type", "fix", "y", "agrega", "tests",
+        ]);
+        assert_eq!(o.issue, Some(7));
+        assert_eq!(o.kind.as_deref(), Some("fix"));
+        assert_eq!(o.prompt, "y agrega tests");
+        assert!(p(&["run", "--issue", "x"]).is_err());
+        assert!(p(&["run", "--issue", "0"]).is_err());
+        assert!(
+            p(&["run", "--type", "fix", "algo"]).is_err(),
+            "--type sin --issue"
+        );
+        assert!(p(&["run"]).is_err(), "sin tarea ni issue");
     }
 }

@@ -28,6 +28,7 @@ merlin-git = { path = "crates/merlin-git" }
 merlin-melba = { path = "crates/merlin-melba" }
 merlin-github = { path = "crates/merlin-github" }
 merlin-code = { path = "crates/merlin-code" }
+merlin-flow = { path = "crates/merlin-flow" }
 tokio = { version = "1.54", default-features = false }
 rusqlite = { version = "0.43", features = ["bundled"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }

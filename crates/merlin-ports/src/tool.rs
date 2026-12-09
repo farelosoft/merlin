@@ -44,4 +44,10 @@ pub trait ToolPort: Send + Sync {
         ctx: ToolContext<'_>,
         args_json: &str,
     ) -> impl Future<Output = Result<ToolOutput, PortError>> + Send;
+
+    /// La persona ya aceptó esta llamada en la sesión (ADR-0021 §5: los
+    /// `pr.open` después del primero). La política decide igual.
+    fn granted(&self, _args_json: &str) -> bool {
+        false
+    }
 }

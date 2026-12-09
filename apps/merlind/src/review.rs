@@ -8,6 +8,7 @@ use crate::session::{self, ReviewRun};
 use merlin_core::{AgentConfig, SystemClock};
 use merlin_domain::melba::{AutoAction, Risk, RiskAssessment, RiskRules, Routing, route};
 use merlin_domain::{SessionId, settings};
+use merlin_flow::Tracked;
 use merlin_git::GitChangeSource;
 use merlin_melba::{INSTRUCTIONS, PackageOptions, Prepared, Review, ReviewPackage, review_tools};
 use merlin_ports::{ChangeRequest, Clock, ConfigStore, EventStore, Offset};
@@ -258,7 +259,11 @@ async fn launch<B: Backend>(
     };
     let parts = Parts {
         model: parts.model,
-        tools: review_tools(parts.tools, Arc::clone(&review), sandbox),
+        tools: review_tools(
+            parts.tools.into_iter().map(Tracked::Plain).collect(),
+            Arc::clone(&review),
+            sandbox,
+        ),
         policy: parts.policy,
     };
     let run = ReviewRun {
@@ -266,7 +271,15 @@ async fn launch<B: Backend>(
         parent,
         prompt,
     };
-    session::open(state, workspace, parts, agent, Some(run)).await
+    session::open(
+        state,
+        workspace,
+        parts,
+        agent,
+        Some(run),
+        session::Extras::default(),
+    )
+    .await
 }
 
 /// `PassFindings`: arma el mensaje con los hallazgos guardados de la
