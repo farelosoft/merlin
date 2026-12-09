@@ -67,3 +67,11 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Debug más liviano en disco: backtraces con archivo:línea para el workspace,
+# sin información de depuración para las dependencias.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
