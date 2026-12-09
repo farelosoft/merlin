@@ -115,10 +115,14 @@ pub(crate) async fn run<W: WorkingTree, H: CodeHost>(
         Err(PortError::Invalid(why)) => return err(why),
         Err(e) => return Err(e),
     };
-    lock(flow)?.emit(Event::Pushed {
-        branch: branch.clone(),
-        sha: sha.clone(),
-    });
+    {
+        let mut f = lock(flow)?;
+        f.last_push = Some((repo.clone(), sha.clone()));
+        f.emit(Event::Pushed {
+            branch: branch.clone(),
+            sha: sha.clone(),
+        });
+    }
     let (pr, updated) = match remote.host.find_pull_request(&repo, &branch).await? {
         Some(pr) => (pr, true),
         None => {
@@ -318,5 +322,72 @@ mod tests {
             "{}",
             o.head
         );
+    }
+
+    #[test]
+    fn ci_status_y_rerun_sobre_el_ultimo_push() {
+        use merlin_ports::{CheckConclusion, CheckRun, CheckStatus};
+        let f = fx();
+        let ctx = ToolContext {
+            workspace: Path::new("/ws"),
+            head_bytes: 4096,
+            timeout_ms: 1000,
+        };
+        let tool = |k| {
+            FlowTool::new(
+                k,
+                Arc::clone(&f.flow),
+                Arc::clone(&f.tree),
+                Ok(Arc::clone(&f.host)),
+            )
+            .expect("tool")
+        };
+        let o = block_on(tool(FlowKind::CiStatus).run(ctx, "{}")).expect("run");
+        assert!(o.is_error && o.head.contains("pr.open"), "{}", o.head);
+        assert!(!f.open(BODY).is_error);
+        let sha = format!("{:040x}", 1);
+        f.host.host.ci.checks.lock().expect("lock").insert(
+            sha,
+            vec![
+                CheckRun {
+                    id: 7,
+                    name: "test".into(),
+                    status: CheckStatus::Completed,
+                    conclusion: Some(CheckConclusion::Failure),
+                },
+                CheckRun {
+                    id: 8,
+                    name: "fmt".into(),
+                    status: CheckStatus::Completed,
+                    conclusion: Some(CheckConclusion::Success),
+                },
+            ],
+        );
+        f.host.host.ci.logs.lock().expect("lock").insert(
+            7,
+            "compilando…\nerror: falló a_rs::suma\ntoken ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+                .into(),
+        );
+        let o = block_on(tool(FlowKind::CiStatus).run(ctx, "{}")).expect("run");
+        assert!(
+            o.head
+                .starts_with("0000000: 1 ok · 1 fallaron (test) · 0 en curso"),
+            "{}",
+            o.head
+        );
+        assert!(
+            o.head.contains("--- cola del log de test ---"),
+            "{}",
+            o.head
+        );
+        assert!(o.head.contains("falló a_rs::suma"), "{}", o.head);
+        assert!(
+            !o.head.contains("ghp_abcdef"),
+            "el log sale redactado: {}",
+            o.head
+        );
+        let o = block_on(tool(FlowKind::CiRerun).run(ctx, r#"{"check_id":7}"#)).expect("run");
+        assert!(!o.is_error, "{}", o.head);
+        assert_eq!(f.host.host.ci.reruns(), [7]);
     }
 }

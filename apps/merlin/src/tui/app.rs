@@ -360,6 +360,7 @@ impl App {
             }
             KeyCode::Char('o') if ctrl => return self.open_options(),
             KeyCode::Char('r') if ctrl => return self.review_key(),
+            KeyCode::Char('g') if ctrl => return self.pass_ci_failure(),
             KeyCode::Char('t') if ctrl => self.fold_thinking = !self.fold_thinking,
             KeyCode::Char('p') if ctrl => self.panel = !self.panel,
             KeyCode::Char('s') if ctrl => {
@@ -738,6 +739,20 @@ impl App {
         self.notice = Some("hallazgos enviados al agente".into());
         self.selected = None;
         Some(Action::Send(ClientMsg::PassFindings { review }))
+    }
+
+    /// `ctrl-g`: le pasa al agente la cola del log del check que falló en
+    /// el último `ChecksUpdated`.
+    fn pass_ci_failure(&mut self) -> Option<Action> {
+        let Some((check_id, name)) = self.transcript.ci_failure().cloned() else {
+            self.notice = Some("no hay un check fallido que pasar".into());
+            return None;
+        };
+        self.notice = Some(format!("log de {name} enviado al agente"));
+        Some(Action::Send(ClientMsg::PassCiFailure {
+            session: self.session,
+            check_id,
+        }))
     }
 
     /// Si hay al menos una tarjeta a la que `Tab` pueda ir.
@@ -1246,6 +1261,9 @@ impl App {
             } else if !h.melba && !self.transcript.totals.written.is_empty() {
                 v.push((k(keys::CTRL_R), "revisa con Melba", Role::Danger));
             }
+            if self.transcript.ci_failure().is_some() {
+                v.push((k(keys::CTRL_G), "pasa el fallo del CI", Role::Danger));
+            }
             v.extend([
                 (k(CTRL_S), "sesiones", Role::Files),
                 (k(CTRL_P), "panel", Role::Merlin),
@@ -1407,6 +1425,10 @@ fn help_rows() -> Vec<(String, String)> {
         (
             CTRL_R.into(),
             "revisa el cambio con Melba · en su revisión, vuelve a la sesión".into(),
+        ),
+        (
+            keys::CTRL_G.into(),
+            "le pasa al agente el log del check que falló en el CI".into(),
         ),
         (
             "p (en una revisión)".into(),
@@ -2862,6 +2884,42 @@ pub(crate) mod tests {
 
     fn ctrl(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    fn checks(failed: &[(u64, &str)], pending: u32) -> Event {
+        Event::ChecksUpdated {
+            sha: "abcdef0123456789".into(),
+            passed: 3,
+            failed: failed.len() as u32,
+            pending,
+            failed_names: failed.iter().map(|(_, n)| (*n).to_owned()).collect(),
+            failed_ids: failed.iter().map(|(id, _)| *id).collect(),
+            timed_out: false,
+        }
+    }
+
+    #[test]
+    fn un_check_fallido_se_anuncia_y_ctrl_g_le_pasa_el_log_al_agente() {
+        let mut app = app_with(vec![]);
+        assert!(app.on_key(ctrl('g')).is_none());
+        assert!(text_of(&screen(&mut app, 100, 20)).contains("no hay un check fallido"));
+
+        let mut app = app_with(vec![checks(&[(42, "clippy")], 1)]);
+        let s = text_of(&screen(&mut app, 120, 20));
+        assert!(
+            s.contains("Checks de abcdef0: 3 ok · 1 fallaron (clippy) · 1 en curso"),
+            "{s}"
+        );
+        assert!(s.contains("pasa el fallo del CI"), "{s}");
+        let session = app.session;
+        assert!(matches!(
+            app.on_key(ctrl('g')),
+            Some(Action::Send(ClientMsg::PassCiFailure { session: s, check_id: 42 })) if s == session
+        ));
+
+        // Un empuje nuevo que pasa limpia el fallo.
+        let mut app = app_with(vec![checks(&[(42, "clippy")], 0), checks(&[], 0)]);
+        assert!(app.on_key(ctrl('g')).is_none());
     }
 
     /// La configuración como la manda el daemon de ahora.

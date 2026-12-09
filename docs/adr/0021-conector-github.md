@@ -92,7 +92,7 @@ Campos opcionales y enums `#[non_exhaustive]`, retrocompatibles:
 - `IssueLoaded { repo, number, title, url }`: la sesión empezó desde un issue. Su cuerpo va como mensaje inicial.
 - `BranchCreated { name, base }`, `Committed { sha, title }`, `Pushed { branch, sha }`.
 - `PullRequestOpened { number, url, draft, updated }`.
-- `ChecksUpdated { sha, passed, failed, pending, failed_names }`.
+- `ChecksUpdated { sha, passed, failed, pending, failed_names, failed_ids, timed_out }` (`failed_ids` para `PassCiFailure`; `timed_out` cuando pasaron los 45 min).
 - Comando nuevo: `PassCiFailure { session, check_id }`.
 
 ### 7. Cómo empieza el flujo en la v0.1

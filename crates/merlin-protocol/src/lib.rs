@@ -331,6 +331,23 @@ pub enum Event {
         #[serde(default)]
         updated: bool,
     },
+    /// Cambió el estado de los checks de un push (ADR-0021 §4). Lo consulta
+    /// el daemon, sin modelo; el último de un `sha` es el vigente.
+    ChecksUpdated {
+        sha: String,
+        passed: u32,
+        failed: u32,
+        pending: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed_names: Vec<String>,
+        /// Ids de los fallidos, en el orden de `failed_names`: el de
+        /// `PassCiFailure`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed_ids: Vec<u64>,
+        /// Se dejó de consultar sin que terminaran (45 min).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        timed_out: bool,
+    },
 }
 
 /// De qué es un aviso de gasto.
@@ -368,6 +385,7 @@ impl Event {
             Event::Committed { .. } => "Committed",
             Event::Pushed { .. } => "Pushed",
             Event::PullRequestOpened { .. } => "PullRequestOpened",
+            Event::ChecksUpdated { .. } => "ChecksUpdated",
         }
     }
 

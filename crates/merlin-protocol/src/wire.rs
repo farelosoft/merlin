@@ -148,6 +148,12 @@ pub enum ClientMsg {
     PassFindings {
         review: SessionId,
     },
+    /// Le pasa a la sesión la cola del log de un check fallido (ADR-0021
+    /// §4), como un mensaje: lo decide la persona.
+    PassCiFailure {
+        session: SessionId,
+        check_id: u64,
+    },
 }
 
 /// Del daemon al frontend.
@@ -577,6 +583,10 @@ mod tests {
                 focus: None,
             },
             ClientMsg::PassFindings { review: sid() },
+            ClientMsg::PassCiFailure {
+                session: sid(),
+                check_id: 42,
+            },
         ]
     }
 

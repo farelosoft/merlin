@@ -8,7 +8,7 @@ use merlin_git::GitTree;
 use merlin_github::GitHub;
 use merlin_github::Token;
 use merlin_model_gemini::{ApiKey, GeminiModel};
-use merlin_ports::{CodeHost, IssueTracker, ModelPort, Sandbox, ToolPort, WorkingTree};
+use merlin_ports::{CiProvider, CodeHost, IssueTracker, ModelPort, Sandbox, ToolPort, WorkingTree};
 use merlin_sandbox::{NativeSandbox, SandboxConfig};
 use merlin_store::SqliteStore;
 use merlin_tools::{BuiltinTool, builtin_tools};
@@ -35,7 +35,7 @@ pub trait Backend: Send + Sync + 'static {
     type Issues: IssueTracker + 'static;
     type Tree: WorkingTree + 'static;
     /// Dónde se publica (`pr.open`).
-    type Host: CodeHost + 'static;
+    type Host: CodeHost + CiProvider + 'static;
 
     /// Modelo cuando `NewSession` no trae uno.
     fn default_model(&self) -> String;

@@ -741,6 +741,7 @@ fn tras_lagged_se_pone_al_dia_sola_y_sin_huecos() {
     let d = Daemon::start_with(Limits {
         live_queue: 256,
         out_queue: 8,
+        ..Limits::default()
     });
     let (mut lento, mut tx_lento, rx_lento) = d.open_raw(None);
     let (mut rapido, mut tx_r, inbox_r) = d.open(Some(lento.session));
