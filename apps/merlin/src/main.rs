@@ -27,6 +27,10 @@ mod github {
     ) -> anyhow::Result<merlin_core::IssueStart> {
         anyhow::bail!(SIN)
     }
+
+    pub fn tui_op(_: crate::tui::github::Op) -> crate::tui::github::Outcome {
+        crate::tui::github::Outcome::Failed(SIN.into())
+    }
 }
 mod melba;
 mod projects;

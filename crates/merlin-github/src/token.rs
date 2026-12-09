@@ -20,7 +20,7 @@ pub const ENV: &str = "GITHUB_TOKEN";
 
 /// Cómo conectar GitHub, para los mensajes de error.
 pub const HOW_TO_CONNECT: &str =
-    "conecta GitHub con `merlin github connect` (o define GITHUB_TOKEN)";
+    "conecta GitHub con `merlin github connect` o en la TUI con ⌃O y g (o define GITHUB_TOKEN)";
 
 #[derive(Clone)]
 pub struct Token(String);

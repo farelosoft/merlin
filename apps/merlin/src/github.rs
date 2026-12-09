@@ -61,30 +61,88 @@ fn connect(from_gh: bool, stdin: bool) -> Result<()> {
             }
         }
     };
-    let who = account(token.clone())?;
-    token.store()?;
+    let who = save(&token)?;
     writeln!(
         out,
         "GitHub conectado como {} (llavero: {KEYCHAIN_SERVICE}).",
         who.login
     )?;
-    if let Some(scopes) = who.scopes.filter(|s| !s.contains("repo")) {
-        writeln!(
-            out,
-            "Ojo: el token no tiene el permiso `repo` (tiene: {scopes}); no podrá abrir PR."
-        )?;
+    if let Some(w) = scope_warning(&who) {
+        writeln!(out, "{w}")?;
     }
     Ok(())
+}
+
+/// Comprueba el token con GitHub y, si lo acepta, lo guarda en el llavero.
+fn save(token: &Token) -> Result<Account> {
+    let who = account(token.clone())?;
+    token.store()?;
+    Ok(who)
+}
+
+fn scope_warning(who: &Account) -> Option<String> {
+    let scopes = who.scopes.as_ref().filter(|s| !s.contains("repo"))?;
+    Some(format!(
+        "Ojo: el token no tiene el permiso `repo` (tiene: {scopes}); no podrá abrir PR."
+    ))
+}
+
+fn source_name(source: Source) -> &'static str {
+    match source {
+        Source::Env => "GITHUB_TOKEN",
+        Source::Keychain => "el llavero",
+    }
+}
+
+/// Lo que pide el panel de GitHub de la TUI (`⌃O` → `g`); corre en un hilo
+/// aparte porque habla con GitHub y con el llavero.
+pub fn tui_op(op: crate::tui::github::Op) -> crate::tui::github::Outcome {
+    use crate::tui::github::{Op, Outcome};
+    let connected = |token: Result<Token>| match token.and_then(|t| save(&t)) {
+        Ok(who) => Outcome::Connected {
+            warning: scope_warning(&who),
+            login: who.login,
+        },
+        Err(e) => Outcome::Failed(format!("{e:#}")),
+    };
+    match op {
+        Op::ImportGh => connected(Token::from_gh().map_err(Into::into)),
+        Op::Store(raw) => connected(Token::new(raw).map_err(Into::into)),
+        Op::Status => {
+            let gh = Token::from_gh().is_ok();
+            let (account, problem) = match Token::load() {
+                Ok((t, source)) => match account(t) {
+                    Ok(a) => (Some(format!("{} ({})", a.login, source_name(source))), None),
+                    Err(e) => (
+                        None,
+                        Some(format!("Hay token en {}, pero {e:#}", source_name(source))),
+                    ),
+                },
+                // Sin token no hay nada más que decir: «Sin conectar».
+                Err(merlin_ports::PortError::Unauthorized(_)) => (None, None),
+                Err(e) => (None, Some(capitalized(&e.to_string()))),
+            };
+            Outcome::Status {
+                account,
+                problem,
+                gh,
+            }
+        }
+    }
+}
+
+fn capitalized(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 fn status() -> Result<()> {
     let mut out = std::io::stdout().lock();
     match Token::load() {
         Ok((t, source)) => {
-            let from = match source {
-                Source::Env => "GITHUB_TOKEN",
-                Source::Keychain => "el llavero",
-            };
+            let from = source_name(source);
             match account(t) {
                 Ok(a) => writeln!(out, "GitHub: conectado como {} (token de {from})", a.login)?,
                 Err(e) => writeln!(out, "GitHub: hay token en {from}, pero {e:#}")?,

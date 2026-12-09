@@ -437,7 +437,7 @@ la TUI te lo recuerda, y la ayuda (`?`) también.
 | `?` | Ayuda con todas las teclas (con la caja vacía). |
 | `ctrl-t` | Despliega o pliega el pensamiento. |
 | `ctrl-p` | Abre o cierra el panel de tiempos, tokens y archivos. |
-| `ctrl-o` | Abre o cierra la configuración: agentes, contexto, tema y detalle (ver [configuracion.md](configuracion.md#desde-la-tui-el-panel-de-configuración)). |
+| `ctrl-o` | Abre o cierra la configuración: agentes, contexto, tema, detalle y la cuenta de GitHub con `g` (ver [configuracion.md](configuracion.md#desde-la-tui-el-panel-de-configuración)). |
 | `1`–`4` | Cambian de pestaña (con la caja vacía): conversación, actividad, archivos, sesiones. |
 | `ctrl-s` | Abre o cierra el Inicio; con él abierto, `↑`/`↓` eligen, `Enter` cambia de sesión y `n` abre una nueva. |
 | `PgUp` / `PgDn`, `shift-↑` / `shift-↓` | Sube o baja por la conversación. |
