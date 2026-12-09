@@ -73,6 +73,7 @@ flowchart TB
         st["merlin-store"]
         sb["merlin-sandbox"]
         t["merlin-tools"]
+        code["merlin-code<br/>tree-sitter: esqueleto, símbolos, sintaxis"]
         mb["merlin-melba<br/>(M3: revisión aislada)"]
         gi["merlin-git<br/>ChangeSource con git en el sandbox"]
         oa["merlin-model-openai<br/>dialectos (objetivo)"]
@@ -84,6 +85,7 @@ flowchart TB
     dom["merlin-domain<br/>Session, Turn, ToolCall, PermissionPolicy"]
     mc["manolo-core<br/>motor de la mascota, puro"]
     a1 --> mc
+    t --> code
 
     a1 --> core
     a1 --> cl
@@ -117,7 +119,8 @@ flowchart TB
 | `merlin-core` | Loop del agente, reintentos, ensamblado de contexto | Solo por puertos |
 | `merlin-store` | Event store, artifacts, registro de proyectos y configuración global en SQLite | Sí |
 | `merlin-sandbox` | Aislamiento de procesos por SO | Sí |
-| `merlin-tools` | `fs.*`, `grep`, `glob`, `shell`, `artifact.read` | Sí, dentro del sandbox |
+| `merlin-tools` | `fs.*`, `grep`, `glob`, `shell`, `artifact.read`, `code.outline` (#105) | Sí, dentro del sandbox |
+| `merlin-code` | Estructura del código con tree-sitter: esqueleto de un archivo y caché por ruta, tamaño y fecha; una feature de Cargo por lenguaje (Rust, TS/JS, Python, Go) (ADR-0017) | Lee archivos ya resueltos por el sandbox |
 | `merlin-model-gemini` | Adaptador de Gemini con streaming | Sí, red |
 | `merlin-melba` *(M3)* | Melba v0: paquete de revisión (#128), tools `melba.*` con validación y veredicto por regla (#129), instrucciones y primer mensaje; el daemon la lanza con `StartReview` y la CLI con `merlin melba` (#130). riesgo del cambio y ruteo de modelo por configuración (#131) y lanzamiento solo según el riesgo (#132); en la TUI, `ctrl-r`, tarjeta con el veredicto y `PassFindings` (#133) (ADR-0018) | Solo por puertos |
 | `merlin-git` *(M3)* | `ChangeSource`: diff de la rama, base, sin rastrear y `linguist-generated`, con `git` dentro del sandbox en solo lectura. `WorkingTree` (#165): carpeta limpia y rama del issue, sin hooks | Sí, dentro del sandbox |
@@ -335,6 +338,7 @@ El CI falla si se pasan. Cada pieza se mide contra su referencia (ver `CLAUDE.md
 | Paquete de revisión de Melba (diff de 5.000 líneas) *(M3)* | < 100 ms | `cargo run --release -p merlin-melba --example package` contra `git diff` |
 | Append con proyección de uso *(M3)* | < 5 % sobre el append actual | `--example store -p merlin-store` |
 | `merlin usage --month` con 1 M de filas *(M3)* | < 50 ms | bench de `merlin-store` |
+| `code.outline` de un archivo de 2.000 líneas | < 5 ms en frío, < 1 ms desde la caché | `cargo run --release -p merlin-code --example bench -- <archivo>` |
 | Tiempo propio del harness en `pr.open`, sin red *(M4)* | < 5 ms (medido: 0,05 ms) | `cargo run --release -p merlin-flow --example pr_open` |
 | Consulta de checks con `304`, CPU *(M4)* | < 1 ms (medido: 0,02 ms) | `cargo run --release -p merlin-github --example checks_304` |
 | Cuadro de Manolo en medios bloques *(M4)* | < 1 ms | bench de la TUI |
