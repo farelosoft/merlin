@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Adaptador de git de merlin: ChangeSource ejecutando git dentro del sandbox."
 
 [dependencies]
+merlin-domain.workspace = true
 merlin-ports.workspace = true
 futures-util.workspace = true
 

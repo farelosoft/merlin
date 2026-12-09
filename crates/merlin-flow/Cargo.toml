@@ -1,0 +1,22 @@
+[package]
+name = "merlin-flow"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Tools del flujo issue → PR que ejecuta el harness: git.commit, pr.open, ci.status (ADR-0021)."
+
+[dependencies]
+merlin-domain.workspace = true
+merlin-ports.workspace = true
+merlin-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+merlin-ports = { workspace = true, features = ["test-support"] }
+merlin-core.workspace = true
+pollster.workspace = true
+
+[lints]
+workspace = true

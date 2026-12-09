@@ -417,9 +417,17 @@ pub struct Transcript {
     /// La huella del cambio medida por última vez (`ChangeMeasured`):
     /// `Some(None)`, ya no hay cambios.
     measured: Option<Option<String>>,
+    /// El check fallido del último `ChecksUpdated`: `ctrl-g` se lo pasa al
+    /// agente (ADR-0021 §4).
+    ci_failure: Option<(u64, String)>,
 }
 
 impl Transcript {
+    /// El check fallido que `ctrl-g` le pasaría al agente.
+    pub fn ci_failure(&self) -> Option<&(u64, String)> {
+        self.ci_failure.as_ref()
+    }
+
     /// Con agente vivo hasta que el daemon diga otra cosa (`on_attached`).
     pub fn new() -> Self {
         Self {
@@ -1028,6 +1036,89 @@ impl Transcript {
                 if unpriced > 0 {
                     text.push_str(&format!(
                         " Hay {unpriced} llamadas sin precio: el gasto real puede ser mayor."
+                    ));
+                }
+                self.drop_live();
+                self.push(Block::Note(text));
+            }
+            Event::IssueLoaded {
+                repo,
+                number,
+                title,
+                url,
+            } => {
+                self.drop_live();
+                self.push(Block::Note(format!(
+                    "Issue #{number} de {repo}: {title} · {url}"
+                )));
+            }
+            Event::BranchCreated {
+                name,
+                base,
+                existed,
+            } => {
+                self.drop_live();
+                self.push(Block::Note(if existed {
+                    format!("Sigues en la rama {name}, que ya existía.")
+                } else {
+                    format!("Rama {name} creada desde {base}.")
+                }));
+            }
+            Event::Committed { sha, title, files } => {
+                self.drop_live();
+                self.push(Block::Note(format!(
+                    "Commit {} · {title} ({files} archivos).",
+                    sha.get(..7).unwrap_or(&sha)
+                )));
+            }
+            Event::Pushed { branch, sha } => {
+                self.drop_live();
+                self.push(Block::Note(format!(
+                    "Push de {branch} ({}).",
+                    sha.get(..7).unwrap_or(&sha)
+                )));
+            }
+            Event::PullRequestOpened {
+                number,
+                url,
+                updated,
+                ..
+            } => {
+                self.drop_live();
+                self.push(Block::Note(if updated {
+                    format!("PR #{number} actualizado · {url}")
+                } else {
+                    format!("PR #{number} abierto · {url}")
+                }));
+            }
+            Event::ChecksUpdated {
+                sha,
+                passed,
+                failed,
+                pending,
+                failed_names,
+                failed_ids,
+                timed_out,
+            } => {
+                self.ci_failure = failed_ids
+                    .first()
+                    .copied()
+                    .zip(failed_names.first().cloned());
+                let mut text = format!(
+                    "Checks de {}: {passed} ok · {failed} fallaron",
+                    sha.get(..7).unwrap_or(&sha)
+                );
+                if !failed_names.is_empty() {
+                    text.push_str(&format!(" ({})", failed_names.join(", ")));
+                }
+                text.push_str(&format!(" · {pending} en curso"));
+                if timed_out {
+                    text.push_str(". Dejé de mirar tras 45 min");
+                }
+                if let Some((_, name)) = &self.ci_failure {
+                    text.push_str(&format!(
+                        ". {} le pasa el log de {name} al agente",
+                        super::keys::CTRL_G
                     ));
                 }
                 self.drop_live();

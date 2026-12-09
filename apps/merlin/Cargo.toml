@@ -27,6 +27,7 @@ merlin-model-gemini.workspace = true
 # El conector GitHub es un módulo opcional (ADR-0006): `--no-default-features` lo deja fuera.
 merlin-github = { workspace = true, optional = true }
 merlin-git.workspace = true
+merlin-flow.workspace = true
 anyhow.workspace = true
 pollster.workspace = true
 serde_json.workspace = true
@@ -36,6 +37,7 @@ unicode-width.workspace = true
 rustix = { workspace = true, features = ["event", "termios"] }
 
 [dev-dependencies]
+merlin-flow.workspace = true
 tempfile.workspace = true
 merlind = { path = "../merlind" }
 merlin-ports = { workspace = true, features = ["test-support"] }
