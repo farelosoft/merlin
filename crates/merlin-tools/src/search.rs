@@ -19,10 +19,15 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const DEFAULT_MAX_RESULTS: usize = 200;
+/// Coincidencias que se muestran por defecto, en total y por archivo; el
+/// resto queda en un artifact.
+const DEFAULT_MAX_RESULTS: usize = 100;
+const DEFAULT_PER_FILE: usize = 10;
+/// Más allá de esto se deja de buscar: ni el artifact tiene sentido.
+const HARD_CAP: usize = 10_000;
 const MAX_GLOB_RESULTS: usize = 1000;
 /// Una línea larga (minificados) se recorta en el resultado.
-const MAX_LINE_BYTES: usize = 300;
+const MAX_LINE_BYTES: usize = 200;
 /// Archivos más grandes se saltan en grep (logs, dumps, datos).
 const MAX_GREP_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -64,29 +69,90 @@ pub(crate) async fn grep<S: Sandbox, A: ArtifactStore>(
         .build(&args.pattern)
         .map_err(|e| PortError::Invalid(format!("regex inválida: {e}")))?;
     let filter = args.glob.as_deref().map(glob_matcher).transpose()?;
-    let max = args.max_results.unwrap_or(DEFAULT_MAX_RESULTS).max(1);
+    let limits = Limits {
+        total: args.max_results.unwrap_or(DEFAULT_MAX_RESULTS).max(1),
+        per_file: args.max_per_file.unwrap_or(DEFAULT_PER_FILE).max(1),
+    };
     if !root.exists() {
         return Ok(tool_error(format!(
             "{} no existe",
             args.path.as_deref().unwrap_or(".")
         )));
     }
-    let text =
-        blocking(move || grep_files(&root, &workspace, &matcher, filter.as_ref(), max)).await?;
+    let files_only = args.files_only;
+    let found = blocking(move || grep_files(&root, &workspace, &matcher, filter.as_ref())).await?;
+    if found.files.is_empty() {
+        return finish(
+            artifacts,
+            "grep",
+            ctx.head_bytes,
+            "sin coincidencias".into(),
+            false,
+        )
+        .await;
+    }
+    let view = if files_only {
+        files_view(&found)
+    } else {
+        compact(&found, limits)
+    };
+    let mut text = view.text;
+    if view.hidden > 0 {
+        // Lo que no se muestra queda entero en un artifact, con el formato de
+        // siempre (`ruta:línea:texto`).
+        let id = artifacts
+            .put("grep", full_listing(&found).into_bytes())
+            .await?;
+        text.push_str(&format!(
+            "[… {} coincidencias más en {} archivos. Todas: artifact.read id={}",
+            view.hidden, view.hidden_files, id.0
+        ));
+        if found.capped {
+            text.push_str(&format!("; se cortó en {HARD_CAP}: acota con path o glob"));
+        }
+        text.push(']');
+    } else if found.capped {
+        text.push_str(&format!(
+            "[… se cortó en {HARD_CAP} coincidencias: acota con path o glob]"
+        ));
+    }
     finish(artifacts, "grep", ctx.head_bytes, text, false).await
 }
 
+/// Cuántas coincidencias muestra `grep` en total y por archivo.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    total: usize,
+    per_file: usize,
+}
+
+/// Coincidencias de un archivo: ruta relativa y `(línea, texto)`.
 type FileHits = (String, Vec<(u64, String)>);
+
+/// Lo que encontró el recorrido, ordenado por ruta.
+#[derive(Debug, Default)]
+struct Found {
+    files: Vec<FileHits>,
+    total: usize,
+    /// Se llegó a [`HARD_CAP`]: puede haber más.
+    capped: bool,
+}
+
+/// La vista para el modelo y lo que quedó fuera de ella.
+struct View {
+    text: String,
+    hidden: usize,
+    hidden_files: usize,
+}
 
 fn grep_files(
     root: &Path,
     workspace: &Path,
     matcher: &RegexMatcher,
     filter: Option<&GlobMatcher>,
-    max: usize,
-) -> String {
-    // Cada coincidencia aceptada incrementa `hits`; si llega a pasar de `max`
-    // es que hubo más de las que se muestran.
+) -> Found {
+    // Cada coincidencia aceptada incrementa `hits`; pasado `HARD_CAP` se
+    // deja de buscar.
     let hits = AtomicUsize::new(0);
     let found: Mutex<Vec<FileHits>> = Mutex::new(Vec::new());
     walker(root).build_parallel().run(|| {
@@ -117,12 +183,12 @@ fn grep_files(
                 matcher,
                 entry.path(),
                 Lossy(|line_no, line| {
-                    if hits.fetch_add(1, Ordering::Relaxed) >= max {
+                    if hits.fetch_add(1, Ordering::Relaxed) >= HARD_CAP {
                         return Ok(false);
                     }
                     let line = line.trim_end_matches(['\n', '\r']);
                     let cut = floor_char_boundary(line, MAX_LINE_BYTES);
-                    let more = if cut < line.len() { " […]" } else { "" };
+                    let more = if cut < line.len() { "…" } else { "" };
                     local.push((line_no, format!("{}{more}", &line[..cut])));
                     Ok(true)
                 }),
@@ -132,29 +198,82 @@ fn grep_files(
             {
                 f.push((rel, local));
             }
-            if hits.load(Ordering::Relaxed) > max {
+            if hits.load(Ordering::Relaxed) > HARD_CAP {
                 WalkState::Quit
             } else {
                 WalkState::Continue
             }
         })
     });
-
-    let mut found = found.into_inner().unwrap_or_default();
-    if found.is_empty() {
-        return "sin coincidencias".into();
+    let mut files = found.into_inner().unwrap_or_default();
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let total = files.iter().map(|(_, l)| l.len()).sum();
+    Found {
+        files,
+        total,
+        capped: hits.load(Ordering::Relaxed) > HARD_CAP,
     }
-    found.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+}
+
+/// Agrupada por archivo: con una sola coincidencia, `ruta:línea:texto` (como
+/// siempre); con varias, la ruta una vez y debajo ` línea:texto`. Así nunca
+/// sale más larga que la lista plana.
+fn compact(found: &Found, limits: Limits) -> View {
     let mut out = String::new();
-    for (rel, lines) in &found {
+    let mut shown = 0;
+    let mut hidden_files = 0;
+    for (rel, lines) in &found.files {
+        let room = limits.total.saturating_sub(shown).min(limits.per_file);
+        let take = lines.len().min(room);
+        if take < lines.len() {
+            hidden_files += 1;
+        }
+        if take == 0 {
+            continue;
+        }
+        shown += take;
+        if lines.len() == 1 {
+            let (n, text) = &lines[0];
+            out.push_str(&format!("{rel}:{n}:{text}\n"));
+            continue;
+        }
+        out.push_str(rel);
+        if take < lines.len() {
+            out.push_str(&format!(" ({} de {})", take, lines.len()));
+        }
+        out.push('\n');
+        for (n, text) in &lines[..take] {
+            out.push_str(&format!(" {n}:{text}\n"));
+        }
+    }
+    View {
+        text: out,
+        hidden: found.total - shown,
+        hidden_files,
+    }
+}
+
+/// Solo las rutas, con cuántas coincidencias tiene cada una.
+fn files_view(found: &Found) -> View {
+    let mut out = String::new();
+    for (rel, lines) in found.files.iter().take(MAX_GLOB_RESULTS) {
+        out.push_str(&format!("{rel} ({})\n", lines.len()));
+    }
+    let rest = &found.files[found.files.len().min(MAX_GLOB_RESULTS)..];
+    View {
+        text: out,
+        hidden: rest.iter().map(|(_, l)| l.len()).sum(),
+        hidden_files: rest.len(),
+    }
+}
+
+/// Todas las coincidencias en el formato plano de siempre.
+fn full_listing(found: &Found) -> String {
+    let mut out = String::new();
+    for (rel, lines) in &found.files {
         for (n, line) in lines {
             out.push_str(&format!("{rel}:{n}:{line}\n"));
         }
-    }
-    if hits.load(Ordering::Relaxed) > max {
-        out.push_str(&format!(
-            "[… se cortó en {max} coincidencias; acota con path, glob o max_results]"
-        ));
     }
     out
 }
@@ -208,4 +327,70 @@ fn glob_files(root: &Path, workspace: &Path, matcher: &GlobMatcher) -> String {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(files: &[(&str, usize)]) -> Found {
+        let files: Vec<FileHits> = files
+            .iter()
+            .map(|(p, n)| {
+                (
+                    (*p).to_owned(),
+                    (1..=*n as u64).map(|i| (i, format!("texto {i}"))).collect(),
+                )
+            })
+            .collect();
+        let total = files.iter().map(|(_, l)| l.len()).sum();
+        Found {
+            files,
+            total,
+            capped: false,
+        }
+    }
+
+    #[test]
+    fn nunca_mas_larga_que_la_lista_plana() {
+        let big = Limits {
+            total: usize::MAX,
+            per_file: usize::MAX,
+        };
+        for files in [
+            vec![("a.rs", 1)],
+            vec![("a.rs", 2)],
+            vec![("src/b.rs", 1), ("src/c.rs", 3)],
+            vec![("x", 2), ("y", 1)],
+        ] {
+            let f = found(&files);
+            let v = compact(&f, big);
+            assert_eq!(v.hidden, 0);
+            assert!(
+                v.text.len() <= full_listing(&f).len(),
+                "{files:?}:\n{}\n{}",
+                v.text,
+                full_listing(&f)
+            );
+        }
+    }
+
+    #[test]
+    fn topes_total_y_por_archivo() {
+        let f = found(&[("a.rs", 5), ("b.rs", 5), ("c.rs", 5)]);
+        let v = compact(
+            &f,
+            Limits {
+                total: 7,
+                per_file: 3,
+            },
+        );
+        assert_eq!(
+            v.text,
+            "a.rs (3 de 5)\n 1:texto 1\n 2:texto 2\n 3:texto 3\n\
+             b.rs (3 de 5)\n 1:texto 1\n 2:texto 2\n 3:texto 3\n\
+             c.rs (1 de 5)\n 1:texto 1\n"
+        );
+        assert_eq!((v.hidden, v.hidden_files), (8, 3));
+    }
 }

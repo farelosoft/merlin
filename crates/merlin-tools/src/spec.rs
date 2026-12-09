@@ -70,8 +70,8 @@ impl Builtin {
                 r#"{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_string","new_string"],"additionalProperties":false}"#,
             ),
             Builtin::Grep => (
-                "Busca una expresión regular en los archivos del workspace (respeta .gitignore). Devuelve ruta:línea:texto.",
-                r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Directorio o archivo; por defecto el workspace"},"glob":{"type":"string","description":"Filtra archivos, p. ej. **/*.rs"},"case_insensitive":{"type":"boolean"},"max_results":{"type":"integer","minimum":1}},"required":["pattern"],"additionalProperties":false}"#,
+                "Busca una expresión regular en los archivos del workspace (respeta .gitignore). Agrupa por archivo: la ruta y debajo línea:texto (con una sola coincidencia, ruta:línea:texto). Muestra hasta max_results en total (100) y max_per_file por archivo (10); si se corta, al final dice cuántas faltan y el handle con todas. files_only: solo las rutas con su número de coincidencias.",
+                r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Directorio o archivo; por defecto el workspace"},"glob":{"type":"string","description":"Filtra archivos, p. ej. **/*.rs"},"case_insensitive":{"type":"boolean"},"max_results":{"type":"integer","minimum":1},"max_per_file":{"type":"integer","minimum":1},"files_only":{"type":"boolean"}},"required":["pattern"],"additionalProperties":false}"#,
             ),
             Builtin::Glob => (
                 "Lista archivos del workspace que coinciden con un patrón glob (respeta .gitignore), ordenados por ruta.",
