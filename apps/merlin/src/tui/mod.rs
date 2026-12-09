@@ -19,6 +19,7 @@ mod app;
 mod editor;
 pub mod github;
 mod keys;
+mod manolo;
 mod options;
 mod panel;
 mod phrases;

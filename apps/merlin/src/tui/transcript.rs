@@ -411,6 +411,12 @@ pub struct Transcript {
     /// Lo gastado (`ServerMsg::Spend`): micro-USD, llamadas sin precio y %
     /// de caché. Lo calcula el daemon; `None` hasta el primer paso.
     pub spend: Option<(u64, u64, u8)>,
+    /// Manolo de esta sesión (ADR-0022): sus señales salen de los mismos
+    /// eventos, decodificados una sola vez.
+    pub manolo: super::manolo::Manolo,
+    /// La hora de la pared que puso el último `tick` de la TUI: separa el
+    /// replay (que no se anima) de lo que llega en vivo.
+    pub now_ms: u64,
     /// Índices de los bloques de revisión, para marcarlos desactualizados
     /// sin recorrer la conversación.
     reviews: Vec<usize>,
@@ -606,6 +612,7 @@ impl Transcript {
         self.last_offset = frame.offset.0;
         self.started.get_or_insert(frame.ts.0);
         if let Ok(ev) = frame.event() {
+            self.manolo.on(&ev, frame.ts.0, self.now_ms);
             self.apply_event(ev, frame.ts.0);
         }
         self.stats.last_ts = frame.ts.0;

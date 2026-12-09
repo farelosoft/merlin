@@ -5,6 +5,7 @@
 
 use super::editor::Editor;
 use super::keys;
+use super::manolo;
 use super::options::{self, Options};
 use super::panel;
 use super::picker;
@@ -828,11 +829,14 @@ impl App {
     /// La hora actual, para el tiempo del turno en curso.
     pub fn tick(&mut self, now_ms: u64) {
         self.now_ms = now_ms;
+        self.transcript.now_ms = now_ms;
+        self.transcript.manolo.tick(now_ms);
     }
 
     /// Hay algo en marcha que se dibuja animado (el bucle redibuja seguido).
+    /// También mientras la piedra de Manolo cambia sola (celebrando).
     pub fn animating(&self) -> bool {
-        self.transcript.activity().is_some()
+        self.transcript.activity().is_some() || self.transcript.manolo.settling()
     }
 
     fn scroll_by(&mut self, n: isize) {
@@ -1317,7 +1321,22 @@ impl App {
             Phase::Queued => ("⏸ en espera", th.text(Role::Paused)),
             Phase::Paused => ("◇ pausado: decide", th.fill(Role::You)),
         };
-        let mut spans = vec![Span::styled(label, style)];
+        // La piedra de Manolo (ADR-0022 §3): color del estado y llenado
+        // según la ventana de trabajo usada.
+        let used = t
+            .header
+            .work_window
+            .filter(|w| *w > 0)
+            .map_or(0.0, |w| st.context as f32 / w as f32);
+        let gem = t.manolo.gem(used);
+        let gem_style = th.rgb(gem.state.rgb()).add_modifier(Modifier::BOLD);
+        let mut spans = vec![Span::styled(manolo::gem_glyph(gem.fill), gem_style)];
+        if !th.colored() {
+            // Sin color, el estado va en palabras.
+            spans.push(Span::raw(format!(" {}", manolo::gem_word(gem.state))));
+        }
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(label, style));
         if let Some(start) = st.turn_started.filter(|_| t.phase() != Phase::Interrupted) {
             let now = self.now_ms.max(st.last_ts);
             spans.push(Span::raw(format!(
@@ -1995,9 +2014,13 @@ pub(crate) mod tests {
         }
     }
 
+    /// La línea de estado sin la piedra de Manolo (sus pruebas van aparte).
     fn status_of(app: &mut App) -> String {
         let s = text_of(&screen(app, 220, 8));
-        s.lines().last().unwrap_or_default().trim_end().to_owned()
+        let line = s.lines().last().unwrap_or_default().trim_end();
+        line.strip_prefix(['◇', '◈', '◆'])
+            .map_or(line, str::trim_start)
+            .to_owned()
     }
 
     fn responded(step: u32, input: u64, cache_read: u64, output: u64) -> Event {
@@ -3545,6 +3568,62 @@ pub(crate) mod tests {
             assert_eq!(cell.symbol(), "▌");
             assert_eq!(Some(cell.bg), app.theme.tint(Role::You).bg);
         }
+    }
+
+    #[test]
+    fn la_piedra_de_manolo_va_en_la_linea_de_estado() {
+        use manolo_core::GemState;
+        let started = Event::SessionStarted {
+            protocol: 1,
+            workspace: "/w".into(),
+            provider: "gemini".into(),
+            model: "m".into(),
+            project: None,
+            task: None,
+            work_window: Some(1_000),
+            window_clamped_from: None,
+            role: None,
+            parent: None,
+        };
+        let gem_cell = |app: &mut App| {
+            let b = screen(app, 220, 8);
+            let y = b.area.height - 1;
+            b[(0, y)].clone()
+        };
+        let rgb = |st: GemState| {
+            let [r, g, b] = st.rgb();
+            Color::Rgb(r, g, b)
+        };
+        for detail in [Detail::Detailed, Detail::Simple] {
+            let mut app = app_with(vec![started.clone()]);
+            app.detail = detail;
+            let c = gem_cell(&mut app);
+            assert_eq!((c.symbol(), c.fg), ("◇", rgb(GemState::Idle)), "{detail:?}");
+            // 600 de 1000 tokens: a medias; y pide permiso: azul.
+            timed(
+                &mut app,
+                vec![
+                    (1, responded(1, 600, 0, 10)),
+                    (2, proposed(ToolCallId::new(1), Decision::Ask)),
+                ],
+            );
+            let c = gem_cell(&mut app);
+            assert_eq!(
+                (c.symbol(), c.fg),
+                ("◈", rgb(GemState::Waiting)),
+                "{detail:?}"
+            );
+        }
+        // Sin color (NO_COLOR) el estado va en palabras.
+        let mut app = app_with(vec![started]);
+        app.theme = Theme::new(true, super::super::theme::Depth::None);
+        timed(
+            &mut app,
+            vec![(1, proposed(ToolCallId::new(1), Decision::Ask))],
+        );
+        let s = text_of(&screen(&mut app, 220, 8));
+        let last = s.lines().last().unwrap_or_default();
+        assert!(last.starts_with("◇ esperándote "), "{last}");
     }
 
     #[test]
