@@ -783,7 +783,7 @@ fn si_el_daemon_se_cae_reconecta_y_el_turno_abierto_queda_interrumpido() {
     }
     a.on_disconnected("el daemon cerró la conexión");
     {
-        let s = text_of(&screen(&mut a, 220, 8));
+        let s = text_of(&screen(&mut a, 300, 8));
         assert!(s.contains("desconectado, reconectando…"), "{s}");
     }
 
@@ -808,7 +808,7 @@ fn si_el_daemon_se_cae_reconecta_y_el_turno_abierto_queda_interrumpido() {
     };
     assert!(!attached.live, "el agente murió con el daemon");
     a.on_attached(false);
-    let status = text_of(&screen(&mut a, 220, 8));
+    let status = text_of(&screen(&mut a, 300, 8));
     let status = status.lines().last().unwrap_or_default().to_owned();
     assert!(status.starts_with("⚠ interrumpido"), "{status}");
     assert!(status.contains("conectado"), "{status}");
