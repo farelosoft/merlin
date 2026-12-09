@@ -590,6 +590,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     tool: name,
                     class,
                     paths: &refs,
+                    granted: self.tools[idx].granted(args),
                 },
                 args.clone(),
             )?;

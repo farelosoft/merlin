@@ -78,6 +78,11 @@ fn forms(tool: &str, args_json: &str, paths: &[String]) -> Option<Forms> {
             "Está haciendo un commit".into(),
             format!("hacer un commit: {}", field("summary")),
         ),
+        "pr.open" => three(
+            format!("Publicó la rama y el PR: {}", field("summary")),
+            "Está publicando la rama".into(),
+            format!("publicar la rama y abrir el PR: {}", field("summary")),
+        ),
         "fs.write" => {
             let n = lines(field("content"));
             three(

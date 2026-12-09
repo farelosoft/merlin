@@ -217,6 +217,13 @@ impl<T: ToolPort, S: Sandbox> ToolPort for SessionTool<T, S> {
             SessionTool::Melba(t) => t.run(ctx, args_json).await,
         }
     }
+
+    fn granted(&self, args_json: &str) -> bool {
+        match self {
+            SessionTool::Base(t) => t.granted(args_json),
+            SessionTool::Melba(t) => t.granted(args_json),
+        }
+    }
 }
 
 /// Las tools de una revisión: solo las de clase `read` de `base` (las

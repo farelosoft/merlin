@@ -26,6 +26,28 @@ pub struct Commit {
     pub files: usize,
 }
 
+/// La cabecera HTTP con la que `git push` se autentica
+/// (`http.extraHeader`). Es un secreto: no se imprime, y solo llega al
+/// entorno del proceso `git push` (ADR-0021 §3).
+#[derive(Clone)]
+pub struct GitAuth(String);
+
+impl GitAuth {
+    pub fn new(header: impl Into<String>) -> Self {
+        Self(header.into())
+    }
+
+    pub fn header(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for GitAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitAuth(***)")
+    }
+}
+
 pub trait WorkingTree: Send + Sync {
     /// Archivos con cambios o sin rastrear (rutas relativas). Vacío: limpia.
     fn dirty(&self) -> impl Future<Output = Result<Vec<String>, PortError>> + Send;
@@ -51,6 +73,30 @@ pub trait WorkingTree: Send + Sync {
         title: &str,
         body: &str,
     ) -> impl Future<Output = Result<Commit, PortError>> + Send;
+
+    /// La rama actual; `None` con `HEAD` suelto.
+    fn current_branch(&self) -> impl Future<Output = Result<Option<String>, PortError>> + Send;
+
+    /// Títulos de los commits de la rama que no están en `base`, del más
+    /// viejo al más nuevo.
+    fn commit_titles(
+        &self,
+        base: &str,
+    ) -> impl Future<Output = Result<Vec<String>, PortError>> + Send;
+
+    /// El hook `pre-push` del repo, si hay, sin red y sin token. `Invalid`
+    /// con su salida si rechaza.
+    fn pre_push(&self, repo: &RepoRef) -> impl Future<Output = Result<(), PortError>> + Send;
+
+    /// `git push` de `branch` a la misma rama de `repo` por HTTPS, nunca
+    /// forzado y sin hooks (ya corrieron en [`Self::pre_push`]). El token
+    /// va solo en el entorno de ese proceso. Devuelve el sha empujado.
+    fn push(
+        &self,
+        repo: &RepoRef,
+        branch: &str,
+        auth: &GitAuth,
+    ) -> impl Future<Output = Result<String, PortError>> + Send;
 
     /// El repo del remoto `origin`, si es de un host conocido.
     fn origin(&self) -> impl Future<Output = Result<Option<RepoRef>, PortError>> + Send;

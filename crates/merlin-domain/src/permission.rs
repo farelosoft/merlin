@@ -30,6 +30,10 @@ pub struct ToolRequest<'a> {
     pub class: PermissionClass,
     /// Rutas relativas al workspace que la tool toca (vacío si no aplica).
     pub paths: &'a [&'a str],
+    /// La persona ya aceptó esta acción en la sesión (p. ej. publicar la
+    /// rama con `pr.open`): una escritura así no vuelve a preguntar, salvo
+    /// que una regla lo pida.
+    pub granted: bool,
 }
 
 /// Patrón tipo glob: `*` no cruza `/`, `**` sí. Sin dependencias.
@@ -126,7 +130,9 @@ impl PermissionPolicy {
             .max();
         let d = from_rules.unwrap_or(match req.class {
             PermissionClass::Read => Decision::Allow,
-            PermissionClass::Write if ALLOWED_WRITES.contains(&req.tool) => Decision::Allow,
+            PermissionClass::Write if req.granted || ALLOWED_WRITES.contains(&req.tool) => {
+                Decision::Allow
+            }
             PermissionClass::Write | PermissionClass::Destructive => Decision::Ask,
         });
         if req.class == PermissionClass::Destructive {
@@ -142,7 +148,12 @@ mod tests {
     use super::*;
 
     fn req<'a>(tool: &'a str, class: PermissionClass, paths: &'a [&'a str]) -> ToolRequest<'a> {
-        ToolRequest { tool, class, paths }
+        ToolRequest {
+            tool,
+            class,
+            paths,
+            granted: false,
+        }
     }
     fn rule(
         class: Option<PermissionClass>,
@@ -279,5 +290,23 @@ mod tests {
             strict.decide(&req("git.commit", PermissionClass::Write, &[])),
             Decision::Ask
         );
+    }
+
+    #[test]
+    fn una_escritura_concedida_no_vuelve_a_preguntar() {
+        let mut r = req("pr.open", PermissionClass::Write, &[]);
+        assert_eq!(PermissionPolicy::default().decide(&r), Decision::Ask);
+        r.granted = true;
+        assert_eq!(PermissionPolicy::default().decide(&r), Decision::Allow);
+        // Una regla la endurece; lo destructive nunca se concede.
+        let strict = PermissionPolicy::new(vec![Rule {
+            class: None,
+            tool: Some(PathPattern::new("pr.*")),
+            path: None,
+            decision: Decision::Ask,
+        }]);
+        assert_eq!(strict.decide(&r), Decision::Ask);
+        r.class = PermissionClass::Destructive;
+        assert_eq!(PermissionPolicy::default().decide(&r), Decision::Ask);
     }
 }

@@ -210,7 +210,7 @@ impl Sessions {
 
 /// Las tools base de una sesión: las del backend, anotando lo que escriben
 /// para el flujo de git (ADR-0021), más `git.commit`.
-pub type BaseTool<B> = Tracked<<B as Backend>::Tool, <B as Backend>::Tree>;
+pub type BaseTool<B> = Tracked<<B as Backend>::Tool, <B as Backend>::Tree, <B as Backend>::Host>;
 
 /// El agente de una sesión del daemon.
 type SessionAgent<B> = Agent<
@@ -316,7 +316,9 @@ pub async fn create<B: Backend>(
     let flow = flow(state, &workspace, user, issue).await;
     let tools: Vec<BaseTool<B>> = match &flow {
         Some((flow, tree)) => {
-            with_flow(tools, Arc::clone(flow), Arc::clone(tree)).map_err(|e| e.to_string())?
+            let remote = state.backend.remote().map(Arc::new);
+            with_flow(tools, Arc::clone(flow), Arc::clone(tree), remote)
+                .map_err(|e| e.to_string())?
         }
         None => tools.into_iter().map(Tracked::Plain).collect(),
     };

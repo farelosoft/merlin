@@ -167,3 +167,12 @@ pub fn start_issue(
     ))
     .map_err(|e| anyhow!("{e}"))
 }
+
+/// El host y la auth para `pr.open`; el error dice cómo conectarlo.
+pub fn remote() -> merlin_flow::RemoteSlot<GitHub> {
+    let (token, _) = Token::load().map_err(|e| e.to_string())?;
+    Ok(Arc::new(merlin_flow::Remote {
+        auth: token.git_auth(),
+        host: GitHub::new(UreqHttp::new(token)),
+    }))
+}

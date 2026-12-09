@@ -1063,6 +1063,26 @@ impl Transcript {
                     sha.get(..7).unwrap_or(&sha)
                 )));
             }
+            Event::Pushed { branch, sha } => {
+                self.drop_live();
+                self.push(Block::Note(format!(
+                    "Push de {branch} ({}).",
+                    sha.get(..7).unwrap_or(&sha)
+                )));
+            }
+            Event::PullRequestOpened {
+                number,
+                url,
+                updated,
+                ..
+            } => {
+                self.drop_live();
+                self.push(Block::Note(if updated {
+                    format!("PR #{number} actualizado · {url}")
+                } else {
+                    format!("PR #{number} abierto · {url}")
+                }));
+            }
             Event::ChangeMeasured { diff_hash } => {
                 self.measured = Some(diff_hash);
                 for k in 0..self.reviews.len() {

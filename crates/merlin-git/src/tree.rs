@@ -7,8 +7,8 @@
 //! vacío en [`crate::run_git`]): un `post-checkout` no se ejecuta por crear
 //! una rama.
 
-use crate::{exec_git, failure, first_line, run_git, split_z};
-use merlin_ports::{BranchSwitch, Commit, PortError, RepoRef, Sandbox, WorkingTree};
+use crate::{GitOpts, exec_git, failure, first_line, run_git, split_z};
+use merlin_ports::{BranchSwitch, Commit, GitAuth, PortError, RepoRef, Sandbox, WorkingTree};
 use std::sync::Arc;
 
 const SMALL: usize = 64 * 1024;
@@ -162,7 +162,11 @@ impl<S: Sandbox> WorkingTree for GitTree<S> {
         if !body.trim().is_empty() {
             commit.extend(["-m", body]);
         }
-        let out = exec_git(&*self.sandbox, &commit, SMALL, true).await?;
+        let hooks = GitOpts {
+            hooks: true,
+            ..GitOpts::default()
+        };
+        let out = exec_git(&*self.sandbox, &commit, SMALL, hooks).await?;
         if out.exit_code != Some(0) {
             // Un hook o la identidad de git: el modelo (o la persona) lo ve.
             let mut why = tail(&out.stderr);
@@ -181,6 +185,99 @@ impl<S: Sandbox> WorkingTree for GitTree<S> {
         Ok(Commit { sha, files })
     }
 
+    async fn current_branch(&self) -> Result<Option<String>, PortError> {
+        let out = self.git_ok(&["branch", "--show-current"], SMALL).await?;
+        Ok(Some(first_line(&out)).filter(|b| !b.is_empty()))
+    }
+
+    async fn commit_titles(&self, base: &str) -> Result<Vec<String>, PortError> {
+        if !valid_branch(base) {
+            return Err(PortError::Invalid(format!(
+                "nombre de rama inválido: {base:?}"
+            )));
+        }
+        let local = format!("refs/heads/{base}");
+        let from = if self.has_ref(&local).await? {
+            local
+        } else {
+            format!("refs/remotes/origin/{base}")
+        };
+        let range = format!("{from}..HEAD");
+        let out = self
+            .git_ok(
+                &["log", "--reverse", "--format=%s", &range, "--"],
+                STATUS_MAX,
+            )
+            .await?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
+    async fn pre_push(&self, repo: &RepoRef) -> Result<(), PortError> {
+        let url = https_url(repo);
+        let args = [
+            "hook",
+            "run",
+            "--ignore-missing",
+            "pre-push",
+            "--",
+            "origin",
+            &url,
+        ];
+        let opts = GitOpts {
+            hooks: true,
+            timeout_ms: Some(PUSH_TIMEOUT_MS),
+            ..GitOpts::default()
+        };
+        let out = exec_git(&*self.sandbox, &args, SMALL, opts).await?;
+        if out.exit_code == Some(0) {
+            return Ok(());
+        }
+        let mut why = tail(&out.stderr);
+        if why.is_empty() {
+            why = tail(&out.stdout);
+        }
+        Err(PortError::Invalid(format!(
+            "el hook pre-push rechazó el push: {why}"
+        )))
+    }
+
+    async fn push(
+        &self,
+        repo: &RepoRef,
+        branch: &str,
+        auth: &GitAuth,
+    ) -> Result<String, PortError> {
+        if !valid_branch(branch) {
+            return Err(PortError::Invalid(format!(
+                "nombre de rama inválido: {branch:?}"
+            )));
+        }
+        let url = https_url(repo);
+        let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        // Comando fijo: sin --force, sin flags del modelo, a la URL HTTPS
+        // del repo (no a `origin`, que podría ser SSH o tener otra
+        // configuración). El token solo en el entorno de este proceso.
+        let args = ["push", "--no-verify", "--porcelain", &url, &spec];
+        let opts = GitOpts {
+            network: true,
+            env: push_env(auth),
+            timeout_ms: Some(PUSH_TIMEOUT_MS),
+            ..GitOpts::default()
+        };
+        let out = exec_git(&*self.sandbox, &args, SMALL, opts).await?;
+        if out.exit_code != Some(0) {
+            let why = merlin_domain::redact(&tail(&out.stderr)).into_owned();
+            return Err(PortError::Invalid(format!("git push falló: {why}")));
+        }
+        let sha = self
+            .git_ok(&["rev-parse", &format!("refs/heads/{branch}")], SMALL)
+            .await?;
+        Ok(first_line(&sha))
+    }
+
     async fn origin(&self) -> Result<Option<RepoRef>, PortError> {
         let out = run_git(&*self.sandbox, &["remote", "get-url", "origin"], SMALL).await?;
         Ok(match out.exit_code {
@@ -188,6 +285,26 @@ impl<S: Sandbox> WorkingTree for GitTree<S> {
             _ => None,
         })
     }
+}
+
+/// El push puede tardar (red, repos grandes).
+const PUSH_TIMEOUT_MS: u64 = 5 * 60_000;
+
+fn https_url(repo: &RepoRef) -> String {
+    format!("https://github.com/{}/{}.git", repo.owner, repo.name)
+}
+
+/// La cabecera de auth como configuración de git solo para este proceso:
+/// no queda en `.git/config` ni en los argumentos (que se ven en `ps`).
+fn push_env(auth: &GitAuth) -> Vec<(String, String)> {
+    vec![
+        ("GIT_CONFIG_COUNT".into(), "1".into()),
+        (
+            "GIT_CONFIG_KEY_0".into(),
+            "http.https://github.com/.extraheader".into(),
+        ),
+        ("GIT_CONFIG_VALUE_0".into(), auth.header().to_owned()),
+    ]
 }
 
 /// Las últimas líneas de una salida, para explicar un fallo.
@@ -218,5 +335,74 @@ mod tests {
         let raw = b" M src/a.rs\0?? nuevo.txt\0R  b.rs\0viejo.rs\0A  c.rs\0";
         assert_eq!(status_paths(raw), ["src/a.rs", "nuevo.txt", "b.rs", "c.rs"]);
         assert!(status_paths(b"").is_empty());
+    }
+
+    /// Sandbox que anota cada comando y responde éxito.
+    #[derive(Debug, Default)]
+    struct Recorder(std::sync::Mutex<Vec<merlin_ports::Command>>);
+
+    impl Sandbox for Recorder {
+        fn resolve(
+            &self,
+            rel: &str,
+            _: merlin_ports::Access,
+        ) -> Result<std::path::PathBuf, PortError> {
+            Ok(rel.into())
+        }
+
+        async fn exec(
+            &self,
+            cmd: &merlin_ports::Command,
+        ) -> Result<merlin_ports::ExecOutput, PortError> {
+            self.0.lock().expect("lock").push(cmd.clone());
+            Ok(merlin_ports::ExecOutput {
+                exit_code: Some(0),
+                stdout: b"abc123\n".to_vec(),
+                stderr: Vec::new(),
+                truncated: false,
+                timed_out: false,
+            })
+        }
+    }
+
+    #[test]
+    fn el_push_es_fijo_y_el_token_solo_va_en_su_entorno() {
+        let sb = Arc::new(Recorder::default());
+        let t = GitTree::new(Arc::clone(&sb));
+        let repo = RepoRef {
+            owner: "farelosoft".into(),
+            name: "merlin".into(),
+        };
+        let auth = GitAuth::new("AUTHORIZATION: basic c2VjcmV0bw==");
+        let sha = pollster::block_on(t.push(&repo, "yo/feat/1-x", &auth)).expect("push");
+        assert_eq!(sha, "abc123");
+        let cmds = sb.0.lock().expect("lock");
+        let push = &cmds[0];
+        let args = push.args.join(" ");
+        assert!(
+            args.ends_with(
+                "push --no-verify --porcelain https://github.com/farelosoft/merlin.git refs/heads/yo/feat/1-x:refs/heads/yo/feat/1-x"
+            ),
+            "{args}"
+        );
+        assert!(
+            !args.contains("force") && !args.contains("c2VjcmV0bw"),
+            "{args}"
+        );
+        assert!(
+            push.env
+                .iter()
+                .any(|(k, v)| k == "GIT_CONFIG_VALUE_0" && v.contains("c2VjcmV0bw"))
+        );
+        assert_eq!(push.network, merlin_ports::NetworkAccess::Full);
+        // Ningún otro comando ve el token ni la red.
+        for c in &cmds[1..] {
+            assert!(c.env.iter().all(|(_, v)| !v.contains("c2VjcmV0bw")));
+            assert_eq!(c.network, merlin_ports::NetworkAccess::None);
+        }
+        assert!(matches!(
+            pollster::block_on(t.push(&repo, "-f", &auth)),
+            Err(PortError::Invalid(_))
+        ));
     }
 }

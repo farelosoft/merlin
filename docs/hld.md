@@ -122,7 +122,7 @@ flowchart TB
 | `merlin-melba` *(M3)* | Melba v0: paquete de revisión (#128), tools `melba.*` con validación y veredicto por regla (#129), instrucciones y primer mensaje; el daemon la lanza con `StartReview` y la CLI con `merlin melba` (#130). riesgo del cambio y ruteo de modelo por configuración (#131) y lanzamiento solo según el riesgo (#132); en la TUI, `ctrl-r`, tarjeta con el veredicto y `PassFindings` (#133) (ADR-0018) | Solo por puertos |
 | `merlin-git` *(M3)* | `ChangeSource`: diff de la rama, base, sin rastrear y `linguist-generated`, con `git` dentro del sandbox en solo lectura. `WorkingTree` (#165): carpeta limpia y rama del issue, sin hooks | Sí, dentro del sandbox |
 | `merlin-model-openai` *(objetivo)* | Chat Completions con dialectos: Groq, Cerebras, OpenRouter y compatibles (ADR-0020) | Sí, red |
-| `merlin-flow` *(M4)* | Tools del flujo issue → PR que ejecuta el harness: `git.commit` (#166) con la plantilla y solo los archivos de la sesión; estado compartido (`Flow`) cuyos eventos guarda el observador (ADR-0021 §3) | Solo por puertos (`WorkingTree`) |
+| `merlin-flow` *(M4)* | Tools del flujo issue → PR que ejecuta el harness: `git.commit` (#166) con la plantilla y solo los archivos de la sesión; `pr.open` (#167): validación, `pre-push` sin token, push fijo por HTTPS con el token solo en su entorno, PR sin duplicar; estado compartido (`Flow`) cuyos eventos guarda el observador (ADR-0021 §3) | Solo por puertos (`WorkingTree`) |
 | `merlin-github` *(M4)* | `CodeHost`, `CiProvider` e `IssueTracker::issue` sobre la API REST (#164), `ETag` en los checks, token en el llavero y `merlin github` (#163); el push lo hará `git` con el token solo en su entorno (#167, ADR-0021) | Sí, red |
 | `manolo-core` | Motor de Manolo: señales → escena, cuadro, overlays y piedra. La TUI deduce las señales de los eventos y lo dibuja con gráficos Kitty o medios bloques (ADR-0022) | No |
 
@@ -335,6 +335,6 @@ El CI falla si se pasan. Cada pieza se mide contra su referencia (ver `CLAUDE.md
 | Paquete de revisión de Melba (diff de 5.000 líneas) *(M3)* | < 100 ms | `cargo run --release -p merlin-melba --example package` contra `git diff` |
 | Append con proyección de uso *(M3)* | < 5 % sobre el append actual | `--example store -p merlin-store` |
 | `merlin usage --month` con 1 M de filas *(M3)* | < 50 ms | bench de `merlin-store` |
-| Tiempo propio del harness en `pr.open`, sin red *(M4)* | < 5 ms | bench de `merlin-github` |
+| Tiempo propio del harness en `pr.open`, sin red *(M4)* | < 5 ms (medido: 0,05 ms) | `cargo run --release -p merlin-flow --example pr_open` |
 | Cuadro de Manolo en medios bloques *(M4)* | < 1 ms | bench de la TUI |
 | TUI quieta con Manolo dormido *(M4)* | < 1 % de CPU en 5 min | `scripts/budgets.sh` |

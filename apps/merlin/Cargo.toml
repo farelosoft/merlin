@@ -37,6 +37,7 @@ unicode-width.workspace = true
 rustix = { workspace = true, features = ["event", "termios"] }
 
 [dev-dependencies]
+merlin-flow.workspace = true
 tempfile.workspace = true
 merlind = { path = "../merlind" }
 merlin-ports = { workspace = true, features = ["test-support"] }

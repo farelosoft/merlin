@@ -16,6 +16,10 @@ mod github {
         anyhow::bail!(SIN)
     }
 
+    pub fn remote() -> merlin_flow::RemoteSlot<merlin_flow::NoHost> {
+        Err(SIN.into())
+    }
+
     pub fn start_issue(
         _: &std::path::Path,
         _: u64,

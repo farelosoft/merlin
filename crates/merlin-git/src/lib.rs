@@ -59,7 +59,19 @@ pub(crate) async fn run_git<S: Sandbox>(
     args: &[&str],
     max_output: usize,
 ) -> Result<ExecOutput, PortError> {
-    exec_git(sandbox, args, max_output, false).await
+    exec_git(sandbox, args, max_output, GitOpts::default()).await
+}
+
+/// Lo que cambia entre llamadas a git del harness.
+#[derive(Debug, Default)]
+pub(crate) struct GitOpts {
+    /// Corren los hooks del repo (el commit, el `pre-push`).
+    pub hooks: bool,
+    /// Red completa (solo el push; ver ADR-0021 §3).
+    pub network: bool,
+    /// Variables extra (el token del push, por `GIT_CONFIG_*`).
+    pub env: Vec<(String, String)>,
+    pub timeout_ms: Option<u64>,
 }
 
 /// Como [`run_git`], pero `hooks` deja correr los del repo (el commit:
@@ -68,7 +80,7 @@ pub(crate) async fn exec_git<S: Sandbox>(
     sandbox: &S,
     args: &[&str],
     max_output: usize,
-    hooks: bool,
+    opts: GitOpts,
 ) -> Result<ExecOutput, PortError> {
     let mut all = vec![
         "-c",
@@ -78,7 +90,7 @@ pub(crate) async fn exec_git<S: Sandbox>(
         "-c",
         "core.untrackedCache=false",
     ];
-    if !hooks {
+    if !opts.hooks {
         // Ningún hook del repo corre por el harness (ADR-0021 §3).
         all.extend_from_slice(&["-c", "core.hooksPath=/dev/null"]);
     }
@@ -88,13 +100,20 @@ pub(crate) async fn exec_git<S: Sandbox>(
             program: "git".into(),
             args: all.into_iter().map(str::to_owned).collect(),
             cwd: ".".into(),
-            env: vec![
+            env: [
                 ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
                 ("GIT_TERMINAL_PROMPT".into(), "0".into()),
                 ("LC_ALL".into(), "C".into()),
-            ],
-            network: NetworkAccess::None,
-            timeout_ms: TIMEOUT_MS,
+            ]
+            .into_iter()
+            .chain(opts.env)
+            .collect(),
+            network: if opts.network {
+                NetworkAccess::Full
+            } else {
+                NetworkAccess::None
+            },
+            timeout_ms: opts.timeout_ms.unwrap_or(TIMEOUT_MS),
             max_output_bytes: max_output,
         })
         .await
