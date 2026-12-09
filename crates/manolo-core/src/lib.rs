@@ -7,8 +7,11 @@
 //!
 //! El arte vive en una hoja de sprites (`assets/manolo-sheet.webp`) descrita por
 //! `assets/box.json`; las escenas, en `assets/scenes.json`. Cambiar el arte no
-//! toca este código mientras se respete el contrato de celdas.
+//! toca este código mientras se respete el contrato de celdas. Para la terminal,
+//! [`term`] trae la hoja chica y los medios bloques ya escalados.
 #![forbid(unsafe_code)]
+
+pub mod term;
 
 use serde::Deserialize;
 use std::collections::HashMap;
