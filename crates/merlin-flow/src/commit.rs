@@ -287,7 +287,10 @@ mod tests {
         )
         .expect("tools");
         let names: Vec<&str> = tools.iter().map(|t| t.spec().name.as_str()).collect();
-        assert_eq!(names, ["fs.edit", "git.commit", "pr.open"]);
+        assert_eq!(
+            names,
+            ["fs.edit", "git.commit", "pr.open", "ci.status", "ci.rerun"]
+        );
         assert!(matches!(tools.first(), Some(Tracked::Base(..))));
         block_on(tools[0].run(ctx(), "a.rs")).expect("run");
         assert_eq!(

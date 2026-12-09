@@ -879,6 +879,7 @@ dependencies = [
  "merlin-store",
  "merlin-tools",
  "rustix",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",

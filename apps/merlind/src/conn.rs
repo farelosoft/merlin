@@ -170,6 +170,12 @@ async fn command<B: Backend>(
             .await
             .err()
             .map(|e| error(&e)),
+        ClientMsg::PassCiFailure { session, check_id } => {
+            crate::ci::pass_failure(state, session, check_id)
+                .await
+                .err()
+                .map(|e| error(&e))
+        }
         ClientMsg::SendMessage { session, text } => {
             state.sessions.send(session, text).err().map(|e| error(&e))
         }

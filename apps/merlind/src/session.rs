@@ -314,9 +314,17 @@ pub async fn create<B: Backend>(
         None => None,
     };
     let flow = flow(state, &workspace, user, issue).await;
+    let mut ci = None;
     let tools: Vec<BaseTool<B>> = match &flow {
         Some((flow, tree)) => {
             let remote = state.backend.remote().map(Arc::new);
+            // Con remoto y repo de GitHub, el daemon mira el CI de cada push.
+            if let (Ok(remote), Ok(Some(repo))) = (&remote, tree.origin().await) {
+                ci = Some(crate::ci::CiWatch {
+                    repo,
+                    remote: Arc::clone(remote),
+                });
+            }
             with_flow(tools, Arc::clone(flow), Arc::clone(tree), remote)
                 .map_err(|e| e.to_string())?
         }
@@ -327,8 +335,32 @@ pub async fn create<B: Backend>(
         tools: tools.into_iter().map(SessionTool::Base).collect(),
         policy,
     };
-    let flow = flow.map(|(f, _)| f);
-    open(state, workspace, parts, config, None, intro, flow).await
+    let extras = Extras {
+        intro,
+        flow: flow.map(|(f, _)| f),
+        ci,
+    };
+    open(state, workspace, parts, config, None, extras).await
+}
+
+/// Lo que una sesión normal suma al abrirse (una revisión no lleva nada).
+pub struct Extras<B: Backend> {
+    /// Eventos y primer mensaje (sesión desde un issue).
+    pub intro: Option<Intro>,
+    /// El flujo de git: sus eventos los guarda el observador.
+    pub flow: Option<SharedFlow>,
+    /// Mirar el CI de cada push.
+    pub ci: Option<crate::ci::CiWatch<B::Host>>,
+}
+
+impl<B: Backend> Default for Extras<B> {
+    fn default() -> Self {
+        Self {
+            intro: None,
+            flow: None,
+            ci: None,
+        }
+    }
 }
 
 /// El flujo de git de la sesión, si la carpeta es un repo: lo que ya está
@@ -362,16 +394,23 @@ async fn flow<B: Backend>(
 
 /// Abre la sesión con sus partes y deja su tarea esperando mensajes. Con
 /// `review`, le manda el primer mensaje y la cierra después de ese turno;
-/// con `intro`, guarda sus eventos y le manda su primer mensaje.
+/// con `extras.intro`, guarda sus eventos y le manda su primer mensaje.
 pub async fn open<B: Backend>(
     state: &Arc<State<B>>,
     workspace: PathBuf,
     parts: SessionParts<B>,
     config: AgentConfig,
     review: Option<ReviewRun>,
-    intro: Option<Intro>,
-    flow: Option<SharedFlow>,
+    extras: Extras<B>,
 ) -> Result<SessionId, String> {
+    let Extras { intro, flow, ci } = extras;
+    let (pushes, shas) = match ci {
+        Some(_) => {
+            let (tx, rx) = mpsc::unbounded_channel();
+            (Some(tx), Some(rx))
+        }
+        None => (None, None),
+    };
     let Parts {
         model: port,
         tools,
@@ -390,6 +429,7 @@ pub async fn open<B: Backend>(
         changes: state.changes.clone(),
         review: review.as_ref().map(|r| Arc::clone(&r.review)),
         flow,
+        pushes,
         writes: HashSet::new(),
         wrote: false,
         monitor: Arc::clone(&state.monitor),
@@ -448,6 +488,9 @@ pub async fn open<B: Backend>(
         review: finish,
         workspace,
     };
+    if let (Some(watch), Some(shas)) = (ci, shas) {
+        crate::ci::spawn(Arc::clone(state), id, watch, shas);
+    }
     tokio::spawn(run(agent, rx, obs, parts, Arc::clone(state)));
     Ok(id)
 }
@@ -654,6 +697,8 @@ struct HubObserver {
     review: Option<Arc<Mutex<Review>>>,
     /// El flujo de git (commits…), si la sesión tiene.
     flow: Option<SharedFlow>,
+    /// Cada push va al vigilante del CI de la sesión.
+    pushes: Option<mpsc::UnboundedSender<String>>,
     /// Llamadas de clase `write` del turno, hasta que terminan.
     writes: HashSet<ToolCallId>,
     /// El turno escribió algo con éxito.
@@ -760,6 +805,11 @@ impl Observer for HubObserver {
             }
         }
         match ev {
+            Event::Pushed { sha, .. } => {
+                if let Some(tx) = &self.pushes {
+                    let _ = tx.send(sha.clone());
+                }
+            }
             Event::SessionStarted {
                 provider, model, ..
             } => {

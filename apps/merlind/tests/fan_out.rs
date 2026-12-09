@@ -69,6 +69,7 @@ fn un_cliente_que_no_lee_recibe_lagged_y_no_frena_a_nadie() {
     let limits = Limits {
         live_queue: 256,
         out_queue: 8,
+        ..Limits::default()
     };
     let d = Daemon::start(6_000, limits);
     let mut rapido = d.client();

@@ -11,11 +11,12 @@
 
 use merlin_client::{Client, connect};
 use merlin_domain::{PermissionClass, SessionId, Usage};
-use merlin_ports::fakes::{FakeIssues, FakeTree};
+use merlin_ports::fakes::{FakeCodeHost, FakeIssues, FakeTree};
 use merlin_ports::{
-    Capabilities, Command, Content, Issue, ModelEvent, ModelPort, ModelRequest, ModelResponse,
-    ModelSink, NetworkAccess, Offset, PortError, Sandbox, StopReason, ToolContext, ToolOutput,
-    ToolPort, ToolSpec,
+    BranchSwitch, Capabilities, CheckRun, CiProvider, CodeHost, Command, Commit, Content, GitAuth,
+    Issue, ModelEvent, ModelPort, ModelRequest, ModelResponse, ModelSink, NetworkAccess,
+    NewPullRequest, Offset, PortError, PullRequest, RepoRef, Sandbox, StopReason, ToolContext,
+    ToolOutput, ToolPort, ToolSpec, WorkingTree,
 };
 use merlin_protocol::wire::{ClientMsg, SOCKET_FILE, ServerMsg};
 use merlin_sandbox::{NativeSandbox, SandboxConfig};
@@ -93,6 +94,92 @@ impl ModelPort for Gated {
 pub struct GatedBackend {
     deltas: usize,
     gate: Arc<Semaphore>,
+    tree: Arc<FakeTree>,
+    host: Arc<FakeCodeHost>,
+}
+
+/// Con este mensaje, el modelo falso publica con `pr.open`.
+pub const PUBLICA: &str = "PUBLICA";
+
+/// Cuerpo de PR que cumple la plantilla por defecto para el issue #7.
+const PR_BODY: &str = "Closes #7\n\n## Qué cambia\nExporta.\n\n## Criterios de aceptación → tests\n- x\n\n## Validación\n- check\n";
+
+/// La carpeta falsa compartida por todas las sesiones del daemon de test.
+pub struct SharedTree(pub Arc<FakeTree>);
+
+impl WorkingTree for SharedTree {
+    async fn dirty(&self) -> Result<Vec<String>, PortError> {
+        self.0.dirty().await
+    }
+    async fn default_base(&self) -> Result<String, PortError> {
+        self.0.default_base().await
+    }
+    async fn switch_branch(&self, name: &str, base: &str) -> Result<BranchSwitch, PortError> {
+        self.0.switch_branch(name, base).await
+    }
+    async fn commit(&self, paths: &[String], title: &str, body: &str) -> Result<Commit, PortError> {
+        self.0.commit(paths, title, body).await
+    }
+    async fn current_branch(&self) -> Result<Option<String>, PortError> {
+        self.0.current_branch().await
+    }
+    async fn commit_titles(&self, base: &str) -> Result<Vec<String>, PortError> {
+        self.0.commit_titles(base).await
+    }
+    async fn pre_push(&self, repo: &RepoRef) -> Result<(), PortError> {
+        self.0.pre_push(repo).await
+    }
+    async fn push(
+        &self,
+        repo: &RepoRef,
+        branch: &str,
+        auth: &GitAuth,
+    ) -> Result<String, PortError> {
+        self.0.push(repo, branch, auth).await
+    }
+    async fn origin(&self) -> Result<Option<RepoRef>, PortError> {
+        self.0.origin().await
+    }
+}
+
+/// GitHub falso compartido (PR y CI).
+pub struct SharedHost(pub Arc<FakeCodeHost>);
+
+impl CodeHost for SharedHost {
+    async fn push(&self, repo: &RepoRef, branch: &str) -> Result<String, PortError> {
+        self.0.push(repo, branch).await
+    }
+    async fn open_pull_request(
+        &self,
+        repo: &RepoRef,
+        pr: &NewPullRequest,
+    ) -> Result<PullRequest, PortError> {
+        self.0.open_pull_request(repo, pr).await
+    }
+    async fn find_pull_request(
+        &self,
+        repo: &RepoRef,
+        head: &str,
+    ) -> Result<Option<PullRequest>, PortError> {
+        self.0.find_pull_request(repo, head).await
+    }
+}
+
+impl CiProvider for SharedHost {
+    async fn checks(&self, repo: &RepoRef, sha: &str) -> Result<Vec<CheckRun>, PortError> {
+        self.0.checks(repo, sha).await
+    }
+    async fn failed_log(
+        &self,
+        repo: &RepoRef,
+        check_id: u64,
+        max_bytes: usize,
+    ) -> Result<String, PortError> {
+        self.0.failed_log(repo, check_id, max_bytes).await
+    }
+    async fn rerun(&self, repo: &RepoRef, check_id: u64) -> Result<(), PortError> {
+        self.0.rerun(repo, check_id).await
+    }
 }
 
 /// Issue que conoce el backend falso.
@@ -103,15 +190,18 @@ impl Backend for GatedBackend {
     type Tool = FakeTool;
     type Sandbox = NativeSandbox;
     type Issues = FakeIssues;
-    type Tree = FakeTree;
-    type Host = merlin_ports::fakes::FakeCodeHost;
+    type Tree = SharedTree;
+    type Host = SharedHost;
 
     fn remote(&self) -> Result<merlin_flow::Remote<Self::Host>, String> {
-        Err("sin GitHub en los tests".into())
+        Ok(merlin_flow::Remote {
+            host: SharedHost(Arc::clone(&self.host)),
+            auth: GitAuth::new("AUTHORIZATION: basic eA=="),
+        })
     }
 
-    fn tree(&self, _: &Path) -> Result<FakeTree, String> {
-        Ok(FakeTree::default())
+    fn tree(&self, _: &Path) -> Result<SharedTree, String> {
+        Ok(SharedTree(Arc::clone(&self.tree)))
     }
 
     /// Issue #7 en memoria; la carpeta está «sucia» si el workspace tiene un
@@ -119,7 +209,7 @@ impl Backend for GatedBackend {
     async fn issue_source(
         &self,
         workspace: &Path,
-    ) -> Result<merlind::IssueSource<FakeIssues, FakeTree>, String> {
+    ) -> Result<merlind::IssueSource<FakeIssues, SharedTree>, String> {
         let issues = FakeIssues::default();
         issues.issues.lock().expect("lock").insert(
             ISSUE,
@@ -132,10 +222,12 @@ impl Backend for GatedBackend {
                 url: "https://github.com/farelosoft/merlin/issues/7".into(),
             },
         );
-        let tree = FakeTree::default();
-        if workspace.join("sucio.txt").exists() {
-            *tree.dirty.lock().expect("lock") = vec!["sucio.txt".into()];
-        }
+        *self.tree.dirty.lock().expect("lock") = if workspace.join("sucio.txt").exists() {
+            vec!["sucio.txt".into()]
+        } else {
+            Vec::new()
+        };
+        let tree = SharedTree(Arc::clone(&self.tree));
         Ok(merlind::IssueSource {
             issues,
             tree,
@@ -162,7 +254,13 @@ impl Backend for GatedBackend {
                 FakeTool::Escribir(Escribir::default()),
                 FakeTool::Lanza(Lanza::default()),
             ],
-            policy: Default::default(),
+            // `pr.open` sin preguntar: los tests del CI no aprueban a mano.
+            policy: merlin_domain::PermissionPolicy::new(vec![merlin_domain::Rule {
+                class: None,
+                tool: Some(merlin_domain::PathPattern::new("pr.open")),
+                path: None,
+                decision: merlin_domain::Decision::Allow,
+            }]),
         })
     }
 
@@ -201,6 +299,9 @@ impl Backend for GatedBackend {
 /// Daemon en proceso; al soltarlo se apaga.
 pub struct Daemon {
     pub home: tempfile::TempDir,
+    /// La carpeta y el GitHub falsos que ven las sesiones.
+    pub tree: Arc<FakeTree>,
+    pub host: Arc<FakeCodeHost>,
     gate: Arc<Semaphore>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -214,9 +315,13 @@ impl Daemon {
         listener.set_nonblocking(true).expect("nonblocking");
         let store = SqliteStore::open(&home.path().join("merlin.db")).expect("store");
         let gate = Arc::new(Semaphore::new(0));
+        let tree = Arc::new(FakeTree::default());
+        let host = Arc::new(FakeCodeHost::default());
         let backend = GatedBackend {
             deltas,
             gate: Arc::clone(&gate),
+            tree: Arc::clone(&tree),
+            host: Arc::clone(&host),
         };
         let (stop, stopped) = oneshot::channel::<()>();
         let thread = std::thread::spawn(move || {
@@ -231,6 +336,8 @@ impl Daemon {
         });
         Self {
             home,
+            tree,
+            host,
             gate,
             stop: Some(stop),
             thread: Some(thread),
@@ -394,6 +501,18 @@ fn tool_step(req: &ModelRequest) -> Option<ModelResponse> {
                 signature: None,
             },
             StopReason::EndTurn,
+        )),
+        Content::Text { text, .. } if text == PUBLICA => Some((
+            Content::ToolUse {
+                id: "p1".into(),
+                name: "pr.open".into(),
+                input_json: serde_json::json!({
+                    "type": "feat", "scope": "csv", "summary": "exportar a CSV", "body": PR_BODY
+                })
+                .to_string(),
+                signature: None,
+            },
+            StopReason::ToolUse,
         )),
         Content::Text { text, .. } if text == USA_LA_TOOL || text == LANZA_PROCESOS => Some((
             Content::ToolUse {

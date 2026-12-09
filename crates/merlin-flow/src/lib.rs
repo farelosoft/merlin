@@ -13,13 +13,15 @@
 //! `fs.edit` y los eventos que el observador guarda en la sesión
 //! (`take_events`, como la revisión de Melba).
 
+pub mod ci;
 mod commit;
 mod pr;
 
 use merlin_domain::PermissionClass;
 use merlin_domain::git_template::GitProfile;
 use merlin_ports::{
-    CodeHost, GitAuth, PortError, ToolContext, ToolOutput, ToolPort, ToolSpec, WorkingTree,
+    CiProvider, CodeHost, GitAuth, PortError, ToolContext, ToolOutput, ToolPort, ToolSpec,
+    WorkingTree,
 };
 use merlin_protocol::Event;
 use std::collections::BTreeSet;
@@ -28,6 +30,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const COMMIT: &str = "git.commit";
 pub const PR_OPEN: &str = "pr.open";
+pub const CI_STATUS: &str = "ci.status";
+pub const CI_RERUN: &str = "ci.rerun";
 
 /// Tools que escriben archivos: sus rutas entran al próximo commit.
 const WRITERS: &[&str] = &["fs.write", "fs.edit"];
@@ -47,6 +51,8 @@ pub struct Flow {
     events: Vec<Event>,
     /// Ya hubo un `pr.open` en la sesión: la persona aceptó publicar.
     pub(crate) published: bool,
+    /// Repo y sha del último push: el CI que mira `ci.status`.
+    pub(crate) last_push: Option<(merlin_ports::RepoRef, String)>,
 }
 
 pub type SharedFlow = Arc<Mutex<Flow>>;
@@ -66,6 +72,7 @@ impl Flow {
             touched: BTreeSet::new(),
             events: Vec::new(),
             published: false,
+            last_push: None,
         }
     }
 
@@ -130,6 +137,8 @@ pub type RemoteSlot<H> = Result<Arc<Remote<H>>, String>;
 pub enum FlowKind {
     Commit,
     PrOpen,
+    CiStatus,
+    CiRerun,
 }
 
 impl FlowKind {
@@ -152,6 +161,18 @@ impl FlowKind {
                     profile.pr_body, profile.pr_title
                 ),
                 input_schema_json: r#"{"type":"object","properties":{"type":{"type":"string"},"scope":{"type":"string"},"summary":{"type":"string","description":"Qué cambia, en una línea"},"body":{"type":"string","description":"Cuerpo del PR según la plantilla"},"draft":{"type":"boolean"}},"required":["type","summary","body"],"additionalProperties":false}"#.into(),
+                class: PermissionClass::Write,
+            },
+            FlowKind::CiStatus => ToolSpec {
+                name: CI_STATUS.into(),
+                description: "Estado de los checks del último push de la sesión y, si alguno falló, la cola de su log (o la del check_id que pidas). No hace falta esperar el CI llamándola: el daemon lo consulta solo y avisa.".into(),
+                input_schema_json: r#"{"type":"object","properties":{"check_id":{"type":"integer","minimum":1}},"additionalProperties":false}"#.into(),
+                class: PermissionClass::Read,
+            },
+            FlowKind::CiRerun => ToolSpec {
+                name: CI_RERUN.into(),
+                description: "Vuelve a correr un check del último push (por su id, de ci.status). Pide aprobación: gasta recursos compartidos.".into(),
+                input_schema_json: r#"{"type":"object","properties":{"check_id":{"type":"integer","minimum":1}},"required":["check_id"],"additionalProperties":false}"#.into(),
                 class: PermissionClass::Write,
             },
         }
@@ -193,7 +214,7 @@ impl<W, H> FlowTool<W, H> {
     }
 }
 
-impl<W: WorkingTree, H: CodeHost> ToolPort for FlowTool<W, H> {
+impl<W: WorkingTree, H: CodeHost + CiProvider> ToolPort for FlowTool<W, H> {
     fn spec(&self) -> &ToolSpec {
         &self.spec
     }
@@ -202,6 +223,8 @@ impl<W: WorkingTree, H: CodeHost> ToolPort for FlowTool<W, H> {
         match self.kind {
             FlowKind::Commit => commit::parse(args_json).map(|_| Vec::new()),
             FlowKind::PrOpen => pr::parse(args_json).map(|_| Vec::new()),
+            FlowKind::CiStatus => ci::parse_status(args_json).map(|_| Vec::new()),
+            FlowKind::CiRerun => ci::parse_rerun(args_json).map(|_| Vec::new()),
         }
     }
 
@@ -212,6 +235,12 @@ impl<W: WorkingTree, H: CodeHost> ToolPort for FlowTool<W, H> {
             }
             FlowKind::PrOpen => {
                 pr::run(&self.flow, &*self.tree, &self.remote, pr::parse(args_json)?).await
+            }
+            FlowKind::CiStatus => {
+                ci::status(&self.flow, &self.remote, ci::parse_status(args_json)?).await
+            }
+            FlowKind::CiRerun => {
+                ci::rerun(&self.flow, &self.remote, ci::parse_rerun(args_json)?).await
             }
         }
     }
@@ -258,16 +287,18 @@ pub fn with_flow<T, W, H>(
         Arc::clone(&tree),
         remote.clone(),
     )?));
-    out.push(Tracked::Flow(FlowTool::new(
-        FlowKind::PrOpen,
-        flow,
-        tree,
-        remote,
-    )?));
+    for kind in [FlowKind::PrOpen, FlowKind::CiStatus, FlowKind::CiRerun] {
+        out.push(Tracked::Flow(FlowTool::new(
+            kind,
+            Arc::clone(&flow),
+            Arc::clone(&tree),
+            remote.clone(),
+        )?));
+    }
     Ok(out)
 }
 
-impl<T: ToolPort, W: WorkingTree, H: CodeHost> ToolPort for Tracked<T, W, H> {
+impl<T: ToolPort, W: WorkingTree, H: CodeHost + CiProvider> ToolPort for Tracked<T, W, H> {
     fn spec(&self) -> &ToolSpec {
         match self {
             Tracked::Base(t, _) | Tracked::Plain(t) => t.spec(),
@@ -328,6 +359,29 @@ impl CodeHost for NoHost {
         _: &merlin_ports::RepoRef,
         _: &str,
     ) -> Result<Option<merlin_ports::PullRequest>, PortError> {
+        Err(PortError::Invalid("sin conector de GitHub".into()))
+    }
+}
+
+impl CiProvider for NoHost {
+    async fn checks(
+        &self,
+        _: &merlin_ports::RepoRef,
+        _: &str,
+    ) -> Result<Vec<merlin_ports::CheckRun>, PortError> {
+        Err(PortError::Invalid("sin conector de GitHub".into()))
+    }
+
+    async fn failed_log(
+        &self,
+        _: &merlin_ports::RepoRef,
+        _: u64,
+        _: usize,
+    ) -> Result<String, PortError> {
+        Err(PortError::Invalid("sin conector de GitHub".into()))
+    }
+
+    async fn rerun(&self, _: &merlin_ports::RepoRef, _: u64) -> Result<(), PortError> {
         Err(PortError::Invalid("sin conector de GitHub".into()))
     }
 }

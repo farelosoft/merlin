@@ -199,6 +199,8 @@ impl EventStore for MemEventStore {
 pub struct FakeCodeHost {
     pushes: Mutex<Vec<String>>,
     prs: Mutex<Vec<PullRequest>>,
+    /// El CI del mismo host (GitHub es los dos).
+    pub ci: FakeCi,
 }
 
 impl FakeCodeHost {
@@ -250,6 +252,25 @@ impl CodeHost for FakeCodeHost {
             .iter()
             .find(|p| p.open && p.head == head)
             .cloned())
+    }
+}
+
+impl CiProvider for FakeCodeHost {
+    async fn checks(&self, repo: &RepoRef, sha: &str) -> Result<Vec<CheckRun>, PortError> {
+        self.ci.checks(repo, sha).await
+    }
+
+    async fn failed_log(
+        &self,
+        repo: &RepoRef,
+        check_id: u64,
+        max_bytes: usize,
+    ) -> Result<String, PortError> {
+        self.ci.failed_log(repo, check_id, max_bytes).await
+    }
+
+    async fn rerun(&self, repo: &RepoRef, check_id: u64) -> Result<(), PortError> {
+        self.ci.rerun(repo, check_id).await
     }
 }
 
