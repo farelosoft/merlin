@@ -20,6 +20,8 @@ pub const USAGE: &str = "uso:
   merlin github connect            conecta tu cuenta de GitHub (token en el llavero)
   merlin github status             dice con qué cuenta y en qué repo
   merlin github forget             borra el token del llavero
+  merlin manolo [modo]             Manolo en tu terminal, sin modelo: cada tecla le manda una señal
+                                   (modo: auto, graficos, bloques o apagado)
   merlin config                    muestra la configuración global
   merlin config set <opción> <valor>  la cambia (se aplica sin reiniciar)
   merlin --version
@@ -74,6 +76,8 @@ pub enum Command {
     Melba(MelbaOpts),
     Usage(UsageOpts),
     Prices(Option<PriceSet>),
+    /// `merlin manolo [modo]`: Manolo en la terminal, sin modelo.
+    Manolo(merlin_domain::settings::ManoloMode),
 }
 
 /// `merlin usage …`.
@@ -162,6 +166,17 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         Some("melba") => parse_melba(it).map(Command::Melba),
         Some("usage") => parse_usage(it).map(Command::Usage),
         Some("prices") => parse_prices(it).map(Command::Prices),
+        Some("manolo") => {
+            use merlin_domain::settings::ManoloMode;
+            let rest: Vec<&String> = it.collect();
+            match rest.as_slice() {
+                [] => Ok(Command::Manolo(ManoloMode::Auto)),
+                [m] => ManoloMode::parse(m).map(Command::Manolo).ok_or_else(|| {
+                    format!("merlin manolo [auto|graficos|bloques|apagado], no {m:?}")
+                }),
+                _ => Err("uso: merlin manolo [auto|graficos|bloques|apagado]".into()),
+            }
+        }
         Some("config") => {
             let rest: Vec<&String> = it.collect();
             match rest.as_slice() {
@@ -445,6 +460,15 @@ mod tests {
         assert_eq!(p(&["--help"]), Ok(Command::Help));
         assert!(p(&["nada"]).is_err());
         assert_eq!(p(&["sessions"]), Ok(Command::Sessions));
+        assert_eq!(
+            p(&["manolo"]),
+            Ok(Command::Manolo(merlin_domain::settings::ManoloMode::Auto))
+        );
+        assert_eq!(
+            p(&["manolo", "bloques"]),
+            Ok(Command::Manolo(merlin_domain::settings::ManoloMode::Blocks))
+        );
+        assert!(p(&["manolo", "sixel"]).is_err());
         assert!(p(&["sessions", "x"]).is_err());
     }
 

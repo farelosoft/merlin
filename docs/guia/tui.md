@@ -142,7 +142,7 @@ guardada (`merlin config set tui-detail simple|detallado`).
 ## Manolo, el estado de un vistazo
 
 Manolo, el armadillo mago de merlin, muestra con lo que hace qué está pasando
-(ADR-0022): duerme hecho bola cuando no hay nada, escarba mientras corren
+(ADR-0022): duerme hecho bola cuando no hay nada (con sus «z»), escarba mientras corren
 tools, se para atento cuando te espera, se come los bugs que encuentra Melba,
 salta cuando los checks pasan y se enrolla si el turno falla.
 
@@ -163,6 +163,11 @@ salta cuando los checks pasan y se enrolla si el turno falla.
   `merlin config set tui.manolo graficos` (o `bloques`, o `apagado` para ver
   solo la piedra); también desde el panel de configuración, y se aplica en
   vivo.
+- **Probarlo sin modelo:** `merlin manolo` lo abre solo, en tu terminal, sin
+  daemon ni tokens. Cada tecla le manda una señal (`t` trabaja, `a` pide
+  aprobación, `b` Melba encuentra un bug, `c` checks en verde, `x` falla el
+  turno…) y arriba dice con qué nivel se dibuja. `merlin manolo bloques` o
+  `merlin manolo graficos` fuerzan uno.
 - **Solo la piedra** de su sombrero, en la línea de estado, con menos lugar o
   sin color. Va siempre, también en el modo simple.
 - **Lo que cuesta:** se redibuja a 10 cuadros por segundo despierto y a 2

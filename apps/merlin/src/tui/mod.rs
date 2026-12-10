@@ -16,6 +16,7 @@
 //! replay; nada se pierde ni se repite.
 
 mod app;
+mod demo;
 mod detect;
 mod editor;
 pub mod github;
@@ -49,14 +50,14 @@ use std::time::Duration;
 
 /// Alto de una celda de la terminal sobre su ancho, si la terminal informa
 /// su tamaño en píxeles.
-fn cell_ratio() -> Option<f64> {
+pub(super) fn cell_ratio() -> Option<f64> {
     let w = ratatui::crossterm::terminal::window_size().ok()?;
     (w.width > 0 && w.height > 0 && w.columns > 0 && w.rows > 0).then(|| {
         (f64::from(w.height) / f64::from(w.rows)) / (f64::from(w.width) / f64::from(w.columns))
     })
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -89,6 +90,11 @@ pub struct Attached {
 /// Cómo conseguir una conexión nueva con el daemon (levantándolo si hace
 /// falta); los tests usan uno que no lanza procesos.
 type Connector = Arc<dyn Fn() -> Result<Client> + Send + Sync>;
+
+/// `merlin manolo [auto|graficos|bloques|apagado]`: la demo de Manolo.
+pub fn manolo(mode: merlin_domain::settings::ManoloMode) -> Result<()> {
+    demo::demo(mode)
+}
 
 pub fn tui(opts: TuiOpts) -> Result<ExitCode> {
     let home = config::merlin_dir()?;
