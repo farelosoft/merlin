@@ -1,0 +1,8 @@
+{
+  "kind": "off-by-one",
+  "lang": "rust",
+  "goal": "Paginar el listado de pedidos: la página `n` (desde 0) devuelve como mucho `size` pedidos.",
+  "file": "src/pagina.rs",
+  "line": 19,
+  "needle": "for i in desde..=hasta {"
+}

@@ -1,0 +1,8 @@
+{
+  "kind": "error ignorado",
+  "lang": "go",
+  "goal": "Guardar la configuración del usuario en disco al cambiarla desde la app.",
+  "file": "guardar.go",
+  "line": 21,
+  "needle": "f.Write(datos)"
+}
