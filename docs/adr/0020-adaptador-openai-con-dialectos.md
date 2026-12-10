@@ -156,3 +156,16 @@ sequenceDiagram
   - Con OpenRouter y un modelo que exige reenviar el razonamiento (Claude o Gemini vía OpenRouter), un turno de 3 pasos con tools funciona (test `--ignored` con key real).
   - Bench del parser: el overhead por turno se mantiene < 5 ms, comparado con el adaptador de Gemini sobre una respuesta del mismo tamaño.
   - `merlin run` resuelve la tarea chica de M1 con Groq.
+
+## Enmienda 1 (2026-12-10): catálogo de modelos para elegir
+
+- **Decide:** Fabio (#149). Adelanta lo que §4 dejaba para después.
+- **Contexto:** para elegir modelo hoy hay que saber su id exacto. Los proveedores ya publican la lista (`GET {base}/models` en Chat Completions, `models.list` en Gemini) con la ventana de cada uno.
+- **Decisión:**
+  - `ModelPort` gana `list_models()`, que devuelve `ModelInfo { id, owner, ctx_window }`. Tiene una implementación por defecto que devuelve una lista vacía, así un adaptador sin catálogo no rompe nada.
+  - Cada dialecto filtra lo que no sirve para chatear: voz, filtros de seguridad, embeddings y ventanas de menos de 16K.
+  - El daemon guarda el catálogo en `merlin.db` (tabla `models`) y lo refresca como mucho una vez al día o cuando se pide. El selector lee lo guardado: abrirlo no toca la red ni gasta cuota.
+  - Cuando la tabla de capacidades no conoce un modelo, la ventana sale del catálogo antes que del valor conservador.
+  - Un modelo se nombra siempre `dialecto/modelo`. Un id sin prefijo sigue siendo de Gemini, por compatibilidad. Cada adaptador acepta su propio prefijo y lo quita antes de llamar a la API.
+  - El modelo por defecto es `model.default` en la configuración (`merlin config`, `merlin model` o la TUI). Gana sobre `$MERLIN_MODEL`.
+- **Consecuencia:** cambiar de proveedor deja de requerir saber ids de memoria. El costo es una consulta HTTP por proveedor al día.
