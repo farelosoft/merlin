@@ -226,6 +226,25 @@ pub fn start_issue(
     .map_err(|e| anyhow!("{e}"))
 }
 
+/// El usuario de GitHub y el issue `number` del repo de `origin` de
+/// `workspace`, para el ejemplo de `merlin init`.
+pub fn example_issue(workspace: &std::path::Path, number: u64) -> Result<(String, u64, String)> {
+    let home = config::home_dir();
+    let sandbox = NativeSandbox::new(SandboxConfig::new(workspace, home.as_deref()), home.clone())
+        .context("sandbox")?;
+    let repo = pollster::block_on(GitChangeSource::new(Arc::new(sandbox)).github_repo())
+        .map_err(|e| anyhow!("{e}"))?
+        .ok_or_else(|| anyhow!("este repo no tiene un `origin` en GitHub"))?;
+    let gh = GitHub::connect()
+        .map_err(|e| anyhow!("{e}. Conecta tu cuenta con `merlin github connect`"))?;
+    let user = pollster::block_on(gh.account())
+        .map_err(|e| anyhow!("GitHub no aceptó el token: {e}"))?
+        .login;
+    use merlin_ports::IssueTracker;
+    let issue = pollster::block_on(gh.issue(&repo, number)).map_err(|e| anyhow!("{e}"))?;
+    Ok((user, issue.number, issue.title))
+}
+
 /// El host y la auth para `pr.open`; el error dice cómo conectarlo.
 pub fn remote() -> merlin_flow::RemoteSlot<GitHub> {
     let (token, _) = Token::load().map_err(|e| e.to_string())?;
