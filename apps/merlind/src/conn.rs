@@ -242,8 +242,39 @@ async fn command<B: Backend>(
         }),
         ClientMsg::SetConfig { key, value } => Some(set_config(state, &key, &value).await),
         ClientMsg::GetConfig => Some(get_config(state).await),
+        ClientMsg::ListModels { refresh } => Some(list_models(state, refresh).await),
         ClientMsg::Hello { .. } => Some(error("Hello repetido")),
         _ => Some(error("comando aún no disponible en este daemon")),
+    }
+}
+
+/// El catálogo por proveedor y el modelo por defecto, siempre como
+/// `proveedor/modelo`.
+async fn list_models<B: Backend>(state: &Arc<State<B>>, refresh: bool) -> ServerMsg {
+    use merlin_protocol::wire::{ModelEntry, ProviderModels};
+    let listing = state.backend.catalog(&state.store, refresh).await;
+    let default = crate::session::default_model(state).await;
+    let provider = merlin_models::provider_of(&default);
+    let default = format!("{provider}/{}", merlin_models::bare(&default));
+    ServerMsg::Models {
+        providers: listing
+            .into_iter()
+            .map(|p| ProviderModels {
+                provider: p.provider,
+                models: p
+                    .models
+                    .into_iter()
+                    .map(|m| ModelEntry {
+                        id: m.id,
+                        owner: m.owner,
+                        ctx_window: m.ctx_window,
+                    })
+                    .collect(),
+                fetched_at: p.fetched_at,
+                problem: p.problem,
+            })
+            .collect(),
+        default,
     }
 }
 

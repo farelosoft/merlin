@@ -1,13 +1,13 @@
 //! `merlin run`: arma los adaptadores y corre un turno.
 
-use crate::args::{DEFAULT_MODEL, RunOpts};
+use crate::args::RunOpts;
 use crate::config;
 use crate::ui::{Terminal, TerminalApprover};
 use anyhow::{Context, Result};
 use merlin_core::{Agent, AgentConfig, AgentDeps, SystemClock, UlidGen};
 use merlin_domain::TurnState;
 use merlin_flow::{Flow, Tracked, with_flow};
-use merlin_model_gemini::{ApiKey, GeminiModel};
+use merlin_models::{AnyModel, bare};
 use merlin_ports::IdGen;
 use merlin_ports::WorkingTree;
 use merlin_sandbox::{NativeSandbox, SandboxConfig};
@@ -17,6 +17,18 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+/// `model.default` de la configuración, `$MERLIN_MODEL` o el de fábrica.
+pub fn default_model(store: &SqliteStore) -> String {
+    use merlin_ports::ConfigStore;
+    let pairs = pollster::block_on(store.config()).unwrap_or_default();
+    pairs
+        .into_iter()
+        .find(|(k, v)| k == merlin_domain::settings::MODEL_DEFAULT && !v.trim().is_empty())
+        .map(|(_, v)| v.trim().to_owned())
+        .or_else(|| std::env::var("MERLIN_MODEL").ok().filter(|m| !m.is_empty()))
+        .unwrap_or_else(|| merlin_models::DEFAULT_MODEL.to_owned())
+}
+
 pub fn run(opts: RunOpts) -> Result<ExitCode> {
     let workspace = match opts.workspace {
         Some(w) => w,
@@ -25,15 +37,14 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
     let workspace = workspace
         .canonicalize()
         .with_context(|| format!("workspace {}", workspace.display()))?;
-    let model = opts
-        .model
-        .or_else(|| std::env::var("MERLIN_MODEL").ok())
-        .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
-
     let home = config::home_dir();
     let db = config::merlin_dir()?.join("merlin.db");
     let store =
         Arc::new(SqliteStore::open(&db).with_context(|| format!("abriendo {}", db.display()))?);
+    let model = match opts.model {
+        Some(m) => m,
+        None => default_model(&store),
+    };
     let sandbox = Arc::new(
         NativeSandbox::new(
             SandboxConfig::new(&workspace, home.as_deref()),
@@ -44,7 +55,7 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
     let base = builtin_tools(Arc::clone(&sandbox), Arc::clone(&store));
     let policy = merlin_core::repo_policy(&workspace)?;
     let work_window = work_window(&store, &workspace)?;
-    let key = ApiKey::from_env_or_keychain()?;
+    let port = AnyModel::for_spec(&model).map_err(anyhow::Error::msg)?;
     // Desde un issue: el harness deja todo listo antes de abrir la sesión;
     // si la carpeta está sucia, no se abre nada.
     let start = opts
@@ -79,7 +90,7 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
     let mut term = Terminal::with_flow(flow);
     let mut agent = pollster::block_on(Agent::start(
         AgentDeps {
-            model: GeminiModel::new(key),
+            model: port,
             tools,
             store: Arc::clone(&store),
             clock: SystemClock,
@@ -88,7 +99,7 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
         workspace,
         policy,
         AgentConfig {
-            model,
+            model: bare(&model).to_owned(),
             max_steps: opts.max_steps.unwrap_or(AgentConfig::default().max_steps),
             work_window,
             ..AgentConfig::default()

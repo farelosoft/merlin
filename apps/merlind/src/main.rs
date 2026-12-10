@@ -94,7 +94,7 @@ fn run() -> Result<ExitCode> {
         merlind::serve(
             listener,
             store,
-            merlind::GeminiBackend,
+            merlind::NativeBackend,
             merlind::Limits::default(),
             shutdown,
         )

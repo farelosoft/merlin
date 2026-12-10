@@ -5,8 +5,8 @@ use crate::schema::{self, ARTIFACT_CHUNK};
 use futures_channel::oneshot;
 use merlin_domain::{Project, SessionId, project_name};
 use merlin_ports::{
-    ArtifactChunk, ArtifactId, ArtifactStore, ConfigStore, EventStore, Offset, PortError,
-    ProjectStore, StoredEvent, UnixMillis,
+    ArtifactChunk, ArtifactId, ArtifactStore, ConfigStore, EventStore, ModelCatalog, ModelInfo,
+    Offset, PortError, ProjectStore, ProviderCatalog, StoredEvent, UnixMillis,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
@@ -54,6 +54,12 @@ enum WriteJob {
         entry: merlin_domain::PriceEntry,
         reply: Reply<()>,
     },
+    SaveCatalog {
+        provider: String,
+        fetched_at: u64,
+        models: Vec<ModelInfo>,
+        reply: Reply<()>,
+    },
 }
 
 enum ReadJob {
@@ -75,6 +81,9 @@ enum ReadJob {
     },
     Config {
         reply: Reply<Vec<(String, String)>>,
+    },
+    Catalog {
+        reply: Reply<Vec<ProviderCatalog>>,
     },
     TurnsSince {
         since: i64,
@@ -319,6 +328,100 @@ impl ConfigStore for SqliteStore {
     }
 }
 
+impl ModelCatalog for SqliteStore {
+    async fn save_catalog(
+        &self,
+        provider: &str,
+        fetched_at: u64,
+        models: &[ModelInfo],
+    ) -> Result<(), PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(
+            self.writes.as_ref(),
+            WriteJob::SaveCatalog {
+                provider: provider.to_owned(),
+                fetched_at,
+                models: models.to_vec(),
+                reply,
+            },
+        )?;
+        answer(rx).await
+    }
+
+    async fn catalog(&self) -> Result<Vec<ProviderCatalog>, PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(self.reads.as_ref(), ReadJob::Catalog { reply })?;
+        answer(rx).await
+    }
+}
+
+fn save_catalog(
+    conn: &mut Connection,
+    provider: &str,
+    fetched_at: u64,
+    models: &[ModelInfo],
+) -> Result<(), PortError> {
+    let ts =
+        i64::try_from(fetched_at).map_err(|_| PortError::Invalid("fecha fuera de rango".into()))?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db)?;
+    tx.execute("DELETE FROM models WHERE provider = ?1", [provider])
+        .map_err(db)?;
+    {
+        let mut st = tx
+            .prepare_cached(
+                "INSERT OR REPLACE INTO models (provider, id, owner, ctx_window, fetched_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
+            .map_err(db)?;
+        for m in models {
+            st.execute(params![provider, m.id, m.owner, m.ctx_window, ts])
+                .map_err(db)?;
+        }
+    }
+    tx.commit().map_err(db)
+}
+
+fn read_catalog(conn: &Connection) -> Result<Vec<ProviderCatalog>, PortError> {
+    let mut st = conn
+        .prepare_cached(
+            "SELECT provider, id, owner, ctx_window, fetched_at FROM models
+             ORDER BY provider, id",
+        )
+        .map_err(db)?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                ModelInfo {
+                    id: r.get(1)?,
+                    owner: r.get(2)?,
+                    ctx_window: r.get(3)?,
+                },
+                r.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(db)?;
+    let mut out: Vec<ProviderCatalog> = Vec::new();
+    for row in rows {
+        let (provider, info, ts) = row.map_err(db)?;
+        let ts = u64::try_from(ts).unwrap_or(0);
+        match out.last_mut() {
+            Some(c) if c.provider == provider => {
+                c.fetched_at = c.fetched_at.min(ts);
+                c.models.push(info);
+            }
+            _ => out.push(ProviderCatalog {
+                provider,
+                fetched_at: ts,
+                models: vec![info],
+            }),
+        }
+    }
+    Ok(out)
+}
+
 /// Busca el repo por su raíz y, si no está, lo agrega con un nombre libre;
 /// todo en una transacción, así dos registros a la vez no chocan.
 fn add_project(conn: &mut Connection, root: &str) -> Result<(Project, bool), PortError> {
@@ -470,6 +573,14 @@ fn writer_loop(mut conn: Connection, jobs: Receiver<WriteJob>) {
             WriteJob::AddPrice { entry, reply } => {
                 let _ = reply.send(crate::usage::add_price(&conn, &entry));
             }
+            WriteJob::SaveCatalog {
+                provider,
+                fetched_at,
+                models,
+                reply,
+            } => {
+                let _ = reply.send(save_catalog(&mut conn, &provider, fetched_at, &models));
+            }
             WriteJob::SetConfig { key, value, reply } => {
                 let _ = reply.send(
                     conn.prepare_cached(
@@ -544,6 +655,9 @@ fn reader_loop(conn: Connection, jobs: Arc<Mutex<Receiver<ReadJob>>>) {
                     .and_then(|mut st| st.query_map([since], |r| r.get(0))?.collect())
                     .map_err(db),
                 );
+            }
+            ReadJob::Catalog { reply } => {
+                let _ = reply.send(read_catalog(&conn));
             }
             ReadJob::Config { reply } => {
                 let _ = reply.send(

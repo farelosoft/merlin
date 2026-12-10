@@ -129,6 +129,13 @@ pub enum ClientMsg {
     },
     /// Responde `Config`.
     GetConfig,
+    /// Los modelos de cada proveedor para elegir (ADR-0020, enmienda 1).
+    /// Sin `refresh`, lo guardado y lo que tenga más de un día; con él,
+    /// pregunta a todos. Responde `Models`.
+    ListModels {
+        #[serde(default)]
+        refresh: bool,
+    },
     /// Lanza una revisión de Melba sobre el cambio de `workspace` (ADR-0018):
     /// `base` reemplaza a la rama base; `focus`, a la spec de la sesión
     /// `parent`. Responde `ReviewCreated`.
@@ -209,6 +216,12 @@ pub enum ServerMsg {
     Config {
         entries: Vec<ConfigEntry>,
     },
+    /// El catálogo por proveedor y el modelo por defecto actual
+    /// (`proveedor/modelo`).
+    Models {
+        providers: Vec<ProviderModels>,
+        default: String,
+    },
     /// Un turno de la sesión espera lugar porque ya trabajan `max_agents`
     /// agentes (`Some`), o dejó de esperar: arrancó o se canceló (`None`).
     /// Solo en vivo, como los deltas: al suscribirse llega después del
@@ -261,6 +274,29 @@ impl EventFrame {
     pub fn event(&self) -> Result<Event, ProtocolError> {
         Event::decode(&self.payload)
     }
+}
+
+/// Los modelos de un proveedor, o por qué no hay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderModels {
+    pub provider: String,
+    pub models: Vec<ModelEntry>,
+    /// Cuándo se pidieron (ms Unix); falta si nunca.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<u64>,
+    /// Sin key, o el proveedor falló al refrescar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelEntry {
+    /// Id en el proveedor, sin el prefijo.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctx_window: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -570,6 +606,7 @@ mod tests {
                 value: "5".into(),
             },
             ClientMsg::GetConfig,
+            ClientMsg::ListModels { refresh: true },
             ClientMsg::StartReview {
                 workspace: "/repos/pagos".into(),
                 parent: Some(sid()),
@@ -667,6 +704,19 @@ mod tests {
                 name: "pagos".into(),
             },
             ServerMsg::Projects { projects: vec![] },
+            ServerMsg::Models {
+                providers: vec![ProviderModels {
+                    provider: "groq".into(),
+                    models: vec![ModelEntry {
+                        id: "openai/gpt-oss-120b".into(),
+                        owner: Some("OpenAI".into()),
+                        ctx_window: Some(131_072),
+                    }],
+                    fetched_at: Some(1),
+                    problem: None,
+                }],
+                default: "groq/openai/gpt-oss-120b".into(),
+            },
             ServerMsg::Config {
                 entries: vec![
                     ConfigEntry {

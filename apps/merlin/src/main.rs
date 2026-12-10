@@ -33,6 +33,7 @@ mod github {
     }
 }
 mod melba;
+mod models;
 mod projects;
 mod run;
 mod sessions;
@@ -84,6 +85,13 @@ fn main() -> ExitCode {
             }
         },
         Ok(args::Command::Github(cmd)) => match github::github(cmd) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(args::Command::Model(opts)) => match models::model(opts) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");

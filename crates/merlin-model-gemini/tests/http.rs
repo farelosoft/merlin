@@ -237,3 +237,40 @@ fn soltar_el_futuro_corta_la_conexion() {
         "la conexión siguió abierta tras soltar el futuro"
     );
 }
+
+#[test]
+fn catalogo_solo_modelos_de_chat() {
+    let body = r#"{"models":[
+        {"name":"models/gemini-4-hydrogen","inputTokenLimit":1048576,"supportedGenerationMethods":["generateContent","countTokens"]},
+        {"name":"models/text-embedding-004","inputTokenLimit":2048,"supportedGenerationMethods":["embedContent"]},
+        {"name":"models/gemini-2.5-flash-preview-tts","inputTokenLimit":8192,"supportedGenerationMethods":["generateContent"]},
+        {"name":"models/gemma-3-27b-it","inputTokenLimit":131072,"supportedGenerationMethods":["generateContent"]}
+    ]}"#;
+    let (base, seen) = serve("200 OK", "application/json", body.into());
+    let list = block_on(model(&base).list_models()).expect("catálogo");
+    let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["gemini-4-hydrogen", "gemma-3-27b-it"]);
+    assert_eq!(list[0].ctx_window, Some(1_048_576));
+    let seen = seen.recv_timeout(Duration::from_secs(5)).expect("petición");
+    assert!(
+        seen.request_line
+            .starts_with("GET /v1beta/models?pageSize=1000 ")
+    );
+    assert!(!seen.request_line.contains(KEY));
+}
+
+#[test]
+fn acepta_el_prefijo_gemini() {
+    let body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\r\n\r\n".to_owned();
+    let (base, seen) = serve("200 OK", "text/event-stream", body);
+    let mut sink: Vec<String> = Vec::new();
+    block_on(model(&base).complete(&request("gemini/gemini-4-neon"), &mut sink))
+        .expect("respuesta");
+    let seen = seen.recv_timeout(Duration::from_secs(5)).expect("petición");
+    assert!(
+        seen.request_line
+            .contains("/models/gemini-4-neon:streamGenerateContent"),
+        "{}",
+        seen.request_line
+    );
+}

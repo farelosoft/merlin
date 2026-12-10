@@ -287,3 +287,27 @@ fn los_turnos_recientes_salen_del_indice_de_todas_las_sesiones() {
     got.sort();
     assert_eq!(got, [b"a".to_vec(), b"b".to_vec()]);
 }
+
+#[test]
+fn catalogo_de_modelos_por_proveedor() {
+    use merlin_ports::{ModelCatalog, ModelInfo};
+    let dir = tempfile::tempdir().expect("tmp");
+    let store = SqliteStore::open(&dir.path().join("m.db")).expect("store");
+    let m = |id: &str, ctx: Option<u32>| ModelInfo {
+        id: id.into(),
+        owner: Some("OpenAI".into()),
+        ctx_window: ctx,
+    };
+    block_on(store.save_catalog("groq", 10, &[m("b", Some(131_072)), m("a", None)])).expect("groq");
+    block_on(store.save_catalog("gemini", 20, &[m("g", Some(1_048_576))])).expect("gemini");
+    // Volver a guardar reemplaza: «b» ya no está.
+    block_on(store.save_catalog("groq", 30, &[m("a", Some(8_192))])).expect("groq 2");
+    let all = block_on(store.catalog()).expect("leer");
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        (all[0].provider.as_str(), all[0].fetched_at),
+        ("gemini", 20)
+    );
+    assert_eq!((all[1].provider.as_str(), all[1].fetched_at), ("groq", 30));
+    assert_eq!(all[1].models, [m("a", Some(8_192))]);
+}

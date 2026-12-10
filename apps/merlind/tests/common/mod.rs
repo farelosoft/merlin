@@ -240,10 +240,18 @@ impl Backend for GatedBackend {
         "falso".into()
     }
 
+    fn model(&self, _: &str) -> Result<Gated, String> {
+        Ok(Gated {
+            deltas: self.deltas,
+            gate: Arc::clone(&self.gate),
+        })
+    }
+
     fn build(
         &self,
         _: &Path,
         _: &Arc<SqliteStore>,
+        _: &str,
     ) -> Result<Parts<Self::Model, Self::Tool>, String> {
         Ok(Parts {
             model: Gated {
@@ -280,11 +288,12 @@ impl Backend for GatedBackend {
         &self,
         workspace: &Path,
         store: &Arc<SqliteStore>,
+        _: &str,
     ) -> Result<merlind::Review<Self>, String> {
         let mut config = SandboxConfig::new(workspace, None);
         config.read_only = true;
         let sb = Arc::new(NativeSandbox::new(config, None).map_err(|e| e.to_string())?);
-        let mut parts = self.build(workspace, store)?;
+        let mut parts = self.build(workspace, store, "")?;
         for k in [Builtin::FsRead, Builtin::FsWrite] {
             parts.tools.push(FakeTool::Builtin(BuiltinTool::new(
                 k,

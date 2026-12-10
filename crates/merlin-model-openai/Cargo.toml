@@ -1,0 +1,25 @@
+[package]
+name = "merlin-model-openai"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Adaptador de merlin para APIs Chat Completions (OpenAI y compatibles) con dialectos por proveedor; implementa ModelPort."
+
+[dependencies]
+merlin-domain.workspace = true
+merlin-ports.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+ureq.workspace = true
+futures-core.workspace = true
+futures-channel.workspace = true
+
+[dev-dependencies]
+merlin-domain.workspace = true
+merlin-ports = { workspace = true, features = ["test-support"] }
+pollster.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

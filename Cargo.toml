@@ -23,6 +23,8 @@ merlin-core = { path = "crates/merlin-core" }
 merlin-store = { path = "crates/merlin-store" }
 merlin-tools = { path = "crates/merlin-tools" }
 merlin-model-gemini = { path = "crates/merlin-model-gemini" }
+merlin-model-openai = { path = "crates/merlin-model-openai" }
+merlin-models = { path = "crates/merlin-models" }
 merlin-sandbox = { path = "crates/merlin-sandbox" }
 merlin-client = { path = "crates/merlin-client" }
 merlin-git = { path = "crates/merlin-git" }
