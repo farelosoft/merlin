@@ -137,6 +137,8 @@ pub struct App {
     pub auto_dark: bool,
     /// Lo que el panel de GitHub pide al bucle (corre en otro hilo).
     github_op: Option<super::github::Op>,
+    /// Lo que pidió la sección de la convención git, para el bucle.
+    profile_op: Option<super::profile::Op>,
 }
 
 impl App {
@@ -183,6 +185,7 @@ impl App {
             options: None,
             auto_dark: true,
             github_op: None,
+            profile_op: None,
         }
     }
 
@@ -310,7 +313,12 @@ impl App {
                     .flatten()
             })
             .flatten();
-        self.options = Some(Options::new(repo_window).with_github());
+        let workspace = (!ws.is_empty()).then(|| std::path::PathBuf::from(ws));
+        self.options = Some(
+            Options::new(repo_window)
+                .with_workspace(workspace)
+                .with_github(),
+        );
         self.github_op = Some(super::github::Op::Status);
         Some(Action::Send(ClientMsg::GetConfig))
     }
@@ -325,6 +333,10 @@ impl App {
             }
             options::Out::Github(op) => {
                 self.github_op = Some(op);
+                None
+            }
+            options::Out::Profile(op) => {
+                self.profile_op = Some(op);
                 None
             }
             options::Out::ListModels { refresh } => {
@@ -828,6 +840,17 @@ impl App {
     /// Lo que hay que pedirle a GitHub o al llavero fuera de este hilo.
     pub fn take_github(&mut self) -> Option<super::github::Op> {
         self.github_op.take()
+    }
+
+    pub fn take_profile(&mut self) -> Option<super::profile::Op> {
+        self.profile_op.take()
+    }
+
+    /// Volvió lo que pidió la sección de la convención git.
+    pub fn on_profile(&mut self, out: super::profile::Outcome) {
+        if let Some(p) = self.options.as_mut().and_then(|o| o.profile.as_mut()) {
+            p.on_outcome(out);
+        }
     }
 
     /// Volvió lo que pidió el panel de GitHub (si sigue abierto).

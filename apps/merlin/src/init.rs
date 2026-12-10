@@ -64,7 +64,7 @@ pub struct Sample {
 }
 
 impl Sample {
-    fn fallback() -> Self {
+    pub fn fallback() -> Self {
         Self {
             user: std::env::var("USER").unwrap_or_else(|_| "usuario".into()),
             issue: 42,
@@ -134,6 +134,17 @@ pub fn init(opts: InitOpts) -> Result<()> {
         saved.display()
     )?;
     Ok(())
+}
+
+/// Lo que la TUI pide fuera del hilo de la pantalla.
+pub fn tui_op(op: crate::tui::profile::Op) -> crate::tui::profile::Outcome {
+    use crate::tui::profile::{Op, Outcome};
+    match op {
+        Op::Propose { workspace, text } => Outcome::Proposed(assist(&workspace, &text)),
+        Op::Save { workspace, section } => {
+            Outcome::Saved(merlin_core::save_git(&workspace, &section).map_err(|e| e.to_string()))
+        }
+    }
 }
 
 /// Pide la sección al modelo por defecto (el de `merlin model`).

@@ -28,6 +28,7 @@ mod options;
 mod panel;
 mod phrases;
 mod picker;
+pub mod profile;
 mod render;
 mod review;
 mod tabs;
@@ -74,6 +75,8 @@ enum Input {
     Reconnected(Attached),
     /// Terminó lo que pidió el panel de GitHub.
     Github(github::Outcome),
+    /// Terminó lo que pidió la sección de la convención git.
+    Profile(profile::Outcome),
 }
 
 /// Primer intento de reconexión y tope de la espera entre intentos.
@@ -351,6 +354,10 @@ fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
                         app.on_github(o);
                         None
                     }
+                    Input::Profile(o) => {
+                        app.on_profile(o);
+                        None
+                    }
                     Input::Server(msg) => match app.on_server(msg) {
                         // Llegó la sesión nueva que pediste: se abre.
                         None => app.take_switch().map(|to| switch(&mut app, &mut tx, to)),
@@ -361,6 +368,12 @@ fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
                     let done = input.clone();
                     std::thread::spawn(move || {
                         let _ = done.send(Input::Github(crate::github::tui_op(op)));
+                    });
+                }
+                if let Some(op) = app.take_profile() {
+                    let done = input.clone();
+                    std::thread::spawn(move || {
+                        let _ = done.send(Input::Profile(crate::init::tui_op(op)));
                     });
                 }
                 if let Some(msg) = out
