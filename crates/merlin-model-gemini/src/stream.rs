@@ -55,7 +55,12 @@ impl Accumulator {
         Ok(())
     }
 
-    fn part<S: ModelSink>(&mut self, part: Part, sink: &mut S) {
+    fn part<S: ModelSink>(&mut self, mut part: Part, sink: &mut S) {
+        // Sellada como de Gemini (#148).
+        part.thought_signature = part
+            .thought_signature
+            .take()
+            .map(|s| merlin_ports::seal(crate::PROVIDER, &s));
         if let Some(fc) = part.function_call {
             self.close();
             let id = fc.id.unwrap_or_else(|| {
@@ -244,7 +249,7 @@ mod tests {
                 },
                 Content::Text {
                     text: String::new(),
-                    signature: Some("S1".into())
+                    signature: Some("gemini:S1".into())
                 },
             ]
         );
@@ -281,7 +286,7 @@ mod tests {
                     id: "a".into(),
                     name: "fs.read".into(),
                     input_json: r#"{"path":"x"}"#.into(),
-                    signature: Some("S".into())
+                    signature: Some("gemini:S".into())
                 },
                 Content::ToolUse {
                     id: "merlin-fc-1".into(),

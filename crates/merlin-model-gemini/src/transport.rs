@@ -109,7 +109,7 @@ fn thinks(model: &str) -> bool {
 
 impl ModelPort for GeminiModel {
     fn provider(&self) -> &str {
-        "gemini"
+        crate::PROVIDER
     }
 
     fn capabilities(&self, model: &str) -> Capabilities {

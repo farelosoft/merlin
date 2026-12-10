@@ -159,6 +159,12 @@ fn foreign_calls(parts: &mut [PartOut<'_>]) {
     }
 }
 
+/// La firma si es de Gemini, sin su sello; las de otro proveedor no se
+/// reenvían (#148).
+fn own(signature: Option<&str>) -> Option<&str> {
+    signature.and_then(|s| merlin_ports::unseal(crate::PROVIDER, s))
+}
+
 fn real_id(id: &str) -> Option<&str> {
     (!id.starts_with(SYNTHETIC_ID_PREFIX)).then_some(id)
 }
@@ -167,13 +173,13 @@ fn part<'a>(c: &'a Content, names: &HashMap<&str, &'a str>) -> Result<PartOut<'a
     Ok(match c {
         Content::Text { text, signature } => PartOut {
             text: Some(text),
-            thought_signature: signature.as_deref(),
+            thought_signature: own(signature.as_deref()),
             ..PartOut::default()
         },
         Content::Thinking { text, signature } => PartOut {
             text: Some(text),
             thought: true,
-            thought_signature: signature.as_deref(),
+            thought_signature: own(signature.as_deref()),
             ..PartOut::default()
         },
         Content::ToolUse {
@@ -189,7 +195,7 @@ fn part<'a>(c: &'a Content, names: &HashMap<&str, &'a str>) -> Result<PartOut<'a
                     format!("argumentos inválidos en el tool_use {id}")
                 })?,
             }),
-            thought_signature: signature.as_deref(),
+            thought_signature: own(signature.as_deref()),
             ..PartOut::default()
         },
         Content::ToolResult {
@@ -261,7 +267,7 @@ mod tests {
                             id: "c1".into(),
                             name: "fs.read".into(),
                             input_json: r#"{"path":"a.txt"}"#.into(),
-                            signature: Some("SIG".into()),
+                            signature: Some("gemini:SIG".into()),
                         },
                         Content::ToolUse {
                             id: format!("{SYNTHETIC_ID_PREFIX}1"),
@@ -418,11 +424,15 @@ mod bench {
             messages: vec![
                 Message {
                     role: Role::Assistant,
-                    content: vec![call("a", None), call("b", None)],
+                    content: vec![call("a", Some("openrouter:AJENA")), call("b", None)],
                 },
                 Message {
                     role: Role::Assistant,
                     content: vec![call("c", Some("PROPIA")), call("d", None)],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![call("e", Some("gemini:SELLADA"))],
                 },
             ],
             model: "m".into(),
@@ -440,8 +450,11 @@ mod bench {
         assert_eq!(
             sigs,
             [
+                // La ajena no se reenvía: va la de paso.
                 vec![Some(FOREIGN_SIGNATURE), None],
-                vec![Some("PROPIA"), None]
+                // Sin sello: de una sesión vieja de Gemini.
+                vec![Some("PROPIA"), None],
+                vec![Some("SELLADA")],
             ]
         );
     }

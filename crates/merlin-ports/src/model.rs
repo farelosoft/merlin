@@ -176,3 +176,42 @@ impl ModelSink for Vec<String> {
         }
     }
 }
+
+/// Quién firmó las firmas sin sello: las sesiones de antes de #148 solo
+/// tienen firmas de Gemini.
+pub const LEGACY_SIGNER: &str = "gemini";
+
+/// Sella una firma de razonamiento con su proveedor (`gemini:…`, #148): al
+/// cambiar de proveedor, cada adaptador reenvía solo las suyas.
+#[must_use]
+pub fn seal(provider: &str, signature: &str) -> String {
+    format!("{provider}:{signature}")
+}
+
+/// La firma tal como la mandó `provider`, si es suya; `None` si es de otro.
+/// Sin sello (base64, nunca lleva `:`) es de [`LEGACY_SIGNER`].
+#[must_use]
+pub fn unseal<'a>(provider: &str, signature: &'a str) -> Option<&'a str> {
+    match signature.split_once(':') {
+        Some((p, rest)) => (p == provider).then_some(rest),
+        None => (provider == LEGACY_SIGNER).then_some(signature),
+    }
+}
+
+#[cfg(test)]
+mod seal_tests {
+    use super::*;
+
+    #[test]
+    fn cada_proveedor_ve_solo_sus_firmas_y_las_viejas_son_de_gemini() {
+        let s = seal("gemini", "QUJD+/=");
+        assert_eq!(s, "gemini:QUJD+/=");
+        assert_eq!(unseal("gemini", &s), Some("QUJD+/="));
+        assert_eq!(unseal("openrouter", &s), None);
+        assert_eq!(unseal("openrouter", "openrouter:x"), Some("x"));
+        assert_eq!(unseal("gemini", "openrouter:x"), None);
+        // Sesiones guardadas antes del sello.
+        assert_eq!(unseal("gemini", "QUJD"), Some("QUJD"));
+        assert_eq!(unseal("groq", "QUJD"), None);
+    }
+}

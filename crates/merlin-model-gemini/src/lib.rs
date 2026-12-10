@@ -13,6 +13,9 @@
 //!   URL, y no aparece en `Debug` ni en mensajes de error.
 //! - **Cancelación:** soltar el futuro corta la conexión.
 
+/// Id del proveedor: `provider()` y el sello de sus firmas (#148).
+pub(crate) const PROVIDER: &str = "gemini";
+
 mod error;
 mod out;
 mod request;
