@@ -816,6 +816,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "merlin-model-openai"
+version = "0.1.0"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "merlin-domain",
+ "merlin-ports",
+ "pollster",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "merlin-ports"
 version = "0.1.0"
 dependencies = [

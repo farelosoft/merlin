@@ -76,7 +76,7 @@ flowchart TB
         code["merlin-code<br/>tree-sitter: esqueleto, símbolos, sintaxis"]
         mb["merlin-melba<br/>(M3: revisión aislada)"]
         gi["merlin-git<br/>ChangeSource con git en el sandbox"]
-        oa["merlin-model-openai<br/>dialectos (objetivo)"]
+        oa["merlin-model-openai<br/>dialectos"]
         ghc["merlin-github<br/>CodeHost, CiProvider, IssueTracker (M4)"]
     end
     core["merlin-core<br/>Agent, context pack"]
@@ -124,7 +124,7 @@ flowchart TB
 | `merlin-model-gemini` | Adaptador de Gemini con streaming | Sí, red |
 | `merlin-melba` *(M3)* | Melba v0: paquete de revisión (#128), tools `melba.*` con validación y veredicto por regla (#129), instrucciones y primer mensaje; el daemon la lanza con `StartReview` y la CLI con `merlin melba` (#130). riesgo del cambio y ruteo de modelo por configuración (#131) y lanzamiento solo según el riesgo (#132); en la TUI, `ctrl-r`, tarjeta con el veredicto y `PassFindings` (#133) (ADR-0018) | Solo por puertos |
 | `merlin-git` *(M3)* | `ChangeSource`: diff de la rama, base, sin rastrear y `linguist-generated`, con `git` dentro del sandbox en solo lectura. `WorkingTree` (#165): carpeta limpia y rama del issue, sin hooks | Sí, dentro del sandbox |
-| `merlin-model-openai` *(objetivo)* | Chat Completions con dialectos: Groq, Cerebras, OpenRouter y compatibles (ADR-0020) | Sí, red |
+| `merlin-model-openai` | Chat Completions con dialectos (ADR-0020): hoy el genérico (OpenAI, Ollama, LM Studio, vLLM); Groq, Cerebras y OpenRouter en #145–#147 | Sí, red |
 | `merlin-flow` *(M4)* | Tools del flujo issue → PR que ejecuta el harness: `git.commit` (#166) con la plantilla y solo los archivos de la sesión; `pr.open` (#167): validación, `pre-push` sin token, push fijo por HTTPS con el token solo en su entorno, PR sin duplicar; `ci.status` y `ci.rerun` (#168), con la espera del CI en el daemon (`merlind::ci`: backoff 15–60 s, `ETag`, 45 min) y `PassCiFailure`; estado compartido (`Flow`) cuyos eventos guarda el observador (ADR-0021 §3) | Solo por puertos (`WorkingTree`) |
 | `merlin-github` *(M4)* | `CodeHost`, `CiProvider` e `IssueTracker::issue` sobre la API REST (#164), `ETag` en los checks, token en el llavero y `merlin github` (#163); el push lo hará `git` con el token solo en su entorno (#167, ADR-0021) | Sí, red |
 | `manolo-core` | Motor de Manolo: señales → escena, cuadro, overlays y piedra. La TUI deduce las señales de los eventos y lo dibuja con gráficos Kitty o medios bloques (ADR-0022) | No |
