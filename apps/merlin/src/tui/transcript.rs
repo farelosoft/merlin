@@ -1048,6 +1048,20 @@ impl Transcript {
                 self.drop_live();
                 self.push(Block::Note(text));
             }
+            Event::ModelSwitched {
+                from, to, reason, ..
+            } => {
+                self.drop_live();
+                // La cabecera muestra el id en el proveedor, como en
+                // `SessionStarted`.
+                self.header.model = to
+                    .split_once('/')
+                    .map_or(to.as_str(), |(_, m)| m)
+                    .to_owned();
+                self.push(Block::Note(format!(
+                    "Cambio de modelo: {from} → {to} ({reason})."
+                )));
+            }
             Event::IssueLoaded {
                 repo,
                 number,
@@ -1334,6 +1348,8 @@ pub(crate) mod tests {
                 parts: None,
                 latency_ms: None,
                 ttft_ms: None,
+                provider: None,
+                model: None,
             },
             Event::TurnFinished {
                 turn: t,

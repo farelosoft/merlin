@@ -37,6 +37,8 @@ fn responded(input: u64, output: u64, cache_read: u64) -> Event {
         parts: None,
         latency_ms: Some(900),
         ttft_ms: Some(150),
+        provider: None,
+        model: None,
     }
 }
 
@@ -203,4 +205,48 @@ fn una_base_de_antes_del_monitor_se_rellena_al_migrar() {
     assert_eq!(sum, total);
     let by_model = db.report(0, None, GroupBy::Model).expect("report");
     assert_eq!(by_model[0].key, "gemini/gemini-4-hydrogen");
+}
+
+#[test]
+fn tras_un_cambio_de_modelo_el_costo_va_al_proveedor_que_respondio() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("merlin.db");
+    let store = SqliteStore::open(&path).expect("store");
+    let s = SessionId::from_u128(9);
+    let mut groq = responded(400, 40, 0);
+    if let Event::ModelResponded {
+        provider, model, ..
+    } = &mut groq
+    {
+        *provider = Some("groq".into());
+        *model = Some("openai/gpt-oss-120b".into());
+    }
+    append(
+        &store,
+        s,
+        1_000,
+        &[
+            started("gemini-4-hydrogen", None, None),
+            responded(1_000, 200, 0),
+        ],
+    );
+    append(&store, s, 2_000, &[groq]);
+    drop(store);
+    let mut db = UsageDb::open(&path).expect("usage");
+    let check = |db: &UsageDb| {
+        let by_model = db.report(0, None, GroupBy::Model).expect("report");
+        let rows: Vec<(&str, u64)> = by_model.iter().map(|r| (r.key.as_str(), r.calls)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("gemini/gemini-4-hydrogen", 1),
+                ("groq/openai/gpt-oss-120b", 1)
+            ]
+        );
+        let steps = db.session_steps(s).expect("steps");
+        assert_eq!(steps.len(), 2);
+    };
+    check(&db);
+    db.rebuild().expect("rebuild");
+    check(&db);
 }

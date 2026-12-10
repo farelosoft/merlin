@@ -138,6 +138,17 @@ const MIGRATIONS: &[&str] = &[
         fetched_at INTEGER NOT NULL,
         PRIMARY KEY (provider, id)
     ) WITHOUT ROWID;",
+    // v9: proveedor y modelo del paso cuando la sesión cambió de modelo
+    // (#150); NULL = los de la sesión.
+    "ALTER TABLE usage_events ADD COLUMN provider TEXT;
+     ALTER TABLE usage_events ADD COLUMN model TEXT;
+     UPDATE usage_events SET
+        provider = json_extract(CAST(e.payload AS TEXT), '$.provider'),
+        model = json_extract(CAST(e.payload AS TEXT), '$.model')
+     FROM events AS e
+     WHERE e.session_id = usage_events.session_id
+       AND e.event_offset = usage_events.event_offset
+       AND json_extract(CAST(e.payload AS TEXT), '$.provider') IS NOT NULL;",
 ];
 
 /// Tamaño de un trozo de artifact. Fijo: la migración v3 lo usa literal (65536).

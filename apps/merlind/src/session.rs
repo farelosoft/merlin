@@ -252,6 +252,31 @@ pub async fn default_model<B: Backend>(state: &State<B>) -> String {
         .unwrap_or_else(|| state.backend.default_model())
 }
 
+/// Los modelos de respaldo de `model.fallback` (#150) ya armados. Los que no
+/// tienen adaptador o key quedan fuera: lo dice el log.
+pub async fn fallback<B: Backend>(state: &State<B>) -> Vec<(String, B::Model)> {
+    let pairs = state.store.config().await.unwrap_or_default();
+    let value = pairs
+        .iter()
+        .find(|(k, _)| k == merlin_domain::settings::MODEL_FALLBACK)
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_default();
+    let specs = merlin_domain::settings::fallback_list(value).unwrap_or_default();
+    let mut out = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let provider = merlin_models::provider_of(&spec);
+        match state
+            .backend
+            .available(provider)
+            .and_then(|()| state.backend.model(&spec))
+        {
+            Ok(m) => out.push((spec, m)),
+            Err(e) => log(&format!("respaldo {spec} fuera: {e}")),
+        }
+    }
+    out
+}
+
 pub async fn work_window<B>(state: &State<B>, workspace: &std::path::Path) -> Result<u32, String> {
     match merlin_core::repo_work_window(workspace).map_err(|e| e.to_string())? {
         Some(n) => Ok(n),
@@ -459,7 +484,8 @@ pub async fn open<B: Backend>(
     };
     let agent = Agent::start(deps, id, workspace.clone(), policy, config, &mut obs)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .with_fallback(fallback(state).await);
     let (messages, rx) = mpsc::channel(PENDING_MESSAGES);
     if let Some(intro) = intro {
         for ev in intro.events {

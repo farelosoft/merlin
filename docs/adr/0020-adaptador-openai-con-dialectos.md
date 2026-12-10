@@ -169,3 +169,14 @@ sequenceDiagram
   - Un modelo se nombra siempre `dialecto/modelo`. Un id sin prefijo sigue siendo de Gemini, por compatibilidad. Cada adaptador acepta su propio prefijo y lo quita antes de llamar a la API.
   - El modelo por defecto es `model.default` en la configuración (`merlin config`, `merlin model` o la TUI). Gana sobre `$MERLIN_MODEL`.
 - **Consecuencia:** cambiar de proveedor deja de requerir saber ids de memoria. El costo es una consulta HTTP por proveedor al día.
+
+## Enmienda 2 (2026-12-10): respaldo entre proveedores (#150)
+
+La política que dejó abierta la sección 6:
+
+- **Cadena.** El modelo de la sesión es el preferido; `model.fallback` (lista `proveedor/modelo` separada por comas, en `merlin.db`) da los respaldos en orden. El daemon y `merlin run` arman los adaptadores al abrir la sesión; los que no tienen key se saltan.
+- **Cuándo cambiar.** Solo ante `QuotaExhausted`, y solo entre llamadas al modelo: el agente ya cerró las tools del paso anterior, así que la conversación queda completa y el respaldo sigue en el mismo turno. Los 429 por minuto siguen con su reintento en el mismo proveedor.
+- **Volver.** Cada modelo agotado guarda su `until` (el del proveedor o una hora). Al empezar un turno, si el preferido ya pasó su `until`, se vuelve a él.
+- **Todo agotado.** El turno falla con el modelo que vuelve primero y en cuánto. No es una pausa formal: el siguiente mensaje prueba de nuevo.
+- **Registro.** Evento `ModelSwitched { from, to, reason, until }`; desde el primer cambio, `ModelResponded` lleva `provider` y `model`, y `usage_events` (migración v9) guarda quién respondió cada paso para separar el costo.
+- **Firmas de Gemini.** Al volver a Gemini, las llamadas de otro proveedor no traen firma y Gemini las rechaza: el adaptador pone en la primera la firma de paso que documenta Google (`skip_thought_signature_validator`).

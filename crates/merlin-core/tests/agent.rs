@@ -946,3 +946,169 @@ fn cancelar_esperando_una_aprobacion_cierra_la_pregunta_sin_correr_nada() {
     assert_eq!(proposed, 2);
     assert_eq!(*turn_finished(&rec), TurnState::Cancelled);
 }
+
+// ── Respaldo entre proveedores (#150) ──────────────────────────────────────
+
+fn quota(until_ms: Option<u64>) -> Result<ModelResponse, PortError> {
+    Err(PortError::QuotaExhausted { until_ms })
+}
+
+/// Un modelo de respaldo con su guion, compartido con el test.
+fn backup(script: Vec<Result<ModelResponse, PortError>>) -> (Arc<ScriptedModel>, SharedModel) {
+    let m = Arc::new(ScriptedModel::new(script));
+    (Arc::clone(&m), SharedModel(m))
+}
+
+fn switches(rec: &Recorder) -> Vec<(String, String)> {
+    rec.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ModelSwitched { from, to, .. } => Some((from.clone(), to.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn sin_cuota_sigue_con_el_respaldo_en_el_mismo_turno() {
+    let (h, agent, mut rec) = harness(
+        vec![quota(Some(9_000_000))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (b, shared) = backup(vec![Ok(text("hecho"))]);
+    let mut agent = agent.with_fallback(vec![("groq/gpt-oss".into(), shared)]);
+    let out = block_on(agent.run_turn("hola", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert_eq!(out.text, "hecho");
+    assert_eq!(
+        switches(&rec),
+        [("scripted/m".into(), "groq/gpt-oss".into())]
+    );
+    assert_eq!(agent.active_model(), "groq/gpt-oss");
+    // El respaldo recibe la conversación con su propio id de modelo.
+    assert_eq!(b.requests()[0].model, "gpt-oss");
+    assert_eq!(h.model.requests().len(), 1);
+    // Cada paso dice quién respondió, para separar el costo por proveedor.
+    let responded = rec.events.iter().find_map(|e| match e {
+        Event::ModelResponded {
+            provider, model, ..
+        } => Some((provider.clone(), model.clone())),
+        _ => None,
+    });
+    assert_eq!(
+        responded,
+        Some((Some("scripted".into()), Some("gpt-oss".into())))
+    );
+    let until = rec.events.iter().find_map(|e| match e {
+        Event::ModelSwitched { until, .. } => Some(*until),
+        _ => None,
+    });
+    assert_eq!(until, Some(Some(9_000_000)));
+}
+
+#[test]
+fn el_cambio_no_pierde_las_tools_ya_corridas() {
+    let (h, agent, mut rec) = harness(
+        vec![Ok(uses(&[("t1", "fs.read", "a")])), quota(None)],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (b, shared) = backup(vec![Ok(text("listo"))]);
+    let mut agent = agent.with_fallback(vec![("cerebras/gpt-oss".into(), shared)]);
+    let out = block_on(agent.run_turn("lee", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert_eq!(
+        h.runs.lock().expect("lock").len(),
+        1,
+        "la tool corre una vez"
+    );
+    // El respaldo ve la llamada y su resultado: nada quedó pendiente.
+    let msgs = &b.requests()[0].messages;
+    let results = msgs
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter(|c| matches!(c, Content::ToolResult { .. }))
+        .count();
+    assert_eq!(results, 1);
+}
+
+#[test]
+fn vuelve_al_preferido_cuando_pasa_su_hora() {
+    let (h, agent, mut rec) = harness(
+        vec![quota(Some(0)), Ok(text("de vuelta"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (_b, shared) = backup(vec![Ok(text("respaldo"))]);
+    let mut agent = agent.with_fallback(vec![("groq/gpt-oss".into(), shared)]);
+    block_on(agent.run_turn("uno", &mut approver(true), &mut rec)).expect("turno 1");
+    let out = block_on(agent.run_turn("dos", &mut approver(true), &mut rec)).expect("turno 2");
+    assert_eq!(out.text, "de vuelta");
+    assert_eq!(agent.active_model(), "scripted/m");
+    assert_eq!(
+        switches(&rec),
+        [
+            ("scripted/m".into(), "groq/gpt-oss".into()),
+            ("groq/gpt-oss".into(), "scripted/m".into()),
+        ]
+    );
+    assert_eq!(
+        h.model.requests().last().map(|r| r.model.clone()),
+        Some("m".into())
+    );
+}
+
+#[test]
+fn sigue_con_el_respaldo_mientras_el_preferido_no_vuelve() {
+    let (h, agent, mut rec) = harness(
+        vec![quota(Some(u64::MAX / 2))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (_b, shared) = backup(vec![Ok(text("uno")), Ok(text("dos"))]);
+    let mut agent = agent.with_fallback(vec![("groq/gpt-oss".into(), shared)]);
+    block_on(agent.run_turn("uno", &mut approver(true), &mut rec)).expect("turno 1");
+    let out = block_on(agent.run_turn("dos", &mut approver(true), &mut rec)).expect("turno 2");
+    assert_eq!(out.text, "dos");
+    assert_eq!(switches(&rec).len(), 1);
+    assert_eq!(h.model.requests().len(), 1);
+}
+
+#[test]
+fn todos_agotados_falla_diciendo_cual_vuelve_primero() {
+    let (_h, agent, mut rec) = harness(
+        vec![quota(Some(1_000 + 2 * 3_600_000))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (_b, shared) = backup(vec![quota(Some(1_000 + 600_000))]);
+    let mut agent = agent.with_fallback(vec![("groq/gpt-oss".into(), shared)]);
+    let out = block_on(agent.run_turn("hola", &mut approver(true), &mut rec)).expect("turno");
+    let TurnState::Failed(TurnFailure::Error(reason)) = out.state else {
+        panic!("{:?}", out.state);
+    };
+    assert!(reason.contains("groq/gpt-oss"), "{reason}");
+    assert!(
+        reason.contains("9 min") || reason.contains("10 min"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn sin_respaldo_la_cuota_falla_como_antes() {
+    let (_h, mut agent, mut rec) = harness(
+        vec![quota(None)],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("hola", &mut approver(true), &mut rec)).expect("turno");
+    assert!(matches!(out.state, TurnState::Failed(_)));
+    assert!(switches(&rec).is_empty());
+}

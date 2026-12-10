@@ -82,11 +82,12 @@ pub(crate) fn build(req: &ModelRequest, thinking: bool) -> Result<Request<'_>, P
             Role::User => "user",
             Role::Assistant => "model",
         };
-        let parts = msg
+        let mut parts = msg
             .content
             .iter()
             .map(|c| part(c, &names))
             .collect::<Result<Vec<_>, _>>()?;
+        foreign_calls(&mut parts);
         if !parts.is_empty() {
             contents.push(ContentOut {
                 role: Some(role),
@@ -140,6 +141,22 @@ pub(crate) fn build(req: &ModelRequest, thinking: bool) -> Result<Request<'_>, P
             }),
         },
     })
+}
+
+/// Firma que Gemini acepta en llamadas que no generó él (su documentación
+/// de thought signatures): sin ella, una llamada sin firma da 400.
+const FOREIGN_SIGNATURE: &str = "skip_thought_signature_validator";
+
+/// Llamadas que hizo otro proveedor (respaldo, #150): Gemini exige firma en
+/// la primera `functionCall` de cada paso. Las suyas siempre la traen.
+fn foreign_calls(parts: &mut [PartOut<'_>]) {
+    let calls = || parts.iter().filter(|p| p.function_call.is_some());
+    if calls().next().is_none() || calls().any(|p| p.thought_signature.is_some()) {
+        return;
+    }
+    if let Some(first) = parts.iter_mut().find(|p| p.function_call.is_some()) {
+        first.thought_signature = Some(FOREIGN_SIGNATURE);
+    }
 }
 
 fn real_id(id: &str) -> Option<&str> {
@@ -386,6 +403,46 @@ mod bench {
         eprintln!(
             "cuerpo de {:.1} MB: {best:.2} ms por paso",
             size as f64 / 1e6
+        );
+    }
+
+    #[test]
+    fn llamadas_de_otro_proveedor_llevan_la_firma_de_paso() {
+        let call = |id: &str, sig: Option<&str>| Content::ToolUse {
+            id: id.into(),
+            name: "fs.read".into(),
+            input_json: "{}".into(),
+            signature: sig.map(Into::into),
+        };
+        let req = ModelRequest {
+            messages: vec![
+                Message {
+                    role: Role::Assistant,
+                    content: vec![call("a", None), call("b", None)],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![call("c", Some("PROPIA")), call("d", None)],
+                },
+            ],
+            model: "m".into(),
+            system: vec![],
+            tools: vec![],
+            max_tokens: 1,
+            thinking_tokens: None,
+        };
+        let body = build(&req, false).expect("build");
+        let sigs: Vec<Vec<Option<&str>>> = body
+            .contents
+            .iter()
+            .map(|c| c.parts.iter().map(|p| p.thought_signature).collect())
+            .collect();
+        assert_eq!(
+            sigs,
+            [
+                vec![Some(FOREIGN_SIGNATURE), None],
+                vec![Some("PROPIA"), None]
+            ]
         );
     }
 }

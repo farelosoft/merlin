@@ -135,6 +135,24 @@ pub enum Event {
         /// Tiempo hasta el primer trozo de la respuesta (v1, opcional).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ttft_ms: Option<u64>,
+        /// Proveedor y modelo que respondieron, si no son los de
+        /// `SessionStarted` (después de un `ModelSwitched`; #150). El costo
+        /// del paso se cuenta con ellos.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    /// La sesión cambió de modelo (`proveedor/modelo`) entre dos pasos, sin
+    /// tools pendientes (#150, ADR-0020): `from` agotó su cuota (vuelve en
+    /// `until`, ms Unix, si se sabe) o volvió el preferido.
+    ModelSwitched {
+        turn: TurnId,
+        from: String,
+        to: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<u64>,
     },
     /// Error reintentable del modelo: se espera `wait_ms` y se repite el paso.
     ModelRetry {
@@ -368,6 +386,7 @@ impl Event {
             Event::TurnStarted { .. } => "TurnStarted",
             Event::ModelResponded { .. } => "ModelResponded",
             Event::ModelRetry { .. } => "ModelRetry",
+            Event::ModelSwitched { .. } => "ModelSwitched",
             Event::ToolCallProposed { .. } => "ToolCallProposed",
             Event::ApprovalResolved { .. } => "ApprovalResolved",
             Event::ToolCallFinished { .. } => "ToolCallFinished",

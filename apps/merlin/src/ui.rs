@@ -89,6 +89,12 @@ impl Observer for Terminal {
                 let first = head.lines().next().unwrap_or_default();
                 self.err(&format!("  {mark} {} ({total_bytes} B)", clip(first)));
             }
+            Event::ModelSwitched {
+                from, to, reason, ..
+            } => {
+                self.end_line();
+                self.err(&format!("◆ modelo {from} → {to} ({reason})"));
+            }
             Event::IssueLoaded {
                 repo,
                 number,

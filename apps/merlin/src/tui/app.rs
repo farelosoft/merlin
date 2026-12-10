@@ -2156,6 +2156,8 @@ pub(crate) mod tests {
             parts: None,
             latency_ms: None,
             ttft_ms: None,
+            provider: None,
+            model: None,
         }
     }
 
@@ -3958,6 +3960,45 @@ pub(crate) mod tests {
         assert!(s.contains("al 85 % Merlin para y te pregunta"), "{s}");
     }
 
+    #[test]
+    fn el_cambio_de_modelo_se_anuncia_y_cambia_la_cabecera() {
+        let mut app = app_with(vec![
+            Event::SessionStarted {
+                protocol: 1,
+                workspace: "/w".into(),
+                provider: "gemini".into(),
+                model: "gemini-4-hydrogen".into(),
+                project: None,
+                task: None,
+                work_window: None,
+                window_clamped_from: None,
+                role: None,
+                parent: None,
+            },
+            Event::TurnStarted {
+                turn: TurnId::new(1),
+                prompt: "arregla".into(),
+            },
+            Event::ModelSwitched {
+                turn: TurnId::new(1),
+                from: "gemini/gemini-4-hydrogen".into(),
+                to: "groq/openai/gpt-oss-120b".into(),
+                reason: "gemini/gemini-4-hydrogen agotó su cuota".into(),
+                until: None,
+            },
+        ]);
+        let s = text_of(&screen(&mut app, 160, 30));
+        assert!(
+            s.contains("gemini/gemini-4-hydrogen → groq/openai/gpt-oss-120b"),
+            "{s}"
+        );
+        assert!(s.contains("openai/gpt-oss-120b"), "{s}");
+        assert!(
+            !s.lines().take(2).any(|l| l.contains("gemini-4-hydrogen ")),
+            "{s}"
+        );
+    }
+
     fn simple_tool(
         n: u32,
         name: &str,
@@ -4098,6 +4139,8 @@ pub(crate) mod tests {
                 parts: None,
                 latency_ms: None,
                 ttft_ms: None,
+                provider: None,
+                model: None,
             },
             Event::ToolCallProposed {
                 turn: TurnId::new(1),
@@ -4299,6 +4342,8 @@ pub(crate) mod tests {
                 parts: None,
                 latency_ms: None,
                 ttft_ms: None,
+                provider: None,
+                model: None,
             },
             Event::TurnFinished {
                 turn: TurnId::new(1),

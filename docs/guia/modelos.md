@@ -36,8 +36,8 @@ para actualizar la lista.
 
 - La lista la guarda el daemon en `merlin.db` y se actualiza como mucho una
   vez al día. Abrirla no toca la red ni gasta cuota.
-- El modelo elegido lo usan las **sesiones nuevas**. Cambiar el de una
-  sesión abierta llega con el respaldo entre proveedores (#150).
+- El modelo elegido lo usan las **sesiones nuevas**. Una sesión abierta
+  solo cambia de modelo por el respaldo (abajo).
 - Para una sola tarea: `merlin run --model groq/openai/gpt-oss-120b …` o
   `merlin --model …`.
 
@@ -48,5 +48,30 @@ configuración, `$MERLIN_MODEL` y, si no hay nada, `gemini/gemini-4-hydrogen`.
 
 Un 429 por minuto se reintenta solo, con la espera que diga el proveedor.
 Si se acabó la cuota del día, el error dice «cuota agotada» y no se
-reintenta: elige otro modelo con `merlin model`. Cambiar solo de proveedor
-es #150.
+reintenta.
+
+### Respaldo entre proveedores
+
+Con una lista de respaldo, la sesión no se detiene: sigue con el siguiente
+modelo disponible.
+
+```sh
+merlin config set model.fallback "groq/openai/gpt-oss-120b, cerebras/gpt-oss-120b"
+```
+
+En la TUI: `ctrl-o`, «Modelos de respaldo».
+
+- Al agotarse la cuota del modelo activo, merlin pasa al primero de la
+  lista que tenga cuota, **en el mismo turno**: lo que ya hizo el agente
+  (archivos leídos, tools corridas) no se repite. Nunca cambia con tools a
+  medio correr, solo entre pasos.
+- La sesión anota el cambio (`ModelSwitched`) y la TUI lo dice: «Cambio de
+  modelo: gemini/… → groq/… (gemini/… agotó su cuota)». La cabecera muestra
+  el modelo nuevo.
+- Cuando pasa la hora en que el preferido recupera su cuota (la dice el
+  proveedor; si no la dice, una hora), el turno siguiente vuelve a él.
+- Si todos están agotados, el turno se detiene y dice cuál vuelve primero y
+  en cuánto.
+- `merlin usage` separa el costo por el modelo que respondió cada paso.
+- Los modelos sin key o sin adaptador se saltan (lo anota el log del
+  daemon).
