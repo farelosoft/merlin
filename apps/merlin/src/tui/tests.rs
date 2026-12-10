@@ -432,6 +432,8 @@ fn seeded_turn(n: u32) -> Vec<Event> {
         parts: None,
         latency_ms: None,
         ttft_ms: None,
+        provider: None,
+        model: None,
     };
     vec![
         Event::TurnStarted {

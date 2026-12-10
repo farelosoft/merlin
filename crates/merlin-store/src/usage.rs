@@ -111,7 +111,9 @@ impl UsageDb {
             GroupBy::Day => "date(u.ts / 1000, 'unixepoch', 'localtime')",
             GroupBy::Session => "u.session_id",
             GroupBy::Project => "COALESCE(s.project, '(sin proyecto)')",
-            GroupBy::Model => "COALESCE(s.provider, '?') || '/' || COALESCE(s.model, '?')",
+            GroupBy::Model => {
+                "COALESCE(u.provider, s.provider, '?') || '/' || COALESCE(u.model, s.model, '?')"
+            }
             GroupBy::Role => {
                 "COALESCE(s.role, 'agent') || CASE WHEN s.auto = 1 THEN ' (auto)' ELSE '' END"
             }
@@ -127,7 +129,7 @@ impl UsageDb {
             "0"
         };
         let q = format!(
-            "SELECT {key}, s.provider, s.model, u.ts,
+            "SELECT {key}, COALESCE(u.provider, s.provider), COALESCE(u.model, s.model), u.ts,
                     u.input, u.output, u.cache_read, u.cache_write
              FROM usage_events u
              LEFT JOIN (SELECT session_id, provider, model, project, role,
@@ -172,7 +174,8 @@ impl UsageDb {
             .conn
             .prepare_cached(
                 "SELECT u.event_offset, u.ts, u.input, u.output, u.cache_read, u.cache_write,
-                        u.latency_ms, u.ttft_ms, s.provider, s.model
+                        u.latency_ms, u.ttft_ms, COALESCE(u.provider, s.provider),
+                        COALESCE(u.model, s.model)
                  FROM usage_events u LEFT JOIN sessions s ON s.session_id = u.session_id
                  WHERE u.session_id = ?1 ORDER BY u.event_offset",
             )
@@ -231,14 +234,16 @@ impl UsageDb {
             "DELETE FROM usage_events;
              INSERT INTO usage_events
                 (session_id, event_offset, ts, input, output, cache_read, cache_write,
-                 latency_ms, ttft_ms)
+                 latency_ms, ttft_ms, provider, model)
              SELECT session_id, event_offset, ts,
                 COALESCE(json_extract(CAST(payload AS TEXT), '$.usage.input'), 0),
                 COALESCE(json_extract(CAST(payload AS TEXT), '$.usage.output'), 0),
                 COALESCE(json_extract(CAST(payload AS TEXT), '$.usage.cache_read'), 0),
                 COALESCE(json_extract(CAST(payload AS TEXT), '$.usage.cache_write'), 0),
                 json_extract(CAST(payload AS TEXT), '$.latency_ms'),
-                json_extract(CAST(payload AS TEXT), '$.ttft_ms')
+                json_extract(CAST(payload AS TEXT), '$.ttft_ms'),
+                json_extract(CAST(payload AS TEXT), '$.provider'),
+                json_extract(CAST(payload AS TEXT), '$.model')
              FROM events WHERE kind = 'ModelResponded';
              UPDATE sessions SET
                 provider = json_extract(CAST(e.payload AS TEXT), '$.provider'),
@@ -290,11 +295,13 @@ pub(crate) fn add_price(conn: &Connection, e: &PriceEntry) -> Result<(), PortErr
 pub(crate) fn unpriced_models(conn: &Connection) -> Result<Vec<(String, String)>, PortError> {
     let mut st = conn
         .prepare_cached(
-            "SELECT DISTINCT s.provider, s.model FROM sessions s
-             WHERE s.provider IS NOT NULL AND s.model IS NOT NULL
-               AND EXISTS (SELECT 1 FROM usage_events u WHERE u.session_id = s.session_id)
+            "SELECT DISTINCT provider, model FROM (
+                SELECT COALESCE(u.provider, s.provider) AS provider,
+                       COALESCE(u.model, s.model) AS model
+                FROM usage_events u JOIN sessions s ON s.session_id = u.session_id) m
+             WHERE provider IS NOT NULL AND model IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM prices p
-                               WHERE p.provider = s.provider AND p.model = s.model)
+                               WHERE p.provider = m.provider AND p.model = m.model)
              ORDER BY 1, 2",
         )
         .map_err(db)?;
@@ -314,7 +321,8 @@ pub(crate) fn spend(
 ) -> Result<(Spend, Usage), PortError> {
     let mut st = conn
         .prepare_cached(
-            "SELECT s.provider, s.model, u.ts, u.input, u.output, u.cache_read, u.cache_write
+            "SELECT COALESCE(u.provider, s.provider), COALESCE(u.model, s.model), u.ts,
+                    u.input, u.output, u.cache_read, u.cache_write
              FROM usage_events u LEFT JOIN sessions s ON s.session_id = u.session_id
              WHERE u.ts >= ?1 AND (?2 IS NULL OR u.session_id = ?2)",
         )

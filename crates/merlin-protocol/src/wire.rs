@@ -917,6 +917,8 @@ mod bench {
             parts: None,
             latency_ms: None,
             ttft_ms: None,
+            provider: None,
+            model: None,
         };
         let payload = ev.encode().expect("encode");
         let frames: Vec<EventFrame> = (1..=10_000)

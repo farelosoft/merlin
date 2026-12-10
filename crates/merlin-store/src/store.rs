@@ -753,6 +753,8 @@ struct UsageFields {
     usage: Usage,
     latency_ms: Option<i64>,
     ttft_ms: Option<i64>,
+    provider: Option<String>,
+    model: Option<String>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -780,8 +782,9 @@ fn project_usage(
     let f: UsageFields = serde_json::from_slice(payload).unwrap_or_default();
     tx.prepare_cached(
         "INSERT OR IGNORE INTO usage_events
-            (session_id, event_offset, ts, input, output, cache_read, cache_write, latency_ms, ttft_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            (session_id, event_offset, ts, input, output, cache_read, cache_write, latency_ms,
+             ttft_ms, provider, model)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )
     .and_then(|mut st| {
         st.execute(params![
@@ -793,7 +796,9 @@ fn project_usage(
             f.usage.cache_read,
             f.usage.cache_write,
             f.latency_ms,
-            f.ttft_ms
+            f.ttft_ms,
+            f.provider,
+            f.model
         ])
     })
     .map_err(db)?;
