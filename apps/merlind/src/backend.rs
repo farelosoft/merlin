@@ -1,5 +1,6 @@
-//! Qué modelo y qué tools usa una sesión nueva. En producción, Gemini y las
-//! tools nativas en el sandbox; en tests, un modelo guionizado.
+//! Qué modelo y qué tools usa una sesión nueva. En producción, el adaptador
+//! del proveedor del modelo (Gemini, Groq…) y las tools nativas en el
+//! sandbox; en tests, un modelo guionizado.
 
 use merlin_domain::PermissionPolicy;
 use merlin_domain::git_template::GitProfile;
@@ -7,7 +8,7 @@ use merlin_flow::Remote;
 use merlin_git::GitTree;
 use merlin_github::GitHub;
 use merlin_github::Token;
-use merlin_model_gemini::{ApiKey, GeminiModel};
+use merlin_models::AnyModel;
 use merlin_ports::{CiProvider, CodeHost, IssueTracker, ModelPort, Sandbox, ToolPort, WorkingTree};
 use merlin_sandbox::{NativeSandbox, SandboxConfig};
 use merlin_store::SqliteStore;
@@ -16,8 +17,7 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Modelo por defecto si ni el cliente ni `$MERLIN_MODEL` dicen otro.
-pub const DEFAULT_MODEL: &str = "gemini-4-hydrogen";
+pub use merlin_models::DEFAULT_MODEL;
 
 /// Lo que necesita una sesión para arrancar.
 #[derive(Debug)]
@@ -41,11 +41,17 @@ pub trait Backend: Send + Sync + 'static {
     fn default_model(&self) -> String;
 
     /// Arma modelo, tools y política para `workspace` (ya canonicalizado).
+    /// `model` es `proveedor/modelo`: elige el adaptador.
     fn build(
         &self,
         workspace: &Path,
         store: &Arc<SqliteStore>,
+        model: &str,
     ) -> Result<Parts<Self::Model, Self::Tool>, String>;
+
+    /// Solo el modelo para `spec` (`proveedor/modelo`): Melba lo cambia
+    /// después de rutear (ADR-0018 §9).
+    fn model(&self, spec: &str) -> Result<Self::Model, String>;
 
     /// Si se puede usar un modelo de `provider` (hay adaptador y key). El
     /// motivo, si no: lo ve la persona en `ReviewStarted` (ADR-0018 §9).
@@ -58,6 +64,7 @@ pub trait Backend: Send + Sync + 'static {
         &self,
         workspace: &Path,
         store: &Arc<SqliteStore>,
+        model: &str,
     ) -> Result<Review<Self>, String>;
 
     /// La carpeta de trabajo para el flujo de git (`git.commit`), con el
@@ -91,12 +98,12 @@ pub type Review<B> = (
     Arc<<B as Backend>::Sandbox>,
 );
 
-/// Gemini + tools nativas en el sandbox del SO.
+/// El adaptador de cada proveedor + tools nativas en el sandbox del SO.
 #[derive(Debug, Default)]
-pub struct GeminiBackend;
+pub struct NativeBackend;
 
-impl Backend for GeminiBackend {
-    type Model = GeminiModel;
+impl Backend for NativeBackend {
+    type Model = AnyModel;
     type Tool = BuiltinTool<NativeSandbox, SqliteStore>;
     type Sandbox = NativeSandbox;
     type Issues = GitHub;
@@ -114,40 +121,41 @@ impl Backend for GeminiBackend {
         &self,
         workspace: &Path,
         store: &Arc<SqliteStore>,
+        model: &str,
     ) -> Result<Parts<Self::Model, Self::Tool>, String> {
         // La key se lee en cada sesión: si el usuario la cambia, no hace
         // falta reiniciar el daemon.
-        let key = ApiKey::from_env_or_keychain().map_err(|e| e.to_string())?;
+        let model = AnyModel::for_spec(model)?;
         let sandbox = Arc::new(sandbox(workspace, false)?);
         let policy = merlin_core::repo_policy(workspace).map_err(|e| e.to_string())?;
         Ok(Parts {
-            model: GeminiModel::new(key),
+            model,
             tools: builtin_tools(sandbox, Arc::clone(store)),
             policy,
         })
     }
 
+    fn model(&self, spec: &str) -> Result<AnyModel, String> {
+        AnyModel::for_spec(spec)
+    }
+
     fn available(&self, provider: &str) -> Result<(), String> {
-        if provider != "gemini" {
-            return Err(format!("todavía no hay adaptador para {provider}"));
-        }
-        ApiKey::from_env_or_keychain()
-            .map(|_| ())
-            .map_err(|e| format!("sin key: {e}"))
+        AnyModel::for_provider(provider).map(|_| ())
     }
 
     fn build_review(
         &self,
         workspace: &Path,
         store: &Arc<SqliteStore>,
+        model: &str,
     ) -> Result<Review<Self>, String> {
-        let key = ApiKey::from_env_or_keychain().map_err(|e| e.to_string())?;
+        let model = AnyModel::for_spec(model)?;
         let sandbox = Arc::new(sandbox(workspace, true)?);
         // Solo lectura: la política del repo no aplica (no hay nada que
         // aprobar) y la por defecto deja leer sin preguntar.
         Ok((
             Parts {
-                model: GeminiModel::new(key),
+                model,
                 tools: builtin_tools(Arc::clone(&sandbox), Arc::clone(store)),
                 policy: PermissionPolicy::default(),
             },
@@ -175,7 +183,7 @@ impl Backend for GeminiBackend {
     }
 }
 
-impl GeminiBackend {
+impl NativeBackend {
     async fn github_source(
         workspace: &Path,
     ) -> Result<IssueSource<GitHub, GitTree<NativeSandbox>>, String> {

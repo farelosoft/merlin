@@ -1,0 +1,16 @@
+[package]
+name = "merlin-models"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Registro de adaptadores de modelo de merlin: elige Gemini u OpenAI-compatible por proveedor/modelo y mantiene el catálogo."
+
+[dependencies]
+merlin-domain.workspace = true
+merlin-ports.workspace = true
+merlin-model-gemini.workspace = true
+merlin-model-openai.workspace = true
+
+[lints]
+workspace = true

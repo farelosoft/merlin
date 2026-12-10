@@ -28,7 +28,8 @@ pub const USAGE: &str = "uso:
   merlin --help
 
 opciones de run:
-  --model <id>        modelo de Gemini (por defecto gemini-4-hydrogen o $MERLIN_MODEL)
+  --model <id>        proveedor/modelo, p. ej. groq/openai/gpt-oss-120b
+                      (por defecto, model.default, $MERLIN_MODEL o gemini/gemini-4-hydrogen)
   --workspace <dir>   directorio de trabajo (por defecto, el actual)
   --max-steps <n>     llamadas al modelo por turno (por defecto 40)
   --yes, -y           aprueba sin preguntar lo de clase write (editar, shell sin red);
@@ -60,8 +61,6 @@ opciones de prices set:
   --from <AAAA-MM-DD> vale desde esa fecha (por defecto, hoy)
   --above <tokens>    tramo: para entradas de al menos esos tokens
 ";
-
-pub const DEFAULT_MODEL: &str = "gemini-4-hydrogen";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {

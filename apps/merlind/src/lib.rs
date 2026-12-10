@@ -20,7 +20,11 @@ mod review;
 mod session;
 mod slots;
 
-pub use backend::{Backend, DEFAULT_MODEL, GeminiBackend, IssueSource, Parts, Review};
+pub use backend::{Backend, DEFAULT_MODEL, IssueSource, NativeBackend, Parts, Review};
+pub use merlin_models::{AnyModel, PROVIDERS, bare, provider_of};
+
+/// Nombre anterior de [`NativeBackend`] (solo hablaba con Gemini).
+pub type GeminiBackend = NativeBackend;
 
 use merlin_domain::Settings;
 use merlin_ports::ConfigStore;

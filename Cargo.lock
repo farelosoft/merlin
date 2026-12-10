@@ -680,7 +680,7 @@ dependencies = [
  "merlin-flow",
  "merlin-git",
  "merlin-github",
- "merlin-model-gemini",
+ "merlin-models",
  "merlin-ports",
  "merlin-protocol",
  "merlin-sandbox",
@@ -830,6 +830,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "merlin-models"
+version = "0.1.0"
+dependencies = [
+ "merlin-domain",
+ "merlin-model-gemini",
+ "merlin-model-openai",
+ "merlin-ports",
+]
+
+[[package]]
 name = "merlin-ports"
 version = "0.1.0"
 dependencies = [
@@ -912,7 +922,7 @@ dependencies = [
  "merlin-git",
  "merlin-github",
  "merlin-melba",
- "merlin-model-gemini",
+ "merlin-models",
  "merlin-ports",
  "merlin-protocol",
  "merlin-sandbox",

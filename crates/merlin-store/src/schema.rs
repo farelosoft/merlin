@@ -129,6 +129,15 @@ const MIGRATIONS: &[&str] = &[
         started_ts = e.ts
     FROM events AS e
     WHERE e.session_id = sessions.session_id AND e.kind = 'SessionStarted';",
+    // v8: catálogo de modelos por proveedor (ADR-0020, enmienda 1).
+    "CREATE TABLE models (
+        provider   TEXT    NOT NULL,
+        id         TEXT    NOT NULL,
+        owner      TEXT,
+        ctx_window INTEGER,
+        fetched_at INTEGER NOT NULL,
+        PRIMARY KEY (provider, id)
+    ) WITHOUT ROWID;",
 ];
 
 /// Tamaño de un trozo de artifact. Fijo: la migración v3 lo usa literal (65536).

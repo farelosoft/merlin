@@ -231,10 +231,17 @@ impl Backend for FakeBackend {
         Err("sin issues en este test".into())
     }
 
+    fn model(&self, _: &str) -> Result<Fake, String> {
+        Ok(Fake {
+            gate: Arc::clone(&self.gate),
+        })
+    }
+
     fn build(
         &self,
         _: &Path,
         _: &Arc<SqliteStore>,
+        _: &str,
     ) -> Result<Parts<Self::Model, Self::Tool>, String> {
         Ok(Parts {
             model: Fake {
@@ -253,6 +260,7 @@ impl Backend for FakeBackend {
         &self,
         _: &Path,
         _: &Arc<SqliteStore>,
+        _: &str,
     ) -> Result<merlind::Review<Self>, String> {
         Err("la TUI de prueba no revisa".into())
     }

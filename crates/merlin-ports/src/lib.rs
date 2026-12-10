@@ -15,6 +15,7 @@
 //!   contrato ([`contract`]) que todo adaptador nuevo debe pasar.
 
 mod artifacts;
+mod catalog;
 mod change;
 mod code_host;
 mod config;
@@ -34,6 +35,7 @@ pub mod contract;
 pub mod fakes;
 
 pub use artifacts::{ArtifactChunk, ArtifactStore};
+pub use catalog::{ModelCatalog, ProviderCatalog};
 pub use change::{
     ChangeBase, ChangeRequest, ChangeSnapshot, ChangeSource, DEFAULT_BASES, EmptyTreeReason,
     READ_CHANGES_CLASS, UntrackedFile,
@@ -47,8 +49,8 @@ pub use error::PortError;
 pub use events::{EventStore, Offset, StoredEvent};
 pub use issue_tracker::{Issue, IssueTracker, READ_ISSUE_CLASS};
 pub use model::{
-    Block, Capabilities, Content, Message, ModelEvent, ModelInfo, ModelPort, ModelRequest, ModelResponse,
-    ModelSink, Role, StopReason, ToolSpec,
+    Block, Capabilities, Content, Message, ModelEvent, ModelInfo, ModelPort, ModelRequest,
+    ModelResponse, ModelSink, Role, StopReason, ToolSpec,
 };
 pub use projects::ProjectStore;
 pub use sandbox::{Access, Command, ExecOutput, NetworkAccess, Sandbox};

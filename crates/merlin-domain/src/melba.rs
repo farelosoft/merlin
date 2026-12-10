@@ -244,7 +244,7 @@ pub struct Routed {
     /// La primera celda que aplicaba, si había alguna.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested: Option<String>,
-    /// El modelo que se usa (sin proveedor si es el de la sesión).
+    /// El modelo que se usa: `proveedor/modelo`, o el de la sesión tal cual.
     pub used: String,
     /// Por qué no se usó lo pedido (proveedor sin adaptador o sin key).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -274,7 +274,7 @@ pub fn route(
             Ok(()) => {
                 return Routed {
                     requested,
-                    used: m.model.clone(),
+                    used: m.to_string(),
                     note: (!skipped.is_empty()).then(|| skipped.join("; ")),
                 };
             }
@@ -468,13 +468,13 @@ mod tests {
         let t = table();
         let ok = |_: &ModelRef| Ok(());
         let cases = [
-            (Risk::Low, 10, "low"),
-            (Risk::Low, 60_001, "low-long"),
-            (Risk::Medium, 10, "medium"),
+            (Risk::Low, 10, "gemini/low"),
+            (Risk::Low, 60_001, "gemini/low-long"),
+            (Risk::Medium, 10, "gemini/medium"),
             // Sin celda larga: baja a la normal.
-            (Risk::Medium, 60_001, "medium"),
-            (Risk::High, 10, "high"),
-            (Risk::High, 60_001, "high-long"),
+            (Risk::Medium, 60_001, "gemini/medium"),
+            (Risk::High, 10, "anthropic/high"),
+            (Risk::High, 60_001, "anthropic/high-long"),
         ];
         for (risk, tokens, want) in cases {
             let r = route(&t, risk, tokens, "sesion", ok);
@@ -509,7 +509,7 @@ mod tests {
         // Largo no disponible, normal sí.
         t.cells[2][0] = Some(ModelRef::parse("gemini/high").expect("m"));
         let r = route(&t, Risk::High, 60_001, "sesion", only_gemini);
-        assert_eq!(r.used, "high");
+        assert_eq!(r.used, "gemini/high");
         assert!(r.note.is_some_and(|n| n.starts_with("anthropic/high-long")));
     }
 

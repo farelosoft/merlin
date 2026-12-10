@@ -23,6 +23,10 @@ pub const TUI_DETAIL: &str = "tui-detail";
 /// Cómo se dibuja Manolo en la TUI (ADR-0022): auto, graficos, bloques o apagado.
 pub const TUI_MANOLO: &str = "tui.manolo";
 
+/// Modelo de las sesiones nuevas (`proveedor/modelo`, ADR-0020 enmienda 1);
+/// vacío: `$MERLIN_MODEL` o el de fábrica.
+pub const MODEL_DEFAULT: &str = "model.default";
+
 /// Modelo de Melba por riesgo y tamaño del diff (ADR-0018 §9):
 /// `proveedor/modelo` o vacío (sin celda).
 pub const MELBA_ROUTE_LOW: &str = "melba.route.low";
@@ -161,6 +165,11 @@ pub const WORK_WINDOW_RANGE: std::ops::RangeInclusive<u32> = 8_000..=10_000_000;
 
 /// Claves que existen, con su valor por defecto y su descripción.
 pub const KEYS: &[(&str, &str, &str)] = &[
+    (
+        MODEL_DEFAULT,
+        "",
+        "modelo de las sesiones nuevas (proveedor/modelo; vacío: $MERLIN_MODEL o gemini/gemini-4-hydrogen); elígelo con `merlin model`",
+    ),
     (
         MAX_AGENTS,
         "3",
@@ -305,6 +314,7 @@ pub fn spec(key: &str) -> Option<(&'static str, Kind)> {
                 steps: WORK_WINDOW_STEPS,
             },
         ),
+        MODEL_DEFAULT => ("Modelo por defecto", ROUTE),
         THEME => ("Tema", Kind::Choice(&["auto", "oscuro", "claro"])),
         TUI_DETAIL => ("Detalle de la TUI", Kind::Choice(&["simple", "detallado"])),
         TUI_MANOLO => ("Manolo", Kind::Choice(ManoloMode::VALUES)),
@@ -446,7 +456,7 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
             .ok_or_else(|| {
                 format!("{TUI_MANOLO} es auto, graficos, bloques o apagado, no {value:?}")
             }),
-        k if MELBA_ROUTES.iter().flatten().any(|r| *r == k) => {
+        k if k == MODEL_DEFAULT || MELBA_ROUTES.iter().flatten().any(|r| *r == k) => {
             let v = value.trim();
             if v.is_empty() {
                 Ok(String::new())

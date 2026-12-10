@@ -109,7 +109,9 @@ pub const GENERIC: Dialect = Dialect {
     base_url: "https://api.openai.com/v1",
     keychain_service: "merlin-openai",
     env_var: "OPENAI_API_KEY",
-    key_required: false,
+    // Con la URL de OpenAI hace falta key; un servidor local sin key llega
+    // cuando la URL se configure (#149).
+    key_required: true,
     stream_usage: true,
     retry_headers: &[
         "retry-after",
