@@ -271,6 +271,12 @@ impl Manolo {
         if asleep { ASLEEP } else { AWAKE }
     }
 
+    /// La celda de la hoja que va ahora.
+    pub fn cell(&self) -> Option<manolo_core::CellBox> {
+        let e = self.engine.as_ref()?;
+        e.library().cells.get(usize::from(e.frame().cell)).copied()
+    }
+
     /// Dibuja el cuadro actual en medios bloques, centrado arriba de `area`
     /// (hasta [`COLS`] × [`ROWS`]): el píxel de arriba va en el frente de
     /// `▀` y el de abajo en el fondo; los transparentes, del fondo del tema.

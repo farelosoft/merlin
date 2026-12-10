@@ -3,8 +3,10 @@
 //! del daemon entran aquí; lo que hay que mandar al daemon sale como
 //! [`ClientMsg`]. Nada de esto toca la terminal: se prueba con `TestBackend`.
 
+use super::detect::{self, Draw};
 use super::editor::Editor;
 use super::keys;
+use super::kitty::Spot;
 use super::manolo;
 use super::options::{self, Options};
 use super::panel;
@@ -15,7 +17,7 @@ use super::tabs;
 use super::theme::{Role, Theme};
 use super::transcript::{Block as Item, PauseCard, Phase, ReviewCard, ToolCard, Transcript, Who};
 use merlin_domain::SessionId;
-use merlin_domain::settings::{self, Detail, ThemeChoice};
+use merlin_domain::settings::{self, Detail, ManoloMode, ThemeChoice};
 use merlin_domain::{MicroUsd, Project, format_usd};
 use merlin_ports::Offset;
 use merlin_protocol::wire::{ClientMsg, ConfigEntry, Overview, ServerMsg, SessionInfo};
@@ -79,6 +81,12 @@ pub struct App {
     /// Manolo entero quedó a la vista en el último cuadro (Inicio o panel):
     /// el bucle lo redibuja a su ritmo; si no, no hay temporizador.
     manolo_shown: bool,
+    /// Cómo se dibuja Manolo: lo que pidió la persona y lo que vale `auto`
+    /// en esta terminal (se pregunta una vez al arrancar).
+    pub manolo_mode: ManoloMode,
+    pub auto_manolo: Draw,
+    /// Con gráficos: dónde colocar a Manolo después del cuadro.
+    manolo_spot: Option<Spot>,
     /// Las sesiones y los proyectos, como los manda el daemon.
     sessions: Vec<SessionInfo>,
     /// Agentes y consumo reciente (inicio).
@@ -145,6 +153,9 @@ impl App {
             help: false,
             panel: false,
             manolo_shown: false,
+            manolo_mode: ManoloMode::Auto,
+            auto_manolo: Draw::Blocks,
+            manolo_spot: None,
             sessions: Vec::new(),
             overview: None,
             awaiting_new: false,
@@ -272,6 +283,11 @@ impl App {
                 settings::TUI_DETAIL => {
                     if let Some(d) = Detail::parse(&e.value) {
                         self.detail = d;
+                    }
+                }
+                settings::TUI_MANOLO => {
+                    if let Some(m) = ManoloMode::parse(&e.value) {
+                        self.manolo_mode = m;
                     }
                 }
                 _ => {}
@@ -843,6 +859,37 @@ impl App {
         self.transcript.activity().is_some() || self.transcript.manolo.settling()
     }
 
+    /// Con gráficos Kitty, dónde colocar a Manolo tras el último cuadro.
+    pub fn manolo_spot(&self) -> Option<Spot> {
+        self.manolo_spot
+    }
+
+    /// Manolo entero en `at`: en bloques se pinta en el cuadro; con
+    /// gráficos queda anotado para colocarlo después (el área queda vacía).
+    fn show_manolo(&mut self, f: &mut Frame<'_>, at: Rect, th: &Theme) {
+        match detect::pick(self.manolo_mode, self.auto_manolo) {
+            Draw::Blocks => {
+                self.transcript.manolo.draw_blocks(at, f.buffer_mut(), th);
+                self.manolo_shown = th.colored();
+            }
+            Draw::Graphics => {
+                let w = at.width.min(manolo::COLS);
+                let area = Rect::new(
+                    at.x + (at.width - w) / 2,
+                    at.y,
+                    w,
+                    at.height.min(manolo::ROWS),
+                );
+                self.manolo_spot = self.transcript.manolo.cell().map(|c| Spot {
+                    area,
+                    src: manolo_core::term::sheet_rect(&c),
+                });
+                self.manolo_shown = self.manolo_spot.is_some();
+            }
+            Draw::Off => {}
+        }
+    }
+
     /// Cuánto esperar como mucho antes del próximo cuadro: `None` = hasta
     /// que pase algo.
     pub fn wait(&self) -> Option<std::time::Duration> {
@@ -887,6 +934,7 @@ impl App {
         // Manolo entero, solo con lugar de sobra (ADR-0022 §3).
         let big = area.width >= manolo::MIN_W && area.height >= manolo::MIN_H;
         self.manolo_shown = false;
+        self.manolo_spot = None;
         let (body, panel_area) = match (wide, self.panel) {
             (true, false) => {
                 let [conv, side] =
@@ -1002,8 +1050,7 @@ impl App {
             // Manolo arriba del panel, con una fila de aire debajo.
             if big && wide && inner.height >= manolo::ROWS + 6 {
                 let top = Rect::new(inner.x, inner.y, inner.width, manolo::ROWS);
-                self.transcript.manolo.draw_blocks(top, f.buffer_mut(), &th);
-                self.manolo_shown = th.colored();
+                self.show_manolo(f, top, &th);
                 inner.y += manolo::ROWS + 1;
                 inner.height -= manolo::ROWS + 1;
             }
@@ -1053,8 +1100,7 @@ impl App {
                     side,
                     manolo::ROWS.min(list.height),
                 );
-                self.transcript.manolo.draw_blocks(at, f.buffer_mut(), &th);
-                self.manolo_shown = th.colored();
+                self.show_manolo(f, at, &th);
                 list.width -= side;
             }
             f.render_widget(
@@ -3670,6 +3716,55 @@ pub(crate) mod tests {
         let b = screen(&mut app, 120, 40);
         assert_eq!(manolo_cells(&b, b.area), 0);
         assert_eq!(app.wait(), None);
+    }
+
+    #[test]
+    fn con_graficos_manolo_se_coloca_despues_y_su_lugar_queda_vacio() {
+        let mut app = App::new(SessionId::from_u128(1));
+        app.auto_manolo = Draw::Graphics;
+        let b = screen(&mut app, 120, 40);
+        assert_eq!(manolo_cells(&b, b.area), 0, "sin medios bloques");
+        let spot = app.manolo_spot().expect("lugar para la imagen");
+        // Arriba del panel, centrado en su ancho y con la celda de la hoja.
+        assert_eq!(spot.area.y, 2);
+        assert_eq!(spot.area.width, manolo::COLS);
+        assert!(spot.area.x > 120 - panel::WIDTH);
+        assert_eq!((spot.src.2, spot.src.3), (160, 113));
+        assert!(app.manolo_shown);
+        // Sin lugar, ni imagen ni temporizador.
+        screen(&mut app, 90, 40);
+        assert_eq!(app.manolo_spot(), None);
+        assert_eq!(app.wait(), None);
+    }
+
+    #[test]
+    fn tui_manolo_cambia_en_vivo() {
+        let mut app = App::new(SessionId::from_u128(1));
+        app.auto_manolo = Draw::Graphics;
+        let set = |app: &mut App, v: &str| {
+            app.on_server(ServerMsg::Config {
+                entries: vec![ConfigEntry {
+                    key: settings::TUI_MANOLO.into(),
+                    value: v.into(),
+                    default: "auto".into(),
+                    about: String::new(),
+                    label: None,
+                    kind: None,
+                }],
+            });
+        };
+        set(&mut app, "apagado");
+        let b = screen(&mut app, 120, 40);
+        assert_eq!(manolo_cells(&b, b.area), 0);
+        assert_eq!(app.manolo_spot(), None);
+        assert!(!app.manolo_shown, "apagado: solo la piedra");
+        set(&mut app, "bloques");
+        let b = screen(&mut app, 120, 40);
+        assert!(manolo_cells(&b, b.area) > 50);
+        assert_eq!(app.manolo_spot(), None);
+        set(&mut app, "auto");
+        screen(&mut app, 120, 40);
+        assert!(app.manolo_spot().is_some(), "auto vuelve a lo detectado");
     }
 
     #[test]
