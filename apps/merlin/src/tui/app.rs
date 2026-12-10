@@ -76,6 +76,9 @@ pub struct App {
     help: bool,
     /// El panel de tiempos, tokens y archivos (`ctrl-p`) está abierto.
     panel: bool,
+    /// Manolo entero quedó a la vista en el último cuadro (Inicio o panel):
+    /// el bucle lo redibuja a su ritmo; si no, no hay temporizador.
+    manolo_shown: bool,
     /// Las sesiones y los proyectos, como los manda el daemon.
     sessions: Vec<SessionInfo>,
     /// Agentes y consumo reciente (inicio).
@@ -141,6 +144,7 @@ impl App {
             reveal: None,
             help: false,
             panel: false,
+            manolo_shown: false,
             sessions: Vec::new(),
             overview: None,
             awaiting_new: false,
@@ -839,6 +843,18 @@ impl App {
         self.transcript.activity().is_some() || self.transcript.manolo.settling()
     }
 
+    /// Cuánto esperar como mucho antes del próximo cuadro: `None` = hasta
+    /// que pase algo.
+    pub fn wait(&self) -> Option<std::time::Duration> {
+        if self.animating() {
+            Some(std::time::Duration::from_millis(super::render::SPIN_MS))
+        } else if self.manolo_shown {
+            Some(self.transcript.manolo.frame_every())
+        } else {
+            None
+        }
+    }
+
     fn scroll_by(&mut self, n: isize) {
         let s = self.scroll.saturating_add_signed(n);
         self.scroll = self.max_scroll.map_or(s, |m| s.min(m));
@@ -868,6 +884,9 @@ impl App {
         // El panel: con ancho, al lado y abierto salvo que lo cierres; sin
         // ancho, encima y solo si lo abres.
         let wide = area.width >= WIDE;
+        // Manolo entero, solo con lugar de sobra (ADR-0022 §3).
+        let big = area.width >= manolo::MIN_W && area.height >= manolo::MIN_H;
+        self.manolo_shown = false;
         let (body, panel_area) = match (wide, self.panel) {
             (true, false) => {
                 let [conv, side] =
@@ -974,14 +993,23 @@ impl App {
 
         if let Some(r) = panel_area.filter(|_| home_area.is_none()) {
             clear(f, r, &th);
+            let block = Block::new()
+                .borders(Borders::LEFT)
+                .border_type(BorderType::Rounded)
+                .border_style(th.border());
+            let mut inner = block.inner(r);
+            f.render_widget(block, r);
+            // Manolo arriba del panel, con una fila de aire debajo.
+            if big && wide && inner.height >= manolo::ROWS + 6 {
+                let top = Rect::new(inner.x, inner.y, inner.width, manolo::ROWS);
+                self.transcript.manolo.draw_blocks(top, f.buffer_mut(), &th);
+                self.manolo_shown = th.colored();
+                inner.y += manolo::ROWS + 1;
+                inner.height -= manolo::ROWS + 1;
+            }
             f.render_widget(
-                Paragraph::new(panel::lines(&self.transcript, r.width, &th)).block(
-                    Block::new()
-                        .borders(Borders::LEFT)
-                        .border_type(BorderType::Rounded)
-                        .border_style(th.border()),
-                ),
-                r,
+                Paragraph::new(panel::lines(&self.transcript, r.width, &th)),
+                inner,
             );
         }
         // El permiso, en una ventana encima de la conversación (no tapa la
@@ -1004,7 +1032,31 @@ impl App {
         }
         if let Some(r) = home_area {
             clear(f, r, &th);
-            let inner = usize::from(r.height.saturating_sub(2));
+            let block = rounded(&th)
+                .title(Span::styled(" Inicio ", th.fill(Role::Files)))
+                .title_bottom(Line::styled(
+                    format!(
+                        " ↑↓ elige · {} abre · n sesión nueva · #12 n desde el issue 12 · {} vuelve ",
+                        keys::ENTER,
+                        keys::ESC
+                    ),
+                    th.muted(),
+                ));
+            let mut list = block.inner(r);
+            f.render_widget(block, r);
+            // Manolo a la derecha, arriba; la lista ocupa el resto del ancho.
+            if big {
+                let side = manolo::COLS + 2;
+                let at = Rect::new(
+                    list.x + list.width - side,
+                    list.y,
+                    side,
+                    manolo::ROWS.min(list.height),
+                );
+                self.transcript.manolo.draw_blocks(at, f.buffer_mut(), &th);
+                self.manolo_shown = th.colored();
+                list.width -= side;
+            }
             f.render_widget(
                 Paragraph::new(picker::home(
                     &self.sessions,
@@ -1012,23 +1064,11 @@ impl App {
                     self.overview.as_ref(),
                     self.picker.flatten(),
                     self.session,
-                    r.width.saturating_sub(2),
-                    inner,
+                    list.width,
+                    usize::from(list.height),
                     &th,
-                ))
-                .block(
-                    rounded(&th)
-                        .title(Span::styled(" Inicio ", th.fill(Role::Files)))
-                        .title_bottom(Line::styled(
-                            format!(
-                                " ↑↓ elige · {} abre · n sesión nueva · #12 n desde el issue 12 · {} vuelve ",
-                                keys::ENTER,
-                                keys::ESC
-                            ),
-                            th.muted(),
-                        )),
-                ),
-                r,
+                )),
+                list,
             );
         }
         if let Some(o) = &self.options {
@@ -3089,11 +3129,12 @@ pub(crate) mod tests {
     }
 
     /// Las líneas del panel: lo que hay a la derecha de su borde (debajo
-    /// de la línea de estado, que también usa `│`).
+    /// de la línea de estado, que también usa `│`), sin Manolo arriba.
     fn panel_of(s: &str) -> Vec<String> {
         s.lines()
             .skip(1)
             .filter_map(|l| l.split_once('│').map(|(_, r)| r.trim().to_owned()))
+            .skip_while(|l| l.chars().all(|c| c == '▀'))
             .collect()
     }
 
@@ -3462,8 +3503,8 @@ pub(crate) mod tests {
     #[allow(clippy::print_stderr)]
     fn bench_cuadro_con_10k_eventos() {
         let mut app = sesion_larga(10_000);
-        // Con el panel abierto: es el caso más caro.
-        app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        // Con el panel al lado (abierto por defecto con 200 columnas) y
+        // Manolo arriba: es el caso más caro.
         let mut term = Terminal::new(TestBackend::new(200, 60)).expect("terminal");
         let mut worst = 0f64;
         let mut first = 0f64;
@@ -3484,8 +3525,9 @@ pub(crate) mod tests {
                 worst = worst.max(ms);
             }
         }
+        assert!(app.manolo_shown, "Manolo a la vista");
         eprintln!(
-            "10k eventos: primer cuadro {first:.2} ms, peor de los siguientes {worst:.2} ms (presupuesto 16 ms)"
+            "10k eventos con Manolo: primer cuadro {first:.2} ms, peor de los siguientes {worst:.2} ms (presupuesto 16 ms)"
         );
         assert!(first < 16.0 && worst < 16.0);
     }
@@ -3568,6 +3610,103 @@ pub(crate) mod tests {
             assert_eq!(cell.symbol(), "▌");
             assert_eq!(Some(cell.bg), app.theme.tint(Role::You).bg);
         }
+    }
+
+    /// Celdas con `▀` (Manolo en medios bloques) dentro de `r`.
+    fn manolo_cells(b: &Buffer, r: Rect) -> usize {
+        r.positions()
+            .filter(|&p| b.cell(p).is_some_and(|c| c.symbol() == "▀"))
+            .count()
+    }
+
+    #[test]
+    fn manolo_entero_arriba_del_panel_con_100x30() {
+        let mut app = App::new(SessionId::from_u128(1));
+        let b = screen(&mut app, 100, 30);
+        // El panel ocupa las últimas 40 columnas, debajo de la cabecera.
+        let side = Rect::new(100 - panel::WIDTH, 2, panel::WIDTH, manolo::ROWS);
+        assert!(manolo_cells(&b, side) > 50, "{}", text_of(&b));
+        assert_eq!(manolo_cells(&b, b.area), manolo_cells(&b, side));
+        assert!(app.manolo_shown);
+        // Abre dormido: 2 cuadros por segundo (despierto, 10: lo prueba
+        // `manolo::tests`).
+        assert_eq!(app.wait(), Some(std::time::Duration::from_millis(500)));
+        // El panel sigue debajo.
+        let s = text_of(&b);
+        assert!(s.lines().skip(2 + 13).any(|l| l.contains('│')), "{s}");
+    }
+
+    #[test]
+    fn manolo_entero_en_el_inicio_a_la_derecha() {
+        let mut app = App::new(SessionId::from_u128(1));
+        app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        let b = screen(&mut app, 120, 30);
+        let right = Rect::new(
+            120 - 1 - manolo::COLS - 2,
+            3,
+            manolo::COLS + 2,
+            manolo::ROWS,
+        );
+        assert!(manolo_cells(&b, right) > 50, "{}", text_of(&b));
+        assert_eq!(manolo_cells(&b, b.area), manolo_cells(&b, right));
+        assert!(app.manolo_shown);
+    }
+
+    #[test]
+    fn sin_lugar_o_sin_color_solo_la_piedra_y_sin_timer() {
+        use crate::tui::theme::Depth;
+        for (w, h) in [(99, 40), (140, 29)] {
+            let mut app = App::new(SessionId::from_u128(1));
+            let b = screen(&mut app, w, h);
+            assert_eq!(manolo_cells(&b, b.area), 0, "{w}x{h}");
+            app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+            let b = screen(&mut app, w, h);
+            assert_eq!(manolo_cells(&b, b.area), 0, "inicio {w}x{h}");
+            assert!(!app.manolo_shown);
+            assert_eq!(app.wait(), None, "sin Manolo ni turno no hay timer");
+        }
+        let mut app = App::new(SessionId::from_u128(1));
+        app.theme = Theme::new(true, Depth::None);
+        let b = screen(&mut app, 120, 40);
+        assert_eq!(manolo_cells(&b, b.area), 0);
+        assert_eq!(app.wait(), None);
+    }
+
+    #[test]
+    fn los_pixeles_transparentes_llevan_el_fondo_del_tema() {
+        for dark in [true, false] {
+            let mut app = App::new(SessionId::from_u128(1));
+            app.theme = Theme::new(dark, crate::tui::theme::Depth::True);
+            let b = screen(&mut app, 120, 40);
+            let bg = app.theme.bg();
+            let cells: Vec<_> = b.content.iter().filter(|c| c.symbol() == "▀").collect();
+            assert!(!cells.is_empty());
+            // Los bordes del dibujo mezclan arte y fondo del tema; ninguno
+            // queda con el negro de un píxel transparente.
+            assert!(cells.iter().any(|c| c.bg == bg || c.fg == bg));
+            assert!(cells.iter().all(|c| c.fg != c.bg || c.fg != bg));
+            assert!(cells.iter().all(|c| matches!(c.fg, Color::Rgb(..))));
+        }
+    }
+
+    /// `cargo test --release -p merlin bench_ -- --ignored --nocapture`
+    #[test]
+    #[ignore = "medición, no prueba"]
+    #[allow(clippy::print_stderr)]
+    fn bench_cuadro_de_manolo_en_bloques() {
+        let app = App::new(SessionId::from_u128(1));
+        let area = Rect::new(0, 0, manolo::COLS, manolo::ROWS);
+        let mut buf = Buffer::empty(area);
+        let n = 1_000;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            app.transcript
+                .manolo
+                .draw_blocks(area, std::hint::black_box(&mut buf), &app.theme);
+        }
+        let us = t.elapsed().as_secs_f64() * 1e6 / f64::from(n);
+        eprintln!("cuadro de Manolo en bloques: {us:.1} µs (presupuesto 1 ms)");
+        assert!(us < 1_000.0);
     }
 
     #[test]

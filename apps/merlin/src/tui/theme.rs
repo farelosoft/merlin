@@ -201,6 +201,16 @@ impl Theme {
         }
     }
 
+    /// Un color fijo (el arte de Manolo) según lo que pinte la terminal.
+    pub fn paint(&self, [r, g, b]: [u8; 3]) -> Color {
+        color((r, g, b), self.depth)
+    }
+
+    /// El fondo del tema: los píxeles transparentes de Manolo.
+    pub fn bg(&self) -> Color {
+        self.bg
+    }
+
     /// Texto secundario.
     pub fn muted(&self) -> Style {
         if !self.colored() {
