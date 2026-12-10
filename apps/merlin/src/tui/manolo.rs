@@ -14,7 +14,7 @@
 
 use super::theme::Theme;
 use manolo_core::term::{BLOCK_PX, block_cell};
-use manolo_core::{Engine, Gem, GemState, Library, SceneId, Signal};
+use manolo_core::{Engine, Gem, GemState, Library, Overlay, SceneId, Signal};
 use merlin_domain::{Decision, ToolCallId, TurnState};
 use merlin_protocol::{Event, Verdict};
 use ratatui::buffer::Buffer;
@@ -28,6 +28,11 @@ pub const ROWS: u16 = (BLOCK_PX / 2) as u16;
 /// Terminal mínima para verlo entero; más chica, solo la piedra (ADR-0022 §3).
 pub const MIN_W: u16 = 100;
 pub const MIN_H: u16 = 30;
+/// Las «z» de dormir, arriba a la derecha del sombrero (columna y fila
+/// dentro de las 24×12 de Manolo): aparecen de a una y se apagan juntas.
+const ZZZ: [(&str, u16, u16); 3] = [("z", 16, 3), ("z", 18, 2), ("Z", 20, 1)];
+/// Cada cuánto aparece otra «z»: un paso por cuadro dormido.
+const ZZZ_STEP_MS: u32 = 500;
 /// Redibujo con Manolo a la vista: 10 cuadros por segundo despierto, 2
 /// dormido (ADR-0022 §4).
 const AWAKE: Duration = Duration::from_millis(100);
@@ -315,6 +320,41 @@ impl Manolo {
                 }
             }
         }
+    }
+
+    /// Los overlays del motor que se ven en la terminal, encima del
+    /// rectángulo de Manolo en `area` (el mismo que en [`Self::draw_blocks`]).
+    /// Por ahora, las «z» al dormir. Sin color también: son letras.
+    pub fn draw_overlays(&self, area: Rect, buf: &mut Buffer, th: &Theme) {
+        let Some(e) = &self.engine else { return };
+        if !e.overlays().contains(&Overlay::Zzz) {
+            return;
+        }
+        // Con el reloj de pared: el motor limita cada paso a 100 ms y a 2
+        // cuadros por segundo sus «z» irían a un quinto de velocidad.
+        let now = self.last_ms.unwrap_or(0);
+        let shown = usize::try_from(now / u64::from(ZZZ_STEP_MS) % 4).unwrap_or(0);
+        let w = area.width.min(COLS);
+        let x0 = area.x + (area.width - w) / 2;
+        for &(z, col, row) in ZZZ.iter().take(shown) {
+            if col < w && row < area.height {
+                buf.set_string(x0 + col, area.y + row, z, th.muted());
+            }
+        }
+    }
+
+    /// Una señal directa, sin evento (la demo de `merlin manolo`).
+    pub fn signal(&mut self, s: Signal) {
+        self.settle();
+        if let Some(e) = &mut self.engine {
+            e.signal(s);
+            e.tick(0);
+        }
+    }
+
+    /// La escena de ahora, para mostrarla en la demo.
+    pub fn scene_now(&self) -> Option<SceneId> {
+        self.engine.as_ref().map(Engine::scene)
     }
 
     /// Tras el replay, un motor nuevo que arranca en el estado del último
@@ -672,6 +712,33 @@ mod tests {
         let mut buf = Buffer::empty(area);
         m.draw_blocks(area, &mut buf, &Theme::new(true, Depth::None));
         assert!(buf.content.iter().all(|c| c.symbol() == " "));
+    }
+
+    #[test]
+    fn dormido_salen_las_z_de_a_una() {
+        use crate::tui::theme::Depth;
+        let mut m = Manolo::default();
+        m.tick(0);
+        let th = Theme::new(true, Depth::True);
+        let area = Rect::new(0, 0, 24, 12);
+        let zs = |m: &Manolo| {
+            let mut buf = Buffer::empty(area);
+            m.draw_overlays(area, &mut buf, &th);
+            buf.content
+                .iter()
+                .filter(|c| c.symbol().eq_ignore_ascii_case("z"))
+                .count()
+        };
+        let mut seen = Vec::new();
+        for t in (0..=2_000).step_by(500) {
+            m.tick(t);
+            seen.push(zs(&m));
+        }
+        assert_eq!(seen, [0, 1, 2, 3, 0], "aparecen de a una y se apagan");
+        // Despierto, sin «z».
+        m.signal(Signal::ToolsStarted);
+        m.tick(2_100);
+        assert_eq!(zs(&m), 0);
     }
 
     #[test]

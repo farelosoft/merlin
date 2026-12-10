@@ -111,6 +111,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(args::Command::Manolo(mode)) => match tui::manolo(mode) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(args::Command::Prices(set)) => match usage::prices(set) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

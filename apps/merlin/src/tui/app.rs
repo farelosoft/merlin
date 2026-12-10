@@ -886,8 +886,9 @@ impl App {
                 });
                 self.manolo_shown = self.manolo_spot.is_some();
             }
-            Draw::Off => {}
+            Draw::Off => return,
         }
+        self.transcript.manolo.draw_overlays(at, f.buffer_mut(), th);
     }
 
     /// Cuánto esperar como mucho antes del próximo cuadro: `None` = hasta
