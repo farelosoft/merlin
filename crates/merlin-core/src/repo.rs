@@ -37,14 +37,14 @@ struct ProfileConfig {
 /// `[profile.git]` (ADR-0015). Lo que falta toma el valor por defecto.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GitConfig {
-    enforce: Option<String>,
-    types: Option<Vec<String>>,
-    branch: Option<String>,
-    commit_title: Option<String>,
-    pr_title: Option<String>,
+pub(crate) struct GitConfig {
+    pub(crate) enforce: Option<String>,
+    pub(crate) types: Option<Vec<String>>,
+    pub(crate) branch: Option<String>,
+    pub(crate) commit_title: Option<String>,
+    pub(crate) pr_title: Option<String>,
     /// Texto en línea, o ruta relativa al repo de un `.md`.
-    pr_body: Option<String>,
+    pub(crate) pr_body: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -117,7 +117,11 @@ pub fn git_profile(workspace: &Path, home: Option<&Path>) -> Result<GitProfile, 
     Ok(GitProfile::default())
 }
 
-fn build_git(git: GitConfig, workspace: &Path, path: &Path) -> Result<GitProfile, RepoConfigError> {
+pub(crate) fn build_git(
+    git: GitConfig,
+    workspace: &Path,
+    path: &Path,
+) -> Result<GitProfile, RepoConfigError> {
     let invalid = |message: String| RepoConfigError::Invalid {
         path: path.to_path_buf(),
         message: format!("[profile.git] {message}"),

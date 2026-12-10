@@ -39,6 +39,8 @@ futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 anyhow = "1"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+# Editar merlin.toml conservando comentarios y el resto de secciones (ADR-0015).
+toml_edit = { version = "0.23", default-features = false, features = ["parse", "display"] }
 futures-channel = { version = "0.3", default-features = false, features = ["std"] }
 tempfile = "3"
 ignore = "0.4"

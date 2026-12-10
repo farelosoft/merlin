@@ -7,6 +7,7 @@
 
 use super::github::{self, Github};
 use super::models::{self, Models};
+use super::profile::{self, Profile};
 use super::render::wrap;
 use super::theme::{Role, Theme};
 use merlin_domain::settings;
@@ -34,6 +35,8 @@ pub enum Out {
     ListModels {
         refresh: bool,
     },
+    /// Algo para la sección de la convención git (modelo, disco).
+    Profile(profile::Op),
 }
 
 #[derive(Debug, Default)]
@@ -56,6 +59,10 @@ pub struct Options {
     /// La lista de modelos, abierta (`m`, o `Enter` en el modelo por
     /// defecto).
     pub models: Option<Models>,
+    /// La convención git del repo de la sesión, abierta (`p`).
+    pub profile: Option<Profile>,
+    /// El repo de la sesión, si hay.
+    workspace: Option<std::path::PathBuf>,
 }
 
 impl Options {
@@ -64,6 +71,12 @@ impl Options {
             repo_window,
             ..Self::default()
         }
+    }
+
+    /// Con el repo de la sesión (para su convención git).
+    pub fn with_workspace(mut self, ws: Option<std::path::PathBuf>) -> Self {
+        self.workspace = ws;
+        self
     }
 
     /// Con la fila de GitHub (la TUI pide su estado al abrir).
@@ -92,6 +105,16 @@ impl Options {
     /// Como [`Self::on_key`], sabiendo si se tiene `⌃` (la lista de modelos
     /// usa `⌃R`).
     pub fn on_key_mod(&mut self, code: KeyCode, ctrl: bool) -> Out {
+        if let Some(p) = &mut self.profile {
+            return match p.on_key(code) {
+                profile::Out::Nothing => Out::Nothing,
+                profile::Out::Back => {
+                    self.profile = None;
+                    Out::Nothing
+                }
+                profile::Out::Run(op) => Out::Profile(op),
+            };
+        }
         if let Some(m) = &mut self.models {
             return match m.on_key(code, ctrl) {
                 models::Out::Nothing => Out::Nothing,
@@ -158,6 +181,7 @@ impl Options {
             KeyCode::Esc => return Out::Close,
             KeyCode::Char('g') if self.github.is_some() => self.github_open = true,
             KeyCode::Char('m') => return self.open_models(),
+            KeyCode::Char('p') => self.profile = Some(Profile::new(self.workspace.clone())),
             KeyCode::Enter
                 if self
                     .entries
@@ -216,6 +240,9 @@ impl Options {
     /// siempre queda a la vista.
     pub fn lines(&self, width: u16, height: u16, th: &Theme) -> Vec<Line<'static>> {
         let inner = usize::from(width.saturating_sub(4));
+        if let Some(p) = &self.profile {
+            return p.lines(width, th);
+        }
         if let Some(m) = &self.models {
             return m.lines(width, height, th);
         }
@@ -312,6 +339,9 @@ impl Options {
 
     /// Las teclas, para el borde de abajo.
     pub fn hint(&self) -> String {
+        if let Some(p) = &self.profile {
+            return p.hint();
+        }
         if let Some(m) = &self.models {
             return m.hint();
         }
@@ -329,7 +359,7 @@ impl Options {
             )
         } else {
             format!(
-                " ↑↓ elige · ←→ cambia · {} escribe · m modelo{} · {} cierra ",
+                " ↑↓ elige · ←→ cambia · {} escribe · m modelo · p git{} · {} cierra ",
                 super::keys::ENTER,
                 if self.github.is_some() {
                     " · g GitHub"
