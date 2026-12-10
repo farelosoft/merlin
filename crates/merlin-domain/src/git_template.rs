@@ -810,7 +810,7 @@ mod tests {
     #[test]
     fn las_plantillas_listas_son_validas_y_dan_su_ejemplo() {
         for p in PRESETS {
-            let prof = p.profile().unwrap_or_else(|e| panic!("{}: {e}", p.id));
+            let prof = p.profile().expect(p.id);
             let ex = prof
                 .example_for(
                     "fabio",
@@ -818,7 +818,7 @@ mod tests {
                     "HU: configurar el perfil sin editar merlin.toml",
                     "tui",
                 )
-                .unwrap_or_else(|e| panic!("{}: {e}", p.id));
+                .expect(p.id);
             // Lo que muestra el ejemplo lo acepta el validador.
             let expected = Expected {
                 issue: Some(63),
