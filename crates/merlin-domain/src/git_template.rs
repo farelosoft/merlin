@@ -693,9 +693,165 @@ impl GitProfile {
     }
 }
 
+/// Una convención lista para elegir sin escribir nada (ADR-0015).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub about: &'static str,
+    pub branch: &'static str,
+    pub commit_title: &'static str,
+    pub pr_title: &'static str,
+}
+
+/// Las plantillas listas. La primera es la de merlin (la de fábrica).
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        id: "merlin",
+        name: "usuario/tipo/issue + Conventional Commits",
+        about: "la de merlin: quién, qué tipo de cambio y el issue en la rama; tipo, alcance e issue en los títulos",
+        branch: DEFAULT_BRANCH,
+        commit_title: DEFAULT_TITLE,
+        pr_title: DEFAULT_TITLE,
+    },
+    Preset {
+        id: "conventional",
+        name: "Conventional Commits sin usuario",
+        about: "rama tipo/issue-descripción; títulos `tipo(alcance): resumen`, el issue va en el cuerpo",
+        branch: "{type}/{issue}-{slug}",
+        commit_title: "{type}({scope}): {summary}",
+        pr_title: "{type}({scope}): {summary} (#{issue})",
+    },
+    Preset {
+        id: "simple",
+        name: "issue y resumen, sin tipos",
+        about: "rama issue-descripción; títulos con el resumen y el issue al final",
+        branch: "{issue}-{slug}",
+        commit_title: "{summary} (#{issue})",
+        pr_title: "{summary} (#{issue})",
+    },
+];
+
+/// Cómo quedan rama y títulos para un issue de ejemplo, para verlo antes
+/// de guardar una convención.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Example {
+    pub branch: String,
+    pub commit_title: String,
+    pub pr_title: String,
+}
+
+impl Preset {
+    pub fn by_id(id: &str) -> Option<&'static Preset> {
+        PRESETS.iter().find(|p| p.id == id)
+    }
+
+    /// El perfil de esta plantilla, con los tipos y el cuerpo de PR de
+    /// fábrica.
+    pub fn profile(&self) -> Result<GitProfile, ProfileError> {
+        GitProfile::new(
+            Enforce::Block,
+            DEFAULT_TYPES.iter().map(|t| (*t).to_owned()).collect(),
+            self.branch,
+            self.commit_title,
+            self.pr_title,
+            DEFAULT_PR_BODY.to_owned(),
+        )
+    }
+}
+
+impl GitProfile {
+    /// Rama y títulos para el issue `issue` de título `title`, con el
+    /// primer tipo de la lista, alcance `scope` y un resumen de muestra.
+    pub fn example_for(
+        &self,
+        user: &str,
+        issue: u64,
+        title: &str,
+        scope: &str,
+    ) -> Result<Example, TemplateError> {
+        let kind = self.types.first().cloned().unwrap_or_default();
+        let branch = self.branch_name(user, &kind, issue, title)?;
+        let vars = Vars {
+            user: Some(user.to_owned()),
+            kind: Some(kind),
+            issue: Some(issue),
+            slug: Some(slugify(title)),
+            scope: Some(scope.to_owned()),
+            summary: Some(summary_of(title)),
+        };
+        Ok(Example {
+            branch,
+            commit_title: self.commit_title.render(&vars)?,
+            pr_title: self.pr_title.render(&vars)?,
+        })
+    }
+}
+
+/// Un resumen de muestra a partir del título del issue: en minúscula y sin
+/// el prefijo de tipo de HU («HU: »).
+fn summary_of(title: &str) -> String {
+    let t = title
+        .split_once(": ")
+        .filter(|(head, _)| head.len() <= 12)
+        .map_or(title, |(_, rest)| rest)
+        .trim()
+        .trim_end_matches('.');
+    let mut c = t.chars();
+    c.next()
+        .map(|f| f.to_lowercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn las_plantillas_listas_son_validas_y_dan_su_ejemplo() {
+        for p in PRESETS {
+            let prof = p.profile().unwrap_or_else(|e| panic!("{}: {e}", p.id));
+            let ex = prof
+                .example_for(
+                    "fabio",
+                    63,
+                    "HU: configurar el perfil sin editar merlin.toml",
+                    "tui",
+                )
+                .unwrap_or_else(|e| panic!("{}: {e}", p.id));
+            // Lo que muestra el ejemplo lo acepta el validador.
+            let expected = Expected {
+                issue: Some(63),
+                user: Some("fabio"),
+            };
+            assert!(
+                prof.violations(Part::Branch, &ex.branch, expected)
+                    .is_empty(),
+                "{}: {ex:?}",
+                p.id
+            );
+            assert!(
+                prof.violations(Part::PrTitle, &ex.pr_title, expected)
+                    .is_empty(),
+                "{}: {ex:?}",
+                p.id
+            );
+        }
+        let ex = PRESETS[0].profile().ok().and_then(|p| {
+            p.example_for("fabio", 63, "HU: configurar el perfil", "tui")
+                .ok()
+        });
+        assert_eq!(
+            ex,
+            Some(Example {
+                branch: "fabio/feat/63-hu-configurar-el-perfil".into(),
+                commit_title: "feat(tui): configurar el perfil (#63)".into(),
+                pr_title: "feat(tui): configurar el perfil (#63)".into(),
+            })
+        );
+        assert_eq!(PRESETS[0].branch, GitProfile::default().branch.to_string());
+        assert!(Preset::by_id("simple").is_some() && Preset::by_id("nada").is_none());
+    }
 
     fn exp(issue: u64) -> Expected<'static> {
         Expected {
