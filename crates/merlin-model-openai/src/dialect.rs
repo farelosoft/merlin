@@ -66,6 +66,13 @@ pub struct Dialect {
     /// valores en segundos (`retry-after: 7`) o con unidad (`7.5s`, `250ms`).
     pub retry_headers: &'static [&'static str],
     pub quota: Option<QuotaHeaders>,
+    /// La cuota diaria vuelve a la medianoche UTC (OpenRouter `:free`).
+    pub quota_resets_at_utc_midnight: bool,
+    /// Manda `provider.data_collection: "deny"`: ningún proveedor que guarde
+    /// o entrene con los prompts (OpenRouter, ADR-0020 §5).
+    pub deny_data_collection: bool,
+    /// Solo los ids del catálogo con este final (`:free`); `None`, todos.
+    pub catalog_suffix: Option<&'static str>,
     /// Capacidades por familia de modelo.
     pub families: &'static [Family],
 }
@@ -119,6 +126,9 @@ pub const GENERIC: Dialect = Dialect {
         "x-ratelimit-reset-tokens",
     ],
     quota: None,
+    quota_resets_at_utc_midnight: false,
+    deny_data_collection: false,
+    catalog_suffix: None,
     families: &[],
 };
 
@@ -158,6 +168,9 @@ pub const GROQ: Dialect = Dialect {
         remaining: "x-ratelimit-remaining-requests",
         reset: "x-ratelimit-reset-requests",
     }),
+    quota_resets_at_utc_midnight: false,
+    deny_data_collection: false,
+    catalog_suffix: None,
     families: &[
         // gpt-oss razona siempre y manda `reasoning` sin pedirlo; no admite
         // `reasoning_format`.
@@ -185,8 +198,90 @@ pub const GROQ: Dialect = Dialect {
     ],
 };
 
+/// Cerebras: los mismos modelos abiertos en sus chips, con más cuota diaria
+/// (#146). Ids sin dueño (`gpt-oss-120b`, `qwen-3.8-27b`).
+pub const CEREBRAS: Dialect = Dialect {
+    id: "cerebras",
+    base_url: "https://api.cerebras.ai/v1",
+    keychain_service: "merlin-cerebras",
+    env_var: "CEREBRAS_API_KEY",
+    key_required: true,
+    stream_usage: true,
+    retry_headers: &[
+        "retry-after",
+        "x-ratelimit-reset-tokens-minute",
+        "x-ratelimit-reset-requests-minute",
+    ],
+    quota: Some(QuotaHeaders {
+        remaining: "x-ratelimit-remaining-requests-day",
+        reset: "x-ratelimit-reset-requests-day",
+    }),
+    quota_resets_at_utc_midnight: false,
+    deny_data_collection: false,
+    catalog_suffix: None,
+    families: &[
+        Family {
+            prefix: "gpt-oss",
+            caps: Capabilities {
+                ctx_window: 131_000,
+                max_output: 40_000,
+                ..GPT_OSS
+            },
+            effort: &["low", "medium", "high"],
+            parsed: false,
+        },
+        Family {
+            prefix: "qwen-3",
+            caps: Capabilities {
+                prompt_cache: true,
+                max_output: 40_960,
+                ..OPEN_131K
+            },
+            effort: &[],
+            parsed: true,
+        },
+    ],
+};
+
+/// OpenRouter: muchos modelos con una key; el catálogo muestra solo los
+/// `:free` (#147). Nunca a proveedores que guarden los prompts.
+pub const OPENROUTER: Dialect = Dialect {
+    id: "openrouter",
+    base_url: "https://openrouter.ai/api/v1",
+    keychain_service: "merlin-openrouter",
+    env_var: "OPENROUTER_API_KEY",
+    key_required: true,
+    stream_usage: true,
+    // `X-RateLimit-Reset` es una hora (ms Unix), no una espera.
+    retry_headers: &["retry-after"],
+    quota: None,
+    quota_resets_at_utc_midnight: true,
+    deny_data_collection: true,
+    catalog_suffix: Some(":free"),
+    families: &[
+        Family {
+            prefix: "google/gemma-4",
+            caps: Capabilities {
+                ctx_window: 262_144,
+                ..OPEN_131K
+            },
+            effort: &[],
+            parsed: false,
+        },
+        Family {
+            prefix: "nvidia/nemotron-3",
+            caps: Capabilities {
+                ctx_window: 1_000_000,
+                ..OPEN_131K
+            },
+            effort: &[],
+            parsed: false,
+        },
+    ],
+};
+
 /// Todos los dialectos conocidos.
-pub const DIALECTS: &[&Dialect] = &[&GENERIC, &GROQ];
+pub const DIALECTS: &[&Dialect] = &[&GENERIC, &GROQ, &CEREBRAS, &OPENROUTER];
 
 impl Dialect {
     /// Capacidades del modelo y si estaba en la tabla. Si no estaba, valores

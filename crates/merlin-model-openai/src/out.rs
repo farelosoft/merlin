@@ -18,9 +18,17 @@ pub(crate) struct Request<'a> {
     pub reasoning_effort: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_format: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderPrefs>,
     pub stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream_options: Option<StreamOptions>,
+}
+
+/// Preferencias de ruteo de OpenRouter.
+#[derive(Debug, Serialize)]
+pub(crate) struct ProviderPrefs {
+    pub data_collection: &'static str,
 }
 
 #[derive(Debug, Serialize)]

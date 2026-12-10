@@ -168,9 +168,21 @@ impl Job {
             .into_reader()
             .take(MAX_ERROR_BODY)
             .read_to_string(&mut text);
+        let err = ApiError::from_body(&text);
+        // «per day» / «per-day»: la cuota del día, no la del minuto.
+        let daily = status == 429 && {
+            let m = err.message.to_ascii_lowercase();
+            m.contains("per day") || m.contains("per-day")
+        };
         match quota_until {
             Some(until_ms) => PortError::QuotaExhausted { until_ms },
-            None => from_http(id, status, &ApiError::from_body(&text), retry),
+            None if daily => PortError::QuotaExhausted {
+                until_ms: self
+                    .dialect
+                    .quota_resets_at_utc_midnight
+                    .then(|| next_utc_midnight(now_ms())),
+            },
+            None => from_http(id, status, &err, retry),
         }
     }
 
@@ -200,11 +212,25 @@ impl Job {
             .data
             .into_iter()
             .filter_map(|m| {
-                let ctx = m.context_window.or(m.context_length);
-                (m.active.unwrap_or(true) && is_chat(&m.id, ctx)).then(|| ModelInfo {
-                    id: m.id,
-                    owner: m.owned_by.filter(|o| !o.is_empty()),
-                    ctx_window: ctx,
+                let known = self.dialect.capabilities(&m.id);
+                let ctx = m
+                    .context_window
+                    .or(m.context_length)
+                    .or(known.1.then_some(known.0.ctx_window));
+                let tools = m
+                    .supported_parameters
+                    .as_ref()
+                    .is_none_or(|p| p.iter().any(|x| x == "tools"));
+                let wanted = self
+                    .dialect
+                    .catalog_suffix
+                    .is_none_or(|s| m.id.ends_with(s));
+                (m.active.unwrap_or(true) && tools && wanted && is_chat(&m.id, ctx)).then(|| {
+                    ModelInfo {
+                        id: m.id,
+                        owner: m.owned_by.filter(|o| !o.is_empty()),
+                        ctx_window: ctx,
+                    }
                 })
             })
             .collect();
@@ -274,6 +300,15 @@ struct WireModel {
     context_length: Option<u32>,
     #[serde(default)]
     active: Option<bool>,
+    /// OpenRouter: sin `tools` no sirve para el agente.
+    #[serde(default)]
+    supported_parameters: Option<Vec<String>>,
+}
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+fn next_utc_midnight(now_ms: u64) -> u64 {
+    (now_ms / DAY_MS + 1) * DAY_MS
 }
 
 fn now_ms() -> u64 {

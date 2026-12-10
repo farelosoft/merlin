@@ -24,6 +24,8 @@ mod stream;
 mod transport;
 mod wire;
 
-pub use dialect::{DIALECTS, Dialect, GENERIC, GROQ, MIN_CTX, is_chat, split_model};
+pub use dialect::{
+    CEREBRAS, DIALECTS, Dialect, GENERIC, GROQ, MIN_CTX, OPENROUTER, is_chat, split_model,
+};
 pub use key::ApiKey;
 pub use transport::OpenAiModel;

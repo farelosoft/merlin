@@ -2,7 +2,7 @@
 
 use crate::dialect::Dialect;
 use crate::out::{
-    CallOut, DeclOut, FunctionOut, MessageOut, Request, StreamOptions, Text, ToolOut,
+    CallOut, DeclOut, FunctionOut, MessageOut, ProviderPrefs, Request, StreamOptions, Text, ToolOut,
 };
 use merlin_ports::{Content, ModelRequest, PortError, Role};
 use serde_json::value::RawValue;
@@ -130,6 +130,9 @@ pub(crate) fn build<'a>(
         max_tokens: req.max_tokens,
         reasoning_effort: family.and_then(|f| f.effort_for(req.thinking_tokens)),
         reasoning_format: family.filter(|f| f.parsed).map(|_| "parsed"),
+        provider: d.deny_data_collection.then_some(ProviderPrefs {
+            data_collection: "deny",
+        }),
         stream: true,
         stream_options: d.stream_usage.then_some(StreamOptions {
             include_usage: true,

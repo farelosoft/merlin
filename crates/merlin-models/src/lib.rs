@@ -18,7 +18,7 @@ use merlin_ports::{
 };
 
 /// Proveedores con adaptador, en el orden en que se muestran.
-pub const PROVIDERS: &[&str] = &["gemini", "groq", "openai"];
+pub const PROVIDERS: &[&str] = &["gemini", "groq", "cerebras", "openrouter", "openai"];
 
 /// Un adaptador cualquiera de los que tiene merlin.
 #[derive(Debug)]
