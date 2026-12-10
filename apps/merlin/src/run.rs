@@ -29,6 +29,22 @@ pub fn default_model(store: &SqliteStore) -> String {
         .unwrap_or_else(|| merlin_models::DEFAULT_MODEL.to_owned())
 }
 
+/// Los respaldos de `model.fallback` (#150) que se pueden armar.
+fn fallback(store: &SqliteStore) -> Vec<(String, AnyModel)> {
+    use merlin_ports::ConfigStore;
+    let pairs = pollster::block_on(store.config()).unwrap_or_default();
+    let value = pairs
+        .iter()
+        .find(|(k, _)| k == merlin_domain::settings::MODEL_FALLBACK)
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_default();
+    merlin_domain::settings::fallback_list(value)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|spec| AnyModel::for_spec(&spec).ok().map(|m| (spec, m)))
+        .collect()
+}
+
 pub fn run(opts: RunOpts) -> Result<ExitCode> {
     let workspace = match opts.workspace {
         Some(w) => w,
@@ -105,7 +121,8 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
             ..AgentConfig::default()
         },
         &mut term,
-    ))?;
+    ))?
+    .with_fallback(fallback(&store));
     for ev in start.iter().flat_map(merlin_core::IssueStart::events) {
         pollster::block_on(agent.record(ev, &mut term))?;
     }
