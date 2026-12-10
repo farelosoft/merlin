@@ -115,3 +115,14 @@ fn ida_y_vuelta_con_tools_paralelas_y_firmas() {
         StopReason::EndTurn | StopReason::ToolUse
     ));
 }
+
+#[test]
+#[ignore = "contra la API real"]
+fn catalogo_real() {
+    let (m, _) = setup();
+    let list = block_on(m.list_models()).expect("catálogo");
+    for i in &list {
+        eprintln!("{} · {:?}", i.id, i.ctx_window);
+    }
+    assert!(list.iter().any(|i| i.id.starts_with("gemini-")));
+}
