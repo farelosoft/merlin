@@ -6,6 +6,7 @@
 //! en el daemon aparece sola. Sin `kind` (daemon viejo) solo se escribe.
 
 use super::github::{self, Github};
+use super::models::{self, Models};
 use super::render::wrap;
 use super::theme::{Role, Theme};
 use merlin_domain::settings;
@@ -29,6 +30,10 @@ pub enum Out {
     },
     /// Algo para el hilo de GitHub (llavero, red).
     Github(github::Op),
+    /// Pedir el catálogo de modelos al daemon (responde `Models`).
+    ListModels {
+        refresh: bool,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -48,6 +53,9 @@ pub struct Options {
     /// La cuenta de GitHub (`g` abre su sección).
     pub github: Option<Github>,
     github_open: bool,
+    /// La lista de modelos, abierta (`m`, o `Enter` en el modelo por
+    /// defecto).
+    pub models: Option<Models>,
 }
 
 impl Options {
@@ -78,6 +86,40 @@ impl Options {
     }
 
     pub fn on_key(&mut self, code: KeyCode) -> Out {
+        self.on_key_mod(code, false)
+    }
+
+    /// Como [`Self::on_key`], sabiendo si se tiene `⌃` (la lista de modelos
+    /// usa `⌃R`).
+    pub fn on_key_mod(&mut self, code: KeyCode, ctrl: bool) -> Out {
+        if let Some(m) = &mut self.models {
+            return match m.on_key(code, ctrl) {
+                models::Out::Nothing => Out::Nothing,
+                models::Out::Back => {
+                    self.models = None;
+                    Out::Nothing
+                }
+                models::Out::Refresh => Out::ListModels { refresh: true },
+                models::Out::Choose(spec) => {
+                    self.models = None;
+                    match self
+                        .entries
+                        .iter()
+                        .position(|e| e.key == settings::MODEL_DEFAULT)
+                    {
+                        Some(i) => {
+                            self.cursor = i;
+                            self.set(spec)
+                        }
+                        // Daemon sin la opción: igual se pide guardarla.
+                        None => Out::Set {
+                            key: settings::MODEL_DEFAULT.into(),
+                            value: spec,
+                        },
+                    }
+                }
+            };
+        }
         if self.github_open
             && let Some(g) = &mut self.github
         {
@@ -115,6 +157,15 @@ impl Options {
         match code {
             KeyCode::Esc => return Out::Close,
             KeyCode::Char('g') if self.github.is_some() => self.github_open = true,
+            KeyCode::Char('m') => return self.open_models(),
+            KeyCode::Enter
+                if self
+                    .entries
+                    .get(self.cursor)
+                    .is_some_and(|e| e.key == settings::MODEL_DEFAULT) =>
+            {
+                return self.open_models();
+            }
             KeyCode::Up => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Down => self.cursor = (self.cursor + 1).min(n.saturating_sub(1)),
             KeyCode::Left | KeyCode::Right => {
@@ -140,6 +191,11 @@ impl Options {
         Out::Nothing
     }
 
+    fn open_models(&mut self) -> Out {
+        self.models = Some(Models::loading());
+        Out::ListModels { refresh: false }
+    }
+
     /// Cambia el valor a la vista de una vez (sin esperar al daemon) y pide
     /// guardarlo. Si el daemon lo rechaza, la TUI vuelve a pedir la
     /// configuración y se ve el valor de antes.
@@ -160,6 +216,9 @@ impl Options {
     /// siempre queda a la vista.
     pub fn lines(&self, width: u16, height: u16, th: &Theme) -> Vec<Line<'static>> {
         let inner = usize::from(width.saturating_sub(4));
+        if let Some(m) = &self.models {
+            return m.lines(width, height, th);
+        }
         if self.github_open
             && let Some(g) = &self.github
         {
@@ -253,6 +312,9 @@ impl Options {
 
     /// Las teclas, para el borde de abajo.
     pub fn hint(&self) -> String {
+        if let Some(m) = &self.models {
+            return m.hint();
+        }
         if self.github_open
             && let Some(g) = &self.github
         {
@@ -267,7 +329,7 @@ impl Options {
             )
         } else {
             format!(
-                " ↑↓ elige · ←→ cambia · {} escribe{} · {} cierra ",
+                " ↑↓ elige · ←→ cambia · {} escribe · m modelo{} · {} cierra ",
                 super::keys::ENTER,
                 if self.github.is_some() {
                     " · g GitHub"

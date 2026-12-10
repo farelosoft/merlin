@@ -23,6 +23,7 @@ pub mod github;
 mod keys;
 mod kitty;
 mod manolo;
+mod models;
 mod options;
 mod panel;
 mod phrases;

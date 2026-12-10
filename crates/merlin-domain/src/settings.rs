@@ -166,11 +166,6 @@ pub const WORK_WINDOW_RANGE: std::ops::RangeInclusive<u32> = 8_000..=10_000_000;
 /// Claves que existen, con su valor por defecto y su descripción.
 pub const KEYS: &[(&str, &str, &str)] = &[
     (
-        MODEL_DEFAULT,
-        "",
-        "modelo de las sesiones nuevas (proveedor/modelo; vacío: $MERLIN_MODEL o gemini/gemini-4-hydrogen); elígelo con `merlin model`",
-    ),
-    (
         MAX_AGENTS,
         "3",
         "agentes trabajando a la vez (1 a 32); los turnos de más esperan su lugar",
@@ -194,6 +189,11 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         TUI_MANOLO,
         "auto",
         "cómo se dibuja Manolo: auto (según la terminal), graficos, bloques o apagado (solo la piedra)",
+    ),
+    (
+        MODEL_DEFAULT,
+        "",
+        "modelo de las sesiones nuevas (proveedor/modelo; vacío: $MERLIN_MODEL o gemini/gemini-4-hydrogen); elígelo con `merlin model`",
     ),
     (
         MELBA_AUTO_LOW,
