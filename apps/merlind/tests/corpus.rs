@@ -4,12 +4,14 @@
 //!
 //! - `los_fixtures_arman_su_repo_y_el_bug_cae_en_el_diff` corre siempre: cada
 //!   fixture arma su repo y la línea esperada está en el cambio.
-//! - `corpus_con_modelo_real` corre con `--ignored` y la key de Gemini: lanza
+//! - `corpus_con_modelo_real` corre con `--ignored` y la key del proveedor
+//!   de `MERLIN_MODEL` (por defecto Gemini): lanza
 //!   a Melba sobre cada fixture 3 veces y reporta aciertos, línea, costo y
 //!   pasos. Criterio: el bug a ±2 líneas en al menos 2 de 3 corridas.
 //!
 //! ```sh
-//! cargo test --release -p merlind --test corpus -- --ignored --nocapture
+//! MERLIN_MODEL=cerebras/gpt-oss-120b \
+//!   cargo test --release -p merlind --test corpus -- --ignored --nocapture
 //! ```
 //!
 //! `MELBA_CORPUS_RUNS` cambia las corridas; `MELBA_CORPUS_ONLY` filtra por
@@ -22,7 +24,7 @@ use merlin_domain::{SessionId, Usage};
 use merlin_protocol::wire::{ClientMsg, SOCKET_FILE, ServerMsg};
 use merlin_protocol::{Event, FindingFlag, Verdict};
 use merlin_store::SqliteStore;
-use merlind::{Backend, GeminiBackend, Limits};
+use merlind::{Backend, Limits, NativeBackend};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -192,7 +194,7 @@ impl Real {
             rt.block_on(merlind::serve(
                 listener,
                 store,
-                GeminiBackend,
+                NativeBackend,
                 Limits::default(),
                 async {
                     let _ = stopped.await;
@@ -318,14 +320,14 @@ fn run_once(d: &Real, f: &Fixture, ws: &Path) -> Run {
 }
 
 #[test]
-#[ignore = "modelo real: corre con --ignored y la key de Gemini en el llavero"]
+#[ignore = "modelo real: corre con --ignored y la key del proveedor de MERLIN_MODEL en el llavero"]
 fn corpus_con_modelo_real() {
     let runs: usize = std::env::var("MELBA_CORPUS_RUNS")
         .ok()
         .and_then(|n| n.parse().ok())
         .unwrap_or(3);
     let only = std::env::var("MELBA_CORPUS_ONLY").ok();
-    let model = GeminiBackend.default_model();
+    let model = NativeBackend.default_model();
     let d = Real::start();
     let mut table = vec![
         format!("Modelo `{model}`, {runs} corridas por fixture, margen ±{MARGEN} líneas."),
