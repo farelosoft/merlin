@@ -180,3 +180,7 @@ La política que dejó abierta la sección 6:
 - **Todo agotado.** El turno falla con el modelo que vuelve primero y en cuánto. No es una pausa formal: el siguiente mensaje prueba de nuevo.
 - **Registro.** Evento `ModelSwitched { from, to, reason, until }`; desde el primer cambio, `ModelResponded` lleva `provider` y `model`, y `usage_events` (migración v9) guarda quién respondió cada paso para separar el costo.
 - **Firmas de Gemini.** Al volver a Gemini, las llamadas de otro proveedor no traen firma y Gemini las rechaza: el adaptador pone en la primera la firma de paso que documenta Google (`skip_thought_signature_validator`).
+
+## Enmienda 3 (2026-12-10): firmas selladas (#148)
+
+`Content.signature` guarda la firma con el id del proveedor delante (`gemini:…`), con `merlin_ports::seal` al recibirla y `unseal` al mandarla: cada adaptador reenvía solo las suyas. Una firma sin sello es de una sesión anterior y se toma como de Gemini (las firmas de Gemini son base64 y nunca llevan `:`). Chat Completions no recibe firmas, así que el adaptador OpenAI no reenvía ninguna; si un dialecto llega a devolverlas (razonamiento cifrado de OpenRouter), las sella con su id. Gemini, ante un paso con llamadas sin firma propia, pone la firma de paso de la enmienda 2.

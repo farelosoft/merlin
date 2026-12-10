@@ -280,7 +280,8 @@ mod tests {
                             id: "c1".into(),
                             name: "fs.read".into(),
                             input_json: r#"{"path":"a.txt"}"#.into(),
-                            signature: Some("gemini".into()),
+                            // Firma de otro proveedor (#148): no se reenvía.
+                            signature: Some("gemini:SIG".into()),
                         },
                         Content::ToolUse {
                             id: "c2".into(),
