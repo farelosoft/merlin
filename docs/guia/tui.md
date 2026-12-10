@@ -147,9 +147,22 @@ tools, se para atento cuando te espera, se come los bugs que encuentra Melba,
 salta cuando los checks pasan y se enrolla si el turno falla.
 
 - **Entero** aparece arriba del panel lateral y a la derecha del Inicio, si la
-  terminal tiene al menos 100 columnas y 30 filas. Se dibuja con medios bloques
-  (`▀`, dos píxeles por carácter), así que se ve en cualquier terminal con
-  color; las partes sin dibujo llevan el fondo del tema.
+  terminal tiene al menos 100 columnas y 30 filas. Se dibuja de una de dos
+  formas:
+  - **Gráficos**: el arte real, en Kitty, Ghostty o WezTerm (protocolo
+    gráfico Kitty). La imagen se manda una vez y cada cuadro solo dice qué
+    parte mostrar; al salir de la TUI se borra.
+  - **Medios bloques** (`▀`, dos píxeles por carácter): en cualquier terminal
+    con color, como Terminal.app o dentro de tmux. Las partes sin dibujo
+    llevan el fondo del tema.
+
+  Con `auto` (el valor por defecto) la TUI le pregunta a la terminal al
+  arrancar, esperando como mucho 50 ms, y mira `TERM`, `TERM_PROGRAM` y
+  `TMUX`: dentro de tmux usa medios bloques, porque tmux no deja pasar las
+  imágenes. Si se equivoca, fíjalo con
+  `merlin config set tui.manolo graficos` (o `bloques`, o `apagado` para ver
+  solo la piedra); también desde el panel de configuración, y se aplica en
+  vivo.
 - **Solo la piedra** de su sombrero, en la línea de estado, con menos lugar o
   sin color. Va siempre, también en el modo simple.
 - **Lo que cuesta:** se redibuja a 10 cuadros por segundo despierto y a 2

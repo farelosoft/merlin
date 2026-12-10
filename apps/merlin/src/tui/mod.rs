@@ -16,9 +16,11 @@
 //! replay; nada se pierde ni se repite.
 
 mod app;
+mod detect;
 mod editor;
 pub mod github;
 mod keys;
+mod kitty;
 mod manolo;
 mod options;
 mod panel;
@@ -44,6 +46,15 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
+
+/// Alto de una celda de la terminal sobre su ancho, si la terminal informa
+/// su tamaño en píxeles.
+fn cell_ratio() -> Option<f64> {
+    let w = ratatui::crossterm::terminal::window_size().ok()?;
+    (w.width > 0 && w.height > 0 && w.columns > 0 && w.rows > 0).then(|| {
+        (f64::from(w.height) / f64::from(w.rows)) / (f64::from(w.width) / f64::from(w.columns))
+    })
+}
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -99,23 +110,34 @@ pub fn tui(opts: TuiOpts) -> Result<ExitCode> {
         }
     };
     let settings = settings(&mut client);
-    // Solo la TUI pregunta el fondo a la terminal, y solo con `auto`.
-    let dark = theme::resolve(settings.theme, theme::ask_terminal);
+    let depth = theme::Depth::from_env(
+        std::env::var("NO_COLOR").ok().as_deref(),
+        std::env::var("COLORTERM").ok().as_deref(),
+    );
+    // Solo la TUI le pregunta a la terminal, una vez y solo lo que hace
+    // falta: el fondo con el tema `auto`, el protocolo Kitty con Manolo
+    // `auto` en una terminal que puede tenerlo.
+    let env = detect::Env::from_process(depth != theme::Depth::None);
+    let reply = detect::ask(
+        settings.theme == merlin_domain::settings::ThemeChoice::Auto,
+        settings.manolo == merlin_domain::settings::ManoloMode::Auto && env.may_have_kitty(),
+    );
+    let dark = theme::resolve(settings.theme, || reply.dark);
     // Para pasar a `auto` desde el panel sin volver a preguntarle a la
     // terminal (su respuesta se mezclaría con el teclado).
     let auto_dark = match settings.theme {
         merlin_domain::settings::ThemeChoice::Auto => dark,
         _ => theme::colorfgbg(std::env::var("COLORFGBG").ok().as_deref()).unwrap_or(true),
     };
-    let depth = theme::Depth::from_env(
-        std::env::var("NO_COLOR").ok().as_deref(),
-        std::env::var("COLORTERM").ok().as_deref(),
-    );
     let attached = attach(client, session, Offset(0))?;
     let mut app = App::new(session);
     app.theme = theme::Theme::new(dark, depth);
     app.detail = settings.detail;
     app.auto_dark = auto_dark;
+    app.manolo_mode = settings.manolo;
+    // Pasar a `auto` desde el panel usa la respuesta de ahora; sin
+    // preguntar por Kitty (otro modo pedido), `auto` queda en bloques.
+    app.auto_manolo = detect::auto(&env, reply.kitty);
     app.tip = first_time(&config::merlin_dir()?);
     run(app, attached, connector)?;
     Ok(ExitCode::SUCCESS)
@@ -260,10 +282,13 @@ fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
     });
 
     let mut terminal = ratatui::try_init().context("abriendo la terminal")?;
+    let mut kitty = kitty::Kitty::new(cell_ratio());
+    let mut out = std::io::stdout();
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     let res = (|| -> Result<()> {
         app.tick(now_ms());
         terminal.draw(|f| app.draw(f))?;
+        kitty::Kitty::write_to(&kitty.sync(app.manolo_spot()), &mut out)?;
         loop {
             // Con un turno en curso se redibuja seguido para que avancen el
             // indicador y los relojes; con Manolo a la vista, a su ritmo; si
@@ -309,6 +334,11 @@ fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
                         app.on_paste(&s);
                         None
                     }
+                    Input::Term(Event::Resize(..)) => {
+                        // ratatui borra la pantalla al cambiar de tamaño.
+                        kitty.forget_placement();
+                        None
+                    }
                     Input::Term(_) => None,
                     Input::Github(o) => {
                         app.on_github(o);
@@ -335,8 +365,11 @@ fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
             }
             app.tick(now_ms());
             terminal.draw(|f| app.draw(f))?;
+            kitty::Kitty::write_to(&kitty.sync(app.manolo_spot()), &mut out)?;
         }
     })();
+    // Al salir no quedan imágenes de Manolo en la terminal.
+    let _ = kitty::Kitty::write_to(&kitty.close(), &mut out);
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     // Salir no cancela nada: el turno sigue en el daemon.
