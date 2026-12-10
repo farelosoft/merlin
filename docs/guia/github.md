@@ -35,6 +35,15 @@ Antes de guardarlo, merlin le pregunta a GitHub de quién es el token y te
 lo muestra (`GitHub conectado como …`). Un token que GitHub rechaza no se
 guarda.
 
+### Desde la TUI
+
+En la TUI, `ctrl-o` abre la configuración; arriba dice con qué cuenta está
+conectado GitHub. `g` abre la sección de GitHub, con los mismos dos caminos:
+`Enter` importa el token de `gh` (si tiene sesión) y `p` pega uno. El token
+pegado se ve como puntos, se comprueba con GitHub y se guarda en el
+llavero; no pasa por el daemon ni por la base de datos. `Esc` vuelve a la
+lista. Para borrar el token, `merlin github forget`.
+
 Para scripts: `merlin github connect --from-gh` (sin preguntar) o
 `… --stdin` (lee el token de la entrada estándar).
 

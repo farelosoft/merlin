@@ -179,8 +179,9 @@ impl GeminiBackend {
     async fn github_source(
         workspace: &Path,
     ) -> Result<IssueSource<GitHub, GitTree<NativeSandbox>>, String> {
-        let gh = GitHub::connect()
-            .map_err(|e| format!("{e}. Conecta tu cuenta con `merlin github connect`"))?;
+        let gh = GitHub::connect().map_err(|e| {
+            format!("{e}. Conecta tu cuenta con `merlin github connect` o en la TUI con ⌃O y g")
+        })?;
         let user = gh
             .account()
             .await

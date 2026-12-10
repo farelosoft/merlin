@@ -50,6 +50,7 @@ Sin salir de la TUI, `⌃O` (`ctrl-o` en Linux) abre el panel:
 | `work-window` | `200000` | Tokens de contexto que usa merlin como máximo, aunque el modelo acepte más (de 8000 a 10000000). |
 | `theme` | `auto` | Colores de la TUI: `auto` (según el fondo de tu terminal), `oscuro` o `claro`. Ver [tui.md](tui.md#colores-y-tema). |
 | `tui-detail` | `simple` | Cómo cuenta la TUI lo que hace merlin: `simple` (frases en español) o `detallado` (nombre de la tool, argumentos y comando). |
+| `tui.manolo` | `auto` | Cómo se dibuja Manolo entero: `auto` (la TUI le pregunta a la terminal al arrancar), `graficos` (protocolo Kitty: Kitty, Ghostty, WezTerm), `bloques` (medios bloques, cualquier terminal con color) o `apagado` (solo la piedra). Ver [tui.md](tui.md#manolo-el-estado-de-un-vistazo). |
 
 ## `max-agents`: cuántos agentes a la vez
 

@@ -3,6 +3,7 @@ import json, math, random, re, subprocess, os
 import numpy as np
 from PIL import Image
 import real3 as R
+import terminal
 import costume as C
 from real3 import f, bez, poly_d, lattice, pip, K, INK
 
@@ -178,4 +179,5 @@ overlays = {"duerme": ["zzz"], "escarba": ["tierra"], "come": ["hormigas"], "cel
             "caricia": ["corazones"], "atento": ["pregunta"], "bloqueo": ["alerta"]}
 json.dump({"cell": {"w": CW, "h": CH}, "cols": COLS, "foot": round((GROUND - VB_Y)*SCALE), "scale": SCALE, "box": box}, open("box.json", "w"), indent=1)
 json.dump({"scenes": scenes, "overlays": overlays}, open("scenes.json", "w"), indent=1)
+terminal.generar(sheet, json.load(open("box.json")), ".")
 print(len(FRAMES), "cuadros", sheet.size, os.path.getsize("manolo-sheet.webp")//1024, "KB webp", os.path.getsize("manolo-sheet.png")//1024, "KB png")

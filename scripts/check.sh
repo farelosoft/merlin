@@ -15,6 +15,12 @@ if [ "${1:-}" = "--if-rust" ]; then
   fi
 fi
 
+# Desde un hook (pre-push), git exporta GIT_DIR y compañía; en un worktree
+# apunta al repo real. Los tests que crean repos temporales los heredarían
+# y harían commits, ramas y `core.bare` en el repo de verdad.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+
 step() { printf '\n== %s\n' "$*"; "$@"; }
 step cargo fmt --all --check
 step cargo clippy --workspace --all-targets --quiet -- -D warnings

@@ -8,7 +8,6 @@
 
 use merlin_domain::settings::ThemeChoice;
 use ratatui::style::{Color, Modifier, Style};
-use std::time::Duration;
 
 /// Lo que significa un color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,7 +145,7 @@ impl Theme {
         }
     }
 
-    fn colored(&self) -> bool {
+    pub fn colored(&self) -> bool {
         self.depth != Depth::None
     }
 
@@ -189,6 +188,26 @@ impl Theme {
             return Color::Reset;
         }
         self.text[r as usize]
+    }
+
+    /// Texto de un color fijo (la piedra de Manolo), según lo que pinte la
+    /// terminal.
+    pub fn rgb(&self, [r, g, b]: [u8; 3]) -> Style {
+        match self.depth {
+            Depth::True => Style::new().fg(Color::Rgb(r, g, b)),
+            Depth::Ansi256 => Style::new().fg(Color::Indexed(ansi256((r, g, b)))),
+            Depth::None => Style::new(),
+        }
+    }
+
+    /// Un color fijo (el arte de Manolo) según lo que pinte la terminal.
+    pub fn paint(&self, [r, g, b]: [u8; 3]) -> Color {
+        color((r, g, b), self.depth)
+    }
+
+    /// El fondo del tema: los píxeles transparentes de Manolo.
+    pub fn bg(&self) -> Color {
+        self.bg
     }
 
     /// Texto secundario.
@@ -292,51 +311,6 @@ pub fn osc11_dark(reply: &str) -> Option<bool> {
     });
     let (r, g, b) = (parts.next()??, parts.next()??, parts.next()??);
     Some(0.2126 * r + 0.7152 * g + 0.0722 * b < 0.5)
-}
-
-/// Cuánto se espera la respuesta de la terminal.
-pub const ASK_WAIT: Duration = Duration::from_millis(100);
-
-/// Pregunta el fondo a la terminal (OSC 11) y espera como mucho
-/// [`ASK_WAIT`]. `None` si no es una terminal o no respondió.
-pub fn ask_terminal() -> Option<bool> {
-    use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    use std::io::{IsTerminal, Write};
-    use std::time::Instant;
-
-    let stdin = std::io::stdin();
-    if !stdin.is_terminal() || !std::io::stdout().is_terminal() {
-        return None;
-    }
-    enable_raw_mode().ok()?;
-    let reply = (|| {
-        let mut out = std::io::stdout();
-        out.write_all(b"\x1b]11;?\x1b\\").ok()?;
-        out.flush().ok()?;
-        let start = Instant::now();
-        let mut got = Vec::new();
-        loop {
-            let left = ASK_WAIT.checked_sub(start.elapsed())?;
-            let ts = Timespec::try_from(left).ok()?;
-            let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
-            if poll(&mut fds, Some(&ts)).ok()? == 0 {
-                return None;
-            }
-            let mut buf = [0u8; 64];
-            let n = rustix::io::read(&stdin, &mut buf).ok()?;
-            if n == 0 {
-                return None;
-            }
-            got.extend_from_slice(buf.get(..n)?);
-            // Termina en BEL o en ST (ESC \).
-            if got.ends_with(b"\x07") || got.ends_with(b"\x1b\\") {
-                return Some(String::from_utf8_lossy(&got).into_owned());
-            }
-        }
-    })();
-    let _ = disable_raw_mode();
-    osc11_dark(&reply?)
 }
 
 /// Contraste WCAG entre dos colores.

@@ -9,6 +9,16 @@ Motor de animación de **Manolo**, el armadillo mago de merlin. Puro y determini
 
 Cambiar el arte (ilustración, renders 3D) = reemplazar la hoja respetando celdas y `box.json`. El código no cambia.
 
+### Recursos para la terminal (ADR-0022)
+La hoja grande es para la web y no entra en el binario. La TUI embebe dos recursos derivados de ella, con las mismas celdas (módulo `term`):
+- `assets/manolo-term.png`: hoja chica, celdas de 160×113 px, PNG con paleta y alfa. Va tal cual al protocolo gráfico Kitty; merlin no la decodifica.
+- `assets/manolo-blocks.rgba`: por celda, 24×24 px en RGBA crudo (24 columnas × 12 filas con `▀`). Todas las celdas usan el mismo recorte, apoyado abajo, para que Manolo no baile; el alfa es 0 (fondo del tema) o 255.
+
+Juntos pesan ~110 KB (límite 300 KB, con test). `sprites.py` los genera al final; para regenerarlos solos desde la hoja ya hecha:
+```sh
+uv run --no-project --with pillow python crates/manolo-core/tools/terminal.py
+```
+
 ## Uso
 ```rust
 use manolo_core::{Engine, Library, Signal};
@@ -50,4 +60,4 @@ El llenado de la piedra es la fracción de contexto usado que pasa el host. Cuan
 Regenerar el arte: `cd tools && python3 sprites.py` (necesita `numpy`, `Pillow` y Node con Playwright para renderizar los SVG).
 
 ## Tests
-`cargo test` → 17 tests (transiciones, dt, fundido, validación de JSON, piedra, reloj de fase continuo).
+`cargo test` → 20 tests (transiciones, dt, fundido, validación de JSON, piedra, reloj de fase continuo, recursos de terminal con las celdas de `box.json`).

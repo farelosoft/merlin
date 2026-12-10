@@ -673,6 +673,7 @@ name = "merlin"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "manolo-core",
  "merlin-client",
  "merlin-core",
  "merlin-domain",

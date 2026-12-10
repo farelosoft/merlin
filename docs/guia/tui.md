@@ -139,6 +139,41 @@ guardada (`merlin config set tui-detail simple|detallado`).
 - Si el daemon responde con un error, el aviso aparece en rojo en el borde de
   la caja de texto.
 
+## Manolo, el estado de un vistazo
+
+Manolo, el armadillo mago de merlin, muestra con lo que hace qué está pasando
+(ADR-0022): duerme hecho bola cuando no hay nada (con sus «z»), escarba mientras corren
+tools, se para atento cuando te espera, se come los bugs que encuentra Melba,
+salta cuando los checks pasan y se enrolla si el turno falla.
+
+- **Entero** aparece arriba del panel lateral y a la derecha del Inicio, si la
+  terminal tiene al menos 100 columnas y 30 filas. Se dibuja de una de dos
+  formas:
+  - **Gráficos**: el arte real, en Kitty, Ghostty o WezTerm (protocolo
+    gráfico Kitty). La imagen se manda una vez y cada cuadro solo dice qué
+    parte mostrar; al salir de la TUI se borra.
+  - **Medios bloques** (`▀`, dos píxeles por carácter): en cualquier terminal
+    con color, como Terminal.app o dentro de tmux. Las partes sin dibujo
+    llevan el fondo del tema.
+
+  Con `auto` (el valor por defecto) la TUI le pregunta a la terminal al
+  arrancar, esperando como mucho 50 ms, y mira `TERM`, `TERM_PROGRAM` y
+  `TMUX`: dentro de tmux usa medios bloques, porque tmux no deja pasar las
+  imágenes. Si se equivoca, fíjalo con
+  `merlin config set tui.manolo graficos` (o `bloques`, o `apagado` para ver
+  solo la piedra); también desde el panel de configuración, y se aplica en
+  vivo.
+- **Probarlo sin modelo:** `merlin manolo` lo abre solo, en tu terminal, sin
+  daemon ni tokens. Cada tecla le manda una señal (`t` trabaja, `a` pide
+  aprobación, `b` Melba encuentra un bug, `c` checks en verde, `x` falla el
+  turno…) y arriba dice con qué nivel se dibuja. `merlin manolo bloques` o
+  `merlin manolo graficos` fuerzan uno.
+- **Solo la piedra** de su sombrero, en la línea de estado, con menos lugar o
+  sin color. Va siempre, también en el modo simple.
+- **Lo que cuesta:** se redibuja a 10 cuadros por segundo despierto y a 2
+  dormido, y solo mientras se ve; con el panel cerrado y fuera del Inicio no
+  hay temporizador. Con Manolo dormido la TUI usa menos del 1 % de CPU.
+
 ## La línea de estado
 
 La última línea siempre dice qué pasa y cuánto cuesta. Se arma solo con los
@@ -146,6 +181,7 @@ eventos de la sesión, así que al reabrir una sesión se ve igual.
 
 | Parte | Qué dice |
 | --- | --- |
+| Piedra de Manolo | El primer carácter: la piedra del sombrero de Manolo (ADR-0022). Su color dice el estado de un vistazo: ámbar tenue quieto, ámbar fuerte trabajando, azul esperándote (aprobación o pausa), verde cuando una revisión de Melba sale limpia o los checks pasan, y rojo si el turno falló (se apaga al empezar otro). Se llena con la ventana usada: `◇` menos de un tercio, `◈` hasta dos tercios, `◆` más. Sin color (`NO_COLOR`) el estado va en palabras: `◇ esperándote`. Al abrir una sesión vieja muestra cómo quedó, sin repetir lo que ya pasó. |
 | Estado | `● pensando` (esperando al modelo), `◆ esperando aprobación`, `● corriendo tools`, `⏸ en espera` (ya trabajan todos los agentes permitidos, ver [configuracion.md](configuracion.md)), `○ listo`, `○ cancelado` o `✗ falló`. |
 | Paso y tiempo | En qué llamada al modelo va el turno, cuánto lleva y cuánto tardó la última respuesta del modelo. |
 | Gasto | Lo gastado en la sesión en US$ (`US$ —` hasta la primera respuesta; `+ N sin precio` si hay llamadas sin precio). Ver [monitor.md](monitor.md). |
@@ -281,7 +317,8 @@ espacio: no se envía.)
 
 `ctrl-s` abre el **Inicio** en lugar de la conversación (en la cabecera se
 marca la pestaña 4 Sesiones). Sirve para ver de un vistazo qué pasa en todos
-tus proyectos y atender lo urgente sin entrar sesión por sesión:
+tus proyectos y atender lo urgente sin entrar sesión por sesión. Con al
+menos 100×30, Manolo acompaña arriba a la derecha:
 
 ```text
 ╭ Inicio ─────────────────────────────────────────────────────────────────╮
@@ -326,7 +363,8 @@ tus proyectos y atender lo urgente sin entrar sesión por sesión:
 ## El panel (`ctrl-p`)
 
 Con 100 columnas o más el panel está abierto a la derecha; `ctrl-p` lo cierra
-y lo vuelve a abrir. Con menos ancho, `ctrl-p` lo abre encima, a la derecha,
+y lo vuelve a abrir. Con 30 filas o más, Manolo va arriba del panel (ver
+[Manolo](#manolo-el-estado-de-un-vistazo)). Con menos ancho, `ctrl-p` lo abre encima, a la derecha,
 sin reacomodar el texto de debajo.
 
 ```text
@@ -437,7 +475,7 @@ la TUI te lo recuerda, y la ayuda (`?`) también.
 | `?` | Ayuda con todas las teclas (con la caja vacía). |
 | `ctrl-t` | Despliega o pliega el pensamiento. |
 | `ctrl-p` | Abre o cierra el panel de tiempos, tokens y archivos. |
-| `ctrl-o` | Abre o cierra la configuración: agentes, contexto, tema y detalle (ver [configuracion.md](configuracion.md#desde-la-tui-el-panel-de-configuración)). |
+| `ctrl-o` | Abre o cierra la configuración: agentes, contexto, tema, detalle y la cuenta de GitHub con `g` (ver [configuracion.md](configuracion.md#desde-la-tui-el-panel-de-configuración)). |
 | `1`–`4` | Cambian de pestaña (con la caja vacía): conversación, actividad, archivos, sesiones. |
 | `ctrl-s` | Abre o cierra el Inicio; con él abierto, `↑`/`↓` eligen, `Enter` cambia de sesión y `n` abre una nueva. |
 | `PgUp` / `PgDn`, `shift-↑` / `shift-↓` | Sube o baja por la conversación. |

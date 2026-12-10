@@ -27,6 +27,10 @@ mod github {
     ) -> anyhow::Result<merlin_core::IssueStart> {
         anyhow::bail!(SIN)
     }
+
+    pub fn tui_op(_: crate::tui::github::Op) -> crate::tui::github::Outcome {
+        crate::tui::github::Outcome::Failed(SIN.into())
+    }
 }
 mod melba;
 mod projects;
@@ -101,6 +105,13 @@ fn main() -> ExitCode {
             }
         },
         Ok(args::Command::Usage(opts)) => match usage::usage(opts) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(args::Command::Manolo(mode)) => match tui::manolo(mode) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");

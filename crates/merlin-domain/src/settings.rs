@@ -20,6 +20,8 @@ pub const THEME: &str = "theme";
 /// Cómo cuenta la TUI lo que hace el agente (ADR-0016): `simple` o
 /// `detallado`.
 pub const TUI_DETAIL: &str = "tui-detail";
+/// Cómo se dibuja Manolo en la TUI (ADR-0022): auto, graficos, bloques o apagado.
+pub const TUI_MANOLO: &str = "tui.manolo";
 
 /// Modelo de Melba por riesgo y tamaño del diff (ADR-0018 §9):
 /// `proveedor/modelo` o vacío (sin celda).
@@ -86,6 +88,44 @@ impl ThemeChoice {
     }
 }
 
+/// Cómo se dibuja Manolo entero en la TUI (ADR-0022 §2). La piedra de la
+/// línea de estado va siempre.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ManoloMode {
+    /// Lo decide la TUI al arrancar, preguntándole a la terminal.
+    #[default]
+    Auto,
+    /// Protocolo gráfico Kitty (Kitty, Ghostty, WezTerm).
+    Graphics,
+    /// Medios bloques con color.
+    Blocks,
+    /// Solo la piedra.
+    Off,
+}
+
+impl ManoloMode {
+    pub const VALUES: &'static [&'static str] = &["auto", "graficos", "bloques", "apagado"];
+
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "graficos" | "gráficos" => Some(Self::Graphics),
+            "bloques" => Some(Self::Blocks),
+            "apagado" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Graphics => "graficos",
+            Self::Blocks => "bloques",
+            Self::Off => "apagado",
+        }
+    }
+}
+
 /// Cuánto detalle muestra la TUI.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Detail {
@@ -140,6 +180,11 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         TUI_DETAIL,
         "simple",
         "la TUI cuenta lo que hace en frases simples o en detalle (simple, detallado)",
+    ),
+    (
+        TUI_MANOLO,
+        "auto",
+        "cómo se dibuja Manolo: auto (según la terminal), graficos, bloques o apagado (solo la piedra)",
     ),
     (
         MELBA_AUTO_LOW,
@@ -262,6 +307,7 @@ pub fn spec(key: &str) -> Option<(&'static str, Kind)> {
         ),
         THEME => ("Tema", Kind::Choice(&["auto", "oscuro", "claro"])),
         TUI_DETAIL => ("Detalle de la TUI", Kind::Choice(&["simple", "detallado"])),
+        TUI_MANOLO => ("Manolo", Kind::Choice(ManoloMode::VALUES)),
         MELBA_AUTO_LOW => ("Melba sola · riesgo bajo", Kind::Choice(AutoAction::VALUES)),
         MELBA_AUTO_MEDIUM => (
             "Melba sola · riesgo medio",
@@ -330,6 +376,7 @@ pub struct Settings {
     pub work_window: u32,
     pub theme: ThemeChoice,
     pub detail: Detail,
+    pub manolo: ManoloMode,
 }
 
 impl Default for Settings {
@@ -339,6 +386,7 @@ impl Default for Settings {
             work_window: DEFAULT_WORK_WINDOW,
             theme: ThemeChoice::Auto,
             detail: Detail::Simple,
+            manolo: ManoloMode::Auto,
         }
     }
 }
@@ -360,6 +408,7 @@ impl Settings {
         match key {
             THEME => self.theme = ThemeChoice::parse(value).unwrap_or_default(),
             TUI_DETAIL => self.detail = Detail::parse(value).unwrap_or_default(),
+            TUI_MANOLO => self.manolo = ManoloMode::parse(value).unwrap_or_default(),
             _ => {}
         }
         let Ok(n) = value.parse() else { return };
@@ -392,6 +441,11 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
         TUI_DETAIL => Detail::parse(value)
             .map(|d| d.as_str().to_owned())
             .ok_or_else(|| format!("{TUI_DETAIL} es simple o detallado, no {value:?}")),
+        TUI_MANOLO => ManoloMode::parse(value)
+            .map(|m| m.as_str().to_owned())
+            .ok_or_else(|| {
+                format!("{TUI_MANOLO} es auto, graficos, bloques o apagado, no {value:?}")
+            }),
         k if MELBA_ROUTES.iter().flatten().any(|r| *r == k) => {
             let v = value.trim();
             if v.is_empty() {
@@ -533,6 +587,7 @@ mod tests {
     fn por_defecto_tres_agentes() {
         assert_eq!(Settings::default().max_agents, 3);
         assert_eq!(Settings::from_pairs([]).max_agents, 3);
+        assert_eq!(Settings::from_pairs([]).manolo, ManoloMode::Auto);
         assert_eq!(
             KEYS.iter().find(|k| k.0 == MAX_AGENTS).map(|k| k.1),
             Some("3")
@@ -557,6 +612,19 @@ mod tests {
         assert_eq!(s.max_agents, 3);
         assert_eq!(value_of(&[(MAX_AGENTS, "0")], MAX_AGENTS), "3");
         assert_eq!(value_of(&[(MAX_AGENTS, "7")], MAX_AGENTS), "7");
+    }
+
+    #[test]
+    fn como_se_dibuja_manolo() {
+        assert_eq!(validate(TUI_MANOLO, " Gráficos "), Ok("graficos".into()));
+        assert_eq!(validate(TUI_MANOLO, "apagado"), Ok("apagado".into()));
+        assert!(validate(TUI_MANOLO, "sixel").is_err());
+        let s = Settings::from_pairs([(TUI_MANOLO, "bloques")]);
+        assert_eq!(s.manolo, ManoloMode::Blocks);
+        for v in ManoloMode::VALUES {
+            assert_eq!(ManoloMode::parse(v).map(ManoloMode::as_str), Some(*v));
+        }
+        assert!(spec(TUI_MANOLO).is_some());
     }
 
     #[test]
