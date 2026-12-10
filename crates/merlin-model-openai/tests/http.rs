@@ -1,8 +1,8 @@
-#![allow(clippy::expect_used)] // tests de integración
+#![allow(clippy::expect_used, clippy::panic)] // tests de integración
 //! El adaptador contra un servidor HTTP local que imita a la API.
 
 use merlin_domain::{PermissionClass, Usage};
-use merlin_model_openai::{ApiKey, GENERIC, OpenAiModel};
+use merlin_model_openai::{ApiKey, GENERIC, GROQ, OpenAiModel};
 use merlin_ports::{
     Content, Message, ModelPort, ModelRequest, PortError, Role, StopReason, ToolSpec,
 };
@@ -335,4 +335,73 @@ fn soltar_el_futuro_corta_la_conexion() {
         rx.recv_timeout(Duration::from_secs(10)).expect("servidor"),
         "la conexión siguió abierta tras soltar el futuro"
     );
+}
+
+#[test]
+fn catalogo_filtra_y_ordena() {
+    let body = r#"{"object":"list","data":[
+        {"id":"whisper-large-v3","owned_by":"OpenAI","context_window":448},
+        {"id":"qwen/qwen3.8-27b","owned_by":"Alibaba Cloud","context_window":131072,"context_length":131072},
+        {"id":"openai/gpt-oss-120b","owned_by":"OpenAI","context_window":131072},
+        {"id":"viejo","owned_by":"X","context_window":131072,"active":false},
+        {"id":"allam-2-7b","owned_by":"SDAIA","context_window":4096}
+    ]}"#;
+    let (base, seen) = serve("200 OK", JSON, body.into());
+    let models = block_on(model(&base).list_models()).expect("catálogo");
+    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]);
+    assert_eq!(models[0].ctx_window, Some(131_072));
+    assert_eq!(models[0].owner.as_deref(), Some("OpenAI"));
+    let seen = seen.recv_timeout(Duration::from_secs(5)).expect("petición");
+    assert_eq!(seen.request_line, "GET /v1/models HTTP/1.1");
+    assert_eq!(
+        seen.header("authorization"),
+        Some(format!("Bearer {KEY}").as_str())
+    );
+}
+
+#[test]
+fn groq_sin_peticiones_del_dia_es_cuota_agotada() {
+    let (base, _seen) = serve(
+        "429 Too Many Requests",
+        &format!("{JSON}retry-after: 2\r\nx-ratelimit-remaining-requests: 0\r\nx-ratelimit-reset-requests: 2h\r\n"),
+        r#"{"error":{"message":"Rate limit reached for requests per day (RPD)","type":"requests","code":"rate_limit_exceeded"}}"#.into(),
+    );
+    let m = OpenAiModel::with_base_url(&GROQ, Some(ApiKey::new(KEY).expect("key")), &base);
+    let mut sink: Vec<String> = Vec::new();
+    let mut req = request();
+    req.model = "groq/openai/gpt-oss-120b".into();
+    let err = block_on(m.complete(&req, &mut sink)).expect_err("cuota");
+    let PortError::QuotaExhausted {
+        until_ms: Some(until),
+    } = err
+    else {
+        panic!("se esperaba QuotaExhausted con hora: {err:?}");
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("reloj")
+        .as_millis() as u64;
+    assert!(
+        until > now + 7_000_000 && until <= now + 7_200_000,
+        "{until} vs {now}"
+    );
+}
+
+#[test]
+fn groq_quita_su_prefijo_antes_de_llamar() {
+    let body = sse(&[r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#]);
+    let (base, seen) = serve("200 OK", SSE, body);
+    let m = OpenAiModel::with_base_url(&GROQ, Some(ApiKey::new(KEY).expect("key")), &base);
+    let mut req = request();
+    req.model = "groq/openai/gpt-oss-120b".into();
+    req.thinking_tokens = Some(30_000);
+    let mut sink: Vec<String> = Vec::new();
+    block_on(m.complete(&req, &mut sink)).expect("respuesta");
+    let seen = seen.recv_timeout(Duration::from_secs(5)).expect("petición");
+    let body: serde_json::Value = serde_json::from_str(&seen.body).expect("json");
+    assert_eq!(body["model"], "openai/gpt-oss-120b");
+    assert_eq!(body["reasoning_effort"], "high");
+    assert_eq!(m.provider(), "groq");
+    assert!(!m.capabilities("groq/openai/gpt-oss-120b").parallel_tools);
 }

@@ -130,6 +130,19 @@ pub trait ModelSink: Send {
     fn on_event(&mut self, ev: ModelEvent<'_>);
 }
 
+/// Un modelo del catálogo del proveedor (ADR-0020, enmienda 1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// Id en el proveedor, sin el prefijo del dialecto.
+    pub id: String,
+    /// Quién lo hizo (`OpenAI`, `Meta`…), si el proveedor lo dice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Tokens de la ventana de contexto, si el proveedor la publica.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctx_window: Option<u32>,
+}
+
 /// Un proveedor de modelos.
 ///
 /// Cancelar = soltar el future: el adaptador no debe dejar trabajo colgado.
@@ -145,6 +158,12 @@ pub trait ModelPort: Send + Sync {
         req: &ModelRequest,
         sink: &mut S,
     ) -> impl Future<Output = Result<ModelResponse, PortError>> + Send;
+
+    /// Los modelos de chat que ofrece el proveedor. Por defecto, ninguno:
+    /// un adaptador sin catálogo no rompe nada.
+    fn list_models(&self) -> impl Future<Output = Result<Vec<ModelInfo>, PortError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
 }
 
 /// Un `Vec` sirve de sink para tests y depuración.

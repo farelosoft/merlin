@@ -8,7 +8,9 @@ use crate::stream::{Accumulator, sse_data};
 use crate::wire::{ErrorEnvelope, GenerateResponse};
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use futures_core::Stream;
-use merlin_ports::{Capabilities, ModelPort, ModelRequest, ModelResponse, ModelSink, PortError};
+use merlin_ports::{
+    Capabilities, ModelInfo, ModelPort, ModelRequest, ModelResponse, ModelSink, PortError,
+};
 use std::fmt;
 use std::io::{BufRead, BufReader, Read};
 use std::pin::Pin;
@@ -111,6 +113,7 @@ impl ModelPort for GeminiModel {
     }
 
     fn capabilities(&self, model: &str) -> Capabilities {
+        let model = strip(model);
         Capabilities {
             prompt_cache: true,
             parallel_tools: true,
@@ -121,15 +124,31 @@ impl ModelPort for GeminiModel {
         }
     }
 
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, PortError> {
+        let (tx, rx) = futures_channel::oneshot::channel();
+        let agent = self.agent.clone();
+        let key = Arc::clone(&self.key);
+        let url = format!("{}/v1beta/models?pageSize=1000", self.base_url);
+        std::thread::Builder::new()
+            .name("merlin-gemini-models".into())
+            .spawn(move || {
+                let _ = tx.send(list_models(&agent, &url, &key));
+            })
+            .map_err(|e| PortError::Other(format!("no se pudo lanzar el hilo HTTP: {e}")))?;
+        rx.await
+            .map_err(|_| PortError::Other("se perdió el hilo del catálogo".into()))?
+    }
+
     async fn complete<S: ModelSink>(
         &self,
         req: &ModelRequest,
         sink: &mut S,
     ) -> Result<ModelResponse, PortError> {
+        // `gemini/…` (ADR-0020, enmienda 1) o el id solo, por compatibilidad.
+        let model = strip(&req.model);
         // El modelo va en la ruta: nada que pueda cambiarla.
-        if req.model.is_empty()
-            || !req
-                .model
+        if model.is_empty()
+            || !model
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
         {
@@ -138,10 +157,10 @@ impl ModelPort for GeminiModel {
                 req.model
             )));
         }
-        let body = request::encode(req, thinks(&req.model))?;
+        let body = request::encode(req, thinks(model))?;
         let url = format!(
-            "{}/v1beta/models/{}:streamGenerateContent?alt=sse",
-            self.base_url, req.model
+            "{}/v1beta/models/{model}:streamGenerateContent?alt=sse",
+            self.base_url
         );
 
         let (tx, mut rx) = unbounded();
@@ -158,6 +177,86 @@ impl ModelPort for GeminiModel {
         }
         acc.finish()
     }
+}
+
+/// El id sin `gemini/`.
+fn strip(model: &str) -> &str {
+    model.strip_prefix("gemini/").unwrap_or(model)
+}
+
+/// `models.list`, solo los que generan contenido y sirven para chatear.
+fn list_models(agent: &ureq::Agent, url: &str, key: &ApiKey) -> Result<Vec<ModelInfo>, PortError> {
+    let resp = agent
+        .get(url)
+        .header("x-goog-api-key", &key.0)
+        .call()
+        .map_err(|e| transport_error(&e))?;
+    let status = resp.status().as_u16();
+    let reader = resp.into_body().into_reader();
+    if status != 200 {
+        let mut text = String::new();
+        let _ = reader.take(MAX_ERROR_BODY).read_to_string(&mut text);
+        let env: ErrorEnvelope = serde_json::from_str(&text).unwrap_or_default();
+        return Err(from_api(status, &env.error));
+    }
+    let list: ModelList = serde_json::from_reader(reader)
+        .map_err(|e| PortError::Other(format!("catálogo de gemini inválido: {e}")))?;
+    let mut out: Vec<ModelInfo> = list
+        .models
+        .into_iter()
+        .filter_map(|m| {
+            let id = m.name.strip_prefix("models/").unwrap_or(&m.name).to_owned();
+            let chat = m
+                .supported_generation_methods
+                .iter()
+                .any(|g| g == "generateContent")
+                && !NOT_CHAT.iter().any(|w| id.contains(w))
+                && m.input_token_limit.is_none_or(|c| c >= MIN_CTX);
+            chat.then(|| ModelInfo {
+                id,
+                owner: Some("Google".into()),
+                ctx_window: m.input_token_limit,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+/// Lo que no sirve para chatear con tools aunque genere contenido.
+const NOT_CHAT: &[&str] = &[
+    "embedding",
+    "imagen",
+    "image",
+    "tts",
+    "aqa",
+    "audio",
+    "veo",
+    "live",
+    "lyria",
+    "deep-research",
+    "computer-use",
+    "transcribe",
+    "nano-banana",
+    "robotics",
+];
+const MIN_CTX: u32 = 16_384;
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelList {
+    #[serde(default)]
+    models: Vec<WireModel>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireModel {
+    name: String,
+    #[serde(default)]
+    input_token_limit: Option<u32>,
+    #[serde(default)]
+    supported_generation_methods: Vec<String>,
 }
 
 type Chunks = UnboundedSender<Result<GenerateResponse, PortError>>;
@@ -228,6 +327,8 @@ mod tests {
         let m = GeminiModel::new(ApiKey::new("k").expect("key"));
         assert!(m.capabilities("gemini-4-hydrogen").thinking);
         assert!(!m.capabilities("gemma-3").thinking);
+        assert!(m.capabilities("gemini/gemini-4-hydrogen").thinking);
+        assert_eq!(strip("gemini/gemini-4-neon"), "gemini-4-neon");
         assert_eq!(m.provider(), "gemini");
     }
 }

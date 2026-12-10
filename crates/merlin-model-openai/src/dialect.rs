@@ -10,6 +10,39 @@ use merlin_ports::{Capabilities, PortError};
 pub struct Family {
     pub prefix: &'static str,
     pub caps: Capabilities,
+    /// Valores de `reasoning_effort` de menor a mayor; vacío = no se manda.
+    pub effort: &'static [&'static str],
+    /// Manda `reasoning_format: "parsed"` (el razonamiento aparte, nunca
+    /// `raw`, que con tools da 400 en Groq).
+    pub parsed: bool,
+}
+
+impl Family {
+    /// `thinking_tokens` → uno de `effort`, con los mismos cortes que Gemini.
+    pub fn effort_for(&self, budget: Option<u32>) -> Option<&'static str> {
+        let (first, last) = (self.effort.first()?, self.effort.last()?);
+        let budget = budget?;
+        let want = match budget {
+            0..=8_192 => "low",
+            8_193..=24_576 => "medium",
+            _ => "high",
+        };
+        Some(
+            self.effort
+                .iter()
+                .copied()
+                .find(|e| *e == want)
+                .unwrap_or(if budget <= 8_192 { first } else { last }),
+        )
+    }
+}
+
+/// Cabeceras de la cuota: si `remaining` llega en `0` con un 429, la cuota
+/// (no la tasa) se acabó y vuelve tras `reset`.
+#[derive(Debug, Clone, Copy)]
+pub struct QuotaHeaders {
+    pub remaining: &'static str,
+    pub reset: &'static str,
 }
 
 /// Un proveedor compatible con Chat Completions.
@@ -32,8 +65,37 @@ pub struct Dialect {
     /// Cabeceras con la espera de un 429, en orden de preferencia. Los
     /// valores en segundos (`retry-after: 7`) o con unidad (`7.5s`, `250ms`).
     pub retry_headers: &'static [&'static str],
+    pub quota: Option<QuotaHeaders>,
+    /// La cuota diaria vuelve a la medianoche UTC (OpenRouter `:free`).
+    pub quota_resets_at_utc_midnight: bool,
+    /// Manda `provider.data_collection: "deny"`: ningún proveedor que guarde
+    /// o entrene con los prompts (OpenRouter, ADR-0020 §5).
+    pub deny_data_collection: bool,
+    /// Solo los ids del catálogo con este final (`:free`); `None`, todos.
+    pub catalog_suffix: Option<&'static str>,
     /// Capacidades por familia de modelo.
     pub families: &'static [Family],
+}
+
+/// Ids del catálogo que no sirven para chatear (voz, filtros, embeddings).
+const NOT_CHAT: &[&str] = &[
+    "whisper",
+    "orpheus",
+    "tts",
+    "guard",
+    "embed",
+    "moderation",
+    "dall-e",
+    "image",
+];
+
+/// Ventana mínima para que un modelo aparezca en el selector.
+pub const MIN_CTX: u32 = 16_384;
+
+/// Si un modelo del catálogo sirve para merlin.
+pub fn is_chat(id: &str, ctx_window: Option<u32>) -> bool {
+    let id = id.to_ascii_lowercase();
+    !NOT_CHAT.iter().any(|w| id.contains(w)) && ctx_window.is_none_or(|c| c >= MIN_CTX)
 }
 
 /// Valores para un modelo que no está en la tabla: ventana chica y sin
@@ -54,27 +116,192 @@ pub const GENERIC: Dialect = Dialect {
     base_url: "https://api.openai.com/v1",
     keychain_service: "merlin-openai",
     env_var: "OPENAI_API_KEY",
-    key_required: false,
+    // Con la URL de OpenAI hace falta key; un servidor local sin key llega
+    // cuando la URL se configure (#149).
+    key_required: true,
     stream_usage: true,
     retry_headers: &[
         "retry-after",
         "x-ratelimit-reset-requests",
         "x-ratelimit-reset-tokens",
     ],
+    quota: None,
+    quota_resets_at_utc_midnight: false,
+    deny_data_collection: false,
+    catalog_suffix: None,
     families: &[],
 };
 
+const GPT_OSS: Capabilities = Capabilities {
+    prompt_cache: true,
+    // ADR-0020: el loop no espera tools en paralelo de gpt-oss en Groq.
+    parallel_tools: false,
+    thinking: true,
+    structured_output: true,
+    ctx_window: 131_072,
+    max_output: 65_536,
+};
+
+const OPEN_131K: Capabilities = Capabilities {
+    prompt_cache: false,
+    parallel_tools: true,
+    thinking: true,
+    structured_output: false,
+    ctx_window: 131_072,
+    max_output: 32_768,
+};
+
+/// Groq: modelos abiertos en sus chips LPU; desarrollo diario (#145).
+pub const GROQ: Dialect = Dialect {
+    id: "groq",
+    base_url: "https://api.groq.com/openai/v1",
+    keychain_service: "merlin-groq",
+    env_var: "GROQ_API_KEY",
+    key_required: true,
+    stream_usage: true,
+    retry_headers: &[
+        "retry-after",
+        "x-ratelimit-reset-requests",
+        "x-ratelimit-reset-tokens",
+    ],
+    quota: Some(QuotaHeaders {
+        remaining: "x-ratelimit-remaining-requests",
+        reset: "x-ratelimit-reset-requests",
+    }),
+    quota_resets_at_utc_midnight: false,
+    deny_data_collection: false,
+    catalog_suffix: None,
+    families: &[
+        // gpt-oss razona siempre y manda `reasoning` sin pedirlo; no admite
+        // `reasoning_format`.
+        Family {
+            prefix: "openai/gpt-oss",
+            caps: GPT_OSS,
+            effort: &["low", "medium", "high"],
+            parsed: false,
+        },
+        Family {
+            prefix: "qwen/",
+            caps: OPEN_131K,
+            effort: &["none", "default"],
+            parsed: true,
+        },
+        Family {
+            prefix: "meta-llama/",
+            caps: Capabilities {
+                thinking: false,
+                ..OPEN_131K
+            },
+            effort: &[],
+            parsed: false,
+        },
+    ],
+};
+
+/// Cerebras: los mismos modelos abiertos en sus chips, con más cuota diaria
+/// (#146). Ids sin dueño (`gpt-oss-120b`, `qwen-3.8-27b`).
+pub const CEREBRAS: Dialect = Dialect {
+    id: "cerebras",
+    base_url: "https://api.cerebras.ai/v1",
+    keychain_service: "merlin-cerebras",
+    env_var: "CEREBRAS_API_KEY",
+    key_required: true,
+    stream_usage: true,
+    retry_headers: &[
+        "retry-after",
+        "x-ratelimit-reset-tokens-minute",
+        "x-ratelimit-reset-requests-minute",
+    ],
+    quota: Some(QuotaHeaders {
+        remaining: "x-ratelimit-remaining-requests-day",
+        reset: "x-ratelimit-reset-requests-day",
+    }),
+    quota_resets_at_utc_midnight: false,
+    deny_data_collection: false,
+    catalog_suffix: None,
+    families: &[
+        Family {
+            prefix: "gpt-oss",
+            caps: Capabilities {
+                ctx_window: 131_000,
+                max_output: 40_000,
+                ..GPT_OSS
+            },
+            effort: &["low", "medium", "high"],
+            parsed: false,
+        },
+        Family {
+            prefix: "qwen-3",
+            caps: Capabilities {
+                prompt_cache: true,
+                max_output: 40_960,
+                ..OPEN_131K
+            },
+            effort: &[],
+            parsed: true,
+        },
+    ],
+};
+
+/// OpenRouter: muchos modelos con una key; el catálogo muestra solo los
+/// `:free` (#147). Nunca a proveedores que guarden los prompts.
+pub const OPENROUTER: Dialect = Dialect {
+    id: "openrouter",
+    base_url: "https://openrouter.ai/api/v1",
+    keychain_service: "merlin-openrouter",
+    env_var: "OPENROUTER_API_KEY",
+    key_required: true,
+    stream_usage: true,
+    // `X-RateLimit-Reset` es una hora (ms Unix), no una espera.
+    retry_headers: &["retry-after"],
+    quota: None,
+    quota_resets_at_utc_midnight: true,
+    deny_data_collection: true,
+    catalog_suffix: Some(":free"),
+    families: &[
+        Family {
+            prefix: "google/gemma-4",
+            caps: Capabilities {
+                ctx_window: 262_144,
+                ..OPEN_131K
+            },
+            effort: &[],
+            parsed: false,
+        },
+        Family {
+            prefix: "nvidia/nemotron-3",
+            caps: Capabilities {
+                ctx_window: 1_000_000,
+                ..OPEN_131K
+            },
+            effort: &[],
+            parsed: false,
+        },
+    ],
+};
+
 /// Todos los dialectos conocidos.
-pub const DIALECTS: &[&Dialect] = &[&GENERIC];
+pub const DIALECTS: &[&Dialect] = &[&GENERIC, &GROQ, &CEREBRAS, &OPENROUTER];
 
 impl Dialect {
     /// Capacidades del modelo y si estaba en la tabla. Si no estaba, valores
     /// conservadores: quien llama decide si avisar.
     pub fn capabilities(&self, model: &str) -> (Capabilities, bool) {
-        self.families
-            .iter()
-            .find(|f| model.starts_with(f.prefix))
+        self.family(model)
             .map_or((CONSERVATIVE, false), |f| (f.caps, true))
+    }
+
+    pub fn family(&self, model: &str) -> Option<&'static Family> {
+        self.families.iter().find(|f| model.starts_with(f.prefix))
+    }
+
+    /// El id sin el prefijo de este dialecto (`groq/openai/gpt-oss-120b` →
+    /// `openai/gpt-oss-120b`); sin prefijo, igual.
+    pub fn strip<'m>(&self, model: &'m str) -> &'m str {
+        model
+            .strip_prefix(self.id)
+            .and_then(|r| r.strip_prefix('/'))
+            .unwrap_or(model)
     }
 
     pub fn by_id(id: &str) -> Option<&'static Dialect> {
@@ -115,6 +342,35 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn groq_por_familia() {
+        let (caps, known) = GROQ.capabilities("openai/gpt-oss-120b");
+        assert!(known && !caps.parallel_tools && caps.thinking);
+        let oss = GROQ.family("openai/gpt-oss-20b").expect("familia");
+        assert_eq!(oss.effort_for(None), None);
+        assert_eq!(oss.effort_for(Some(1_000)), Some("low"));
+        assert_eq!(oss.effort_for(Some(30_000)), Some("high"));
+        let qwen = GROQ.family("qwen/qwen3.8-27b").expect("familia");
+        assert_eq!(qwen.effort_for(Some(1_000)), Some("none"));
+        assert_eq!(qwen.effort_for(Some(30_000)), Some("default"));
+        assert_eq!(
+            GROQ.strip("groq/openai/gpt-oss-120b"),
+            "openai/gpt-oss-120b"
+        );
+        assert_eq!(GROQ.strip("openai/gpt-oss-120b"), "openai/gpt-oss-120b");
+        assert_eq!(GROQ.strip("groqx/m"), "groqx/m");
+    }
+
+    #[test]
+    fn catalogo_solo_de_chat() {
+        assert!(is_chat("openai/gpt-oss-120b", Some(131_072)));
+        assert!(is_chat("gpt-5", None));
+        assert!(!is_chat("whisper-large-v3", Some(448)));
+        assert!(!is_chat("meta-llama/llama-prompt-guard-2-86m", Some(512)));
+        assert!(!is_chat("openai/gpt-oss-safeguard-20b", Some(131_072)));
+        assert!(!is_chat("allam-2-7b", Some(4_096)));
     }
 
     #[test]

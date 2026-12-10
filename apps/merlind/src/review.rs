@@ -137,7 +137,11 @@ async fn prep<B: Backend>(
     workspace: PathBuf,
     base: Option<String>,
 ) -> Result<Result<Prep<B>, String>, String> {
-    let (parts, sandbox) = state.backend.build_review(&workspace, &state.store)?;
+    // El modelo se cambia después de rutear; aquí, el de siempre.
+    let model = session::default_model(state).await;
+    let (parts, sandbox) = state
+        .backend
+        .build_review(&workspace, &state.store, &model)?;
     let window = session::work_window(state, &workspace).await?;
     let changes = GitChangeSource::new(Arc::clone(&sandbox));
     let prepared = merlin_melba::prepare(
@@ -229,9 +233,10 @@ async fn launch<B: Backend>(
         None => Origin::default(),
     };
     let spec = focus.or(origin.spec);
-    let session_model = origin
-        .model
-        .unwrap_or_else(|| state.backend.default_model());
+    let session_model = match origin.model {
+        Some(m) => m,
+        None => session::default_model(state).await,
+    };
     let routed = route(
         &config.routing,
         risk.level,
@@ -240,6 +245,7 @@ async fn launch<B: Backend>(
         |m| state.backend.available(&m.provider),
     );
     let model = routed.used.clone();
+    let port = state.backend.model(&model)?;
     let prompt = merlin_melba::prompt(&package, spec.as_deref());
     let review = Arc::new(Mutex::new(Review::with(
         package,
@@ -250,7 +256,7 @@ async fn launch<B: Backend>(
     let project = crate::project::register(state, &workspace).await;
     let agent = AgentConfig {
         work_window: window,
-        model,
+        model: merlin_models::bare(&model).to_owned(),
         project,
         instructions: Some(INSTRUCTIONS.to_owned()),
         role: Some(SessionRole::Melba),
@@ -258,7 +264,7 @@ async fn launch<B: Backend>(
         ..AgentConfig::default()
     };
     let parts = Parts {
-        model: parts.model,
+        model: port,
         tools: review_tools(
             parts.tools.into_iter().map(Tracked::Plain).collect(),
             Arc::clone(&review),
@@ -346,9 +352,14 @@ async fn origin<B>(state: &State<B>, parent: SessionId) -> Origin {
     let mut task = None;
     for e in events {
         match Event::decode(&e.payload) {
-            Ok(Event::SessionStarted { task: t, model, .. }) => {
+            Ok(Event::SessionStarted {
+                task: t,
+                model,
+                provider,
+                ..
+            }) => {
                 task = t;
-                out.model = Some(model);
+                out.model = Some(format!("{provider}/{model}"));
             }
             Ok(Event::TurnStarted { prompt, .. }) => {
                 out.spec = Some(match task.take() {

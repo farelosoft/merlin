@@ -245,6 +245,11 @@ impl App {
                     self.switch = Some(s);
                 }
             }
+            ServerMsg::Models { providers, default } => {
+                if let Some(m) = self.options.as_mut().and_then(|o| o.models.as_mut()) {
+                    m.update(providers, default);
+                }
+            }
             ServerMsg::Config { entries } => {
                 self.apply_config(&entries);
                 if let Some(o) = &mut self.options {
@@ -310,9 +315,9 @@ impl App {
         Some(Action::Send(ClientMsg::GetConfig))
     }
 
-    fn on_options_key(&mut self, code: KeyCode) -> Option<Action> {
+    fn on_options_key(&mut self, code: KeyCode, ctrl: bool) -> Option<Action> {
         let o = self.options.as_mut()?;
-        match o.on_key(code) {
+        match o.on_key_mod(code, ctrl) {
             options::Out::Nothing => None,
             options::Out::Close => {
                 self.options = None;
@@ -321,6 +326,9 @@ impl App {
             options::Out::Github(op) => {
                 self.github_op = Some(op);
                 None
+            }
+            options::Out::ListModels { refresh } => {
+                Some(Action::Send(ClientMsg::ListModels { refresh }))
             }
             options::Out::Set { key, value } => {
                 let entries = o.entries.clone();
@@ -360,7 +368,7 @@ impl App {
                 self.options = None;
                 return None;
             }
-            return self.on_options_key(k.code);
+            return self.on_options_key(k.code, ctrl);
         }
         let empty = self.input.is_empty();
         if self.picker.is_some()
@@ -3118,6 +3126,53 @@ pub(crate) mod tests {
         let s = text_of(&screen(&mut app, 100, 30));
         assert!(s.contains("GitHub   fabio (llavero)"), "{s}");
         assert!(s.contains("Agentes a la vez"), "{s}");
+    }
+
+    #[test]
+    fn el_modelo_por_defecto_se_elige_de_la_lista() {
+        use merlin_protocol::wire::{ModelEntry, ProviderModels};
+        let mut app = app_with(vec![]);
+        app.on_key(ctrl('o'));
+        app.on_server(config("oscuro"));
+        assert!(matches!(
+            app.on_key(key(KeyCode::Char('m'))),
+            Some(Action::Send(ClientMsg::ListModels { refresh: false }))
+        ));
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(s.contains("Preguntando a los proveedores"), "{s}");
+        let entry = |id: &str| ModelEntry {
+            id: id.into(),
+            owner: None,
+            ctx_window: Some(131_072),
+        };
+        app.on_server(ServerMsg::Models {
+            providers: vec![ProviderModels {
+                provider: "cerebras".into(),
+                models: vec![entry("gpt-oss-120b"), entry("qwen-3.8-27b")],
+                fetched_at: Some(1),
+                problem: None,
+            }],
+            default: "gemini/gemini-4-hydrogen".into(),
+        });
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(s.contains("cerebras/qwen-3.8-27b"), "{s}");
+        for c in "qwen".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        let sent = app.on_key(key(KeyCode::Enter));
+        assert!(
+            matches!(
+                &sent,
+                Some(Action::Send(ClientMsg::SetConfig { key, value }))
+                    if key == settings::MODEL_DEFAULT && value == "cerebras/qwen-3.8-27b"
+            ),
+            "{sent:?}"
+        );
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(
+            s.contains("Modelo por defecto"),
+            "vuelve a las opciones: {s}"
+        );
     }
 
     #[test]

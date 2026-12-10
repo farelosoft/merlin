@@ -1,27 +1,35 @@
 //! Prueba rápida contra un proveedor real: texto y una tool.
 //!
-//! `cargo run --release -p merlin-model-openai --example smoke -- <base_url> <servicio-llavero> <modelo>`
-//! p. ej. `-- https://api.groq.com/openai/v1 merlin-groq openai/gpt-oss-120b`.
-//! La key sale del llavero y nunca se imprime.
+//! `cargo run --release -p merlin-model-openai --example smoke -- <dialecto/modelo>`
+//! p. ej. `-- groq/openai/gpt-oss-120b`. Lista el catálogo y prueba texto y
+//! un turno de dos pasos con tools. La key sale del entorno o del llavero y
+//! nunca se imprime.
 #![allow(clippy::print_stdout, clippy::expect_used)]
 
 use merlin_domain::PermissionClass;
-use merlin_model_openai::{ApiKey, GENERIC, OpenAiModel};
+use merlin_model_openai::{ApiKey, OpenAiModel, split_model};
 use merlin_ports::{Content, Message, ModelPort, ModelRequest, Role, ToolSpec};
 use std::time::Instant;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [base, service, model] = args.as_slice() else {
-        println!("uso: smoke <base_url> <servicio-llavero> <modelo>");
+    let [model] = args.as_slice() else {
+        println!("uso: smoke <dialecto/modelo>");
         return;
     };
-    let out = std::process::Command::new("/usr/bin/security")
-        .args(["find-generic-password", "-s", service, "-w"])
-        .output()
-        .expect("security");
-    let key = ApiKey::new(String::from_utf8(out.stdout).expect("utf8")).expect("key en el llavero");
-    let m = OpenAiModel::with_base_url(&GENERIC, Some(key), base);
+    let (dialect, _) = split_model(model).expect("dialecto/modelo");
+    let key = ApiKey::for_dialect(dialect).expect("key");
+    let m = OpenAiModel::new(dialect, key);
+    let t = Instant::now();
+    match pollster::block_on(m.list_models()) {
+        Ok(list) => {
+            println!("== catálogo ({} ms)", t.elapsed().as_millis());
+            for i in list {
+                println!("  {} · {:?} · {:?}", i.id, i.owner, i.ctx_window);
+            }
+        }
+        Err(e) => println!("catálogo: {e}"),
+    }
     let tool = ToolSpec {
         name: "fs.read".into(),
         description: "Lee un archivo del proyecto.".into(),

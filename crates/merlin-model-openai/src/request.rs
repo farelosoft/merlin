@@ -2,7 +2,7 @@
 
 use crate::dialect::Dialect;
 use crate::out::{
-    CallOut, DeclOut, FunctionOut, MessageOut, Request, StreamOptions, Text, ToolOut,
+    CallOut, DeclOut, FunctionOut, MessageOut, ProviderPrefs, Request, StreamOptions, Text, ToolOut,
 };
 use merlin_ports::{Content, ModelRequest, PortError, Role};
 use serde_json::value::RawValue;
@@ -122,11 +122,17 @@ pub(crate) fn build<'a>(
             })
             .collect::<Result<Vec<_>, PortError>>()?;
 
+    let family = d.family(model);
     Ok(Request {
         model,
         messages,
         tools,
         max_tokens: req.max_tokens,
+        reasoning_effort: family.and_then(|f| f.effort_for(req.thinking_tokens)),
+        reasoning_format: family.filter(|f| f.parsed).map(|_| "parsed"),
+        provider: d.deny_data_collection.then_some(ProviderPrefs {
+            data_collection: "deny",
+        }),
         stream: true,
         stream_options: d.stream_usage.then_some(StreamOptions {
             include_usage: true,
@@ -375,6 +381,25 @@ mod tests {
             matches!(tool_names(&req), Err(PortError::Invalid(_))),
             "en cualquier orden"
         );
+    }
+
+    #[test]
+    fn groq_pide_razonamiento_por_familia() {
+        use crate::dialect::GROQ;
+        let req = request();
+        let body = serde_json::to_value(build(&req, "openai/gpt-oss-120b", &GROQ).expect("build"))
+            .expect("json");
+        assert_eq!(body["reasoning_effort"], "low");
+        assert!(
+            body.get("reasoning_format").is_none(),
+            "gpt-oss no lo admite"
+        );
+        let body = serde_json::to_value(build(&req, "qwen/qwen3.8-27b", &GROQ).expect("build"))
+            .expect("json");
+        assert_eq!(body["reasoning_format"], "parsed");
+        let body =
+            serde_json::to_value(build(&req, "llama", &GENERIC).expect("build")).expect("json");
+        assert!(body.get("reasoning_effort").is_none());
     }
 
     #[test]

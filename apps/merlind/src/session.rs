@@ -241,6 +241,17 @@ pub fn canonical(workspace: &str) -> Result<PathBuf, String> {
 }
 
 /// Ventana de trabajo (ADR-0008): la del repo o la global.
+/// Modelo de una sesión nueva sin modelo pedido: `model.default` de la
+/// configuración, si no `$MERLIN_MODEL` o el de fábrica del backend.
+pub async fn default_model<B: Backend>(state: &State<B>) -> String {
+    let pairs = state.store.config().await.unwrap_or_default();
+    pairs
+        .iter()
+        .find(|(k, v)| k == merlin_domain::settings::MODEL_DEFAULT && !v.trim().is_empty())
+        .map(|(_, v)| v.trim().to_owned())
+        .unwrap_or_else(|| state.backend.default_model())
+}
+
 pub async fn work_window<B>(state: &State<B>, workspace: &std::path::Path) -> Result<u32, String> {
     match merlin_core::repo_work_window(workspace).map_err(|e| e.to_string())? {
         Some(n) => Ok(n),
@@ -278,14 +289,18 @@ pub async fn create<B: Backend>(
     // (salvo que quien la abre diga otro).
     let registered = crate::project::register(state, &workspace).await;
     let project = project.or(registered);
+    let model = match model {
+        Some(m) => m,
+        None => default_model(state).await,
+    };
     let Parts {
         model: port,
         tools,
         policy,
-    } = state.backend.build(&workspace, &state.store)?;
+    } = state.backend.build(&workspace, &state.store, &model)?;
     let config = AgentConfig {
         work_window: work_window(state, &workspace).await?,
-        model: model.unwrap_or_else(|| state.backend.default_model()),
+        model: merlin_models::bare(&model).to_owned(),
         project,
         task,
         ..AgentConfig::default()

@@ -187,7 +187,7 @@ fn una_base_de_antes_del_monitor_se_rellena_al_migrar() {
     // Vuelve la base a v6: sin las tablas ni las columnas del monitor.
     let conn = rusqlite::Connection::open(&path).expect("conn");
     conn.execute_batch(
-        "DROP TABLE usage_events; DROP TABLE prices;
+        "DROP TABLE models; DROP TABLE usage_events; DROP TABLE prices;
          ALTER TABLE sessions DROP COLUMN provider; ALTER TABLE sessions DROP COLUMN model;
          ALTER TABLE sessions DROP COLUMN project; ALTER TABLE sessions DROP COLUMN role;
          ALTER TABLE sessions DROP COLUMN started_ts; PRAGMA user_version = 6;",
