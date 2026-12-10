@@ -22,6 +22,8 @@ pub const USAGE: &str = "uso:
   merlin github forget             borra el token del llavero
   merlin manolo [modo]             Manolo en tu terminal, sin modelo: cada tecla le manda una señal
                                    (modo: auto, graficos, bloques o apagado)
+  merlin model [--refresh]         lista los modelos de cada proveedor (el actual con *)
+  merlin model <proveedor/modelo>  lo deja como el de las sesiones nuevas
   merlin config                    muestra la configuración global
   merlin config set <opción> <valor>  la cambia (se aplica sin reiniciar)
   merlin --version
@@ -75,6 +77,7 @@ pub enum Command {
     Melba(MelbaOpts),
     Usage(UsageOpts),
     Prices(Option<PriceSet>),
+    Model(crate::models::ModelOpts),
     /// `merlin manolo [modo]`: Manolo en la terminal, sin modelo.
     Manolo(merlin_domain::settings::ManoloMode),
 }
@@ -175,6 +178,21 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
                 }),
                 _ => Err("uso: merlin manolo [auto|graficos|bloques|apagado]".into()),
             }
+        }
+        Some("model") => {
+            let mut opts = crate::models::ModelOpts::default();
+            for a in it {
+                match a.as_str() {
+                    "--refresh" => opts.refresh = true,
+                    s if !s.starts_with('-') && opts.set.is_none() => opts.set = Some(s.to_owned()),
+                    other => {
+                        return Err(format!(
+                            "uso: merlin model [--refresh]  o  merlin model <proveedor/modelo>; no entiendo {other:?}"
+                        ));
+                    }
+                }
+            }
+            Ok(Command::Model(opts))
         }
         Some("config") => {
             let rest: Vec<&String> = it.collect();

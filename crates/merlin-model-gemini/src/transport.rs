@@ -233,6 +233,12 @@ const NOT_CHAT: &[&str] = &[
     "audio",
     "veo",
     "live",
+    "lyria",
+    "deep-research",
+    "computer-use",
+    "transcribe",
+    "nano-banana",
+    "robotics",
 ];
 const MIN_CTX: u32 = 16_384;
 

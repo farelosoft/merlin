@@ -53,6 +53,16 @@ pub trait Backend: Send + Sync + 'static {
     /// después de rutear (ADR-0018 §9).
     fn model(&self, spec: &str) -> Result<Self::Model, String>;
 
+    /// El catálogo para elegir modelo (ADR-0020, enmienda 1). Por defecto,
+    /// vacío: un backend de prueba no toca la red.
+    fn catalog(
+        &self,
+        _store: &Arc<SqliteStore>,
+        _refresh: bool,
+    ) -> impl Future<Output = merlin_models::Listing> + Send {
+        std::future::ready(Vec::new())
+    }
+
     /// Si se puede usar un modelo de `provider` (hay adaptador y key). El
     /// motivo, si no: lo ve la persona en `ReviewStarted` (ADR-0018 §9).
     fn available(&self, provider: &str) -> Result<(), String>;
@@ -137,6 +147,12 @@ impl Backend for NativeBackend {
 
     fn model(&self, spec: &str) -> Result<AnyModel, String> {
         AnyModel::for_spec(spec)
+    }
+
+    async fn catalog(&self, store: &Arc<SqliteStore>, refresh: bool) -> merlin_models::Listing {
+        use merlin_ports::Clock;
+        let now = merlin_core::SystemClock.now().0;
+        merlin_models::refresh(&**store, now, refresh).await
     }
 
     fn available(&self, provider: &str) -> Result<(), String> {
