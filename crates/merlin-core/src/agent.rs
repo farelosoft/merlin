@@ -17,6 +17,9 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::Poll;
 
+/// Si un proveedor agota su cuota sin decir cuándo vuelve, se le da por
+/// agotado una hora (#150).
+const QUOTA_DEFAULT_MS: u64 = 60 * 60 * 1000;
 /// Espera máxima entre reintentos del modelo.
 const MAX_BACKOFF_MS: u64 = 30_000;
 /// Resultado que ven el modelo y los clientes de una tool cortada por `Cancel`.
@@ -189,6 +192,29 @@ pub struct Agent<M, T, E, C> {
     session: Session,
     /// Ventana de trabajo efectiva (ya recortada a la del modelo).
     window: merlin_domain::WorkWindow,
+    /// La cadena de respaldo (#150): el modelo de la sesión primero (el
+    /// preferido) y después los de `model.fallback`. El activo está en
+    /// `model`; su lugar en la cadena queda vacío.
+    chain: Vec<Slot<M>>,
+    active: usize,
+    /// Ya hubo un `ModelSwitched`: cada paso dice quién respondió.
+    switched: bool,
+}
+
+/// Un modelo de la cadena de respaldo.
+#[derive(Debug)]
+struct Slot<M> {
+    /// `proveedor/modelo`.
+    spec: String,
+    /// `None` mientras es el activo.
+    model: Option<M>,
+    /// Agotado hasta (ms Unix).
+    until: Option<u64>,
+}
+
+/// El id en el proveedor de `proveedor/modelo`.
+fn bare(spec: &str) -> &str {
+    spec.split_once('/').map_or(spec, |(_, m)| m)
 }
 
 struct Planned {
@@ -219,9 +245,17 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         };
         let model_window = deps.model.capabilities(&config.model).ctx_window;
         let window = merlin_domain::work_window(config.work_window, None, model_window);
+        let chain = vec![Slot {
+            spec: format!("{}/{}", deps.model.provider(), config.model),
+            model: None,
+            until: None,
+        }];
         let agent = Self {
             window,
             req,
+            chain,
+            active: 0,
+            switched: false,
             model: deps.model,
             tools: deps.tools,
             store: deps.store,
@@ -249,6 +283,75 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             )
             .await?;
         Ok(agent)
+    }
+
+    /// Los modelos de respaldo, en orden (`proveedor/modelo` y su adaptador
+    /// ya armado): si el activo agota su cuota, el turno sigue con el primero
+    /// disponible (#150). El de la sesión se ignora si se repite.
+    #[must_use]
+    pub fn with_fallback(mut self, fallback: Vec<(String, M)>) -> Self {
+        for (spec, model) in fallback {
+            if self.chain.iter().any(|s| s.spec == spec) {
+                continue;
+            }
+            self.chain.push(Slot {
+                spec,
+                model: Some(model),
+                until: None,
+            });
+        }
+        self
+    }
+
+    /// El modelo activo, `proveedor/modelo`.
+    pub fn active_model(&self) -> &str {
+        &self.chain[self.active].spec
+    }
+
+    /// El primero de la cadena (en orden) que no es el activo y no está
+    /// agotado a `now`.
+    fn next_available(&self, now: u64) -> Option<usize> {
+        (0..self.chain.len()).find(|&i| {
+            i != self.active
+                && self.chain[i].model.is_some()
+                && self.chain[i].until.is_none_or(|u| u <= now)
+        })
+    }
+
+    /// Cambia al modelo `i` de la cadena y lo deja dicho en la sesión. Solo
+    /// entre pasos: nunca con tools pendientes.
+    async fn switch_to<O: Observer>(
+        &mut self,
+        i: usize,
+        turn: TurnId,
+        reason: String,
+        until: Option<u64>,
+        obs: &mut O,
+    ) -> Result<(), CoreError> {
+        let Some(next) = self.chain[i].model.take() else {
+            return Ok(());
+        };
+        let from = self.chain[self.active].spec.clone();
+        let old = std::mem::replace(&mut self.model, next);
+        self.chain[self.active].model = Some(old);
+        self.active = i;
+        self.switched = true;
+        let to = self.chain[i].spec.clone();
+        self.config.model = bare(&to).to_owned();
+        self.req.model.clone_from(&self.config.model);
+        let model_window = self.model.capabilities(&self.config.model).ctx_window;
+        self.window = merlin_domain::work_window(self.config.work_window, None, model_window);
+        self.emit(
+            Event::ModelSwitched {
+                turn,
+                from,
+                to,
+                reason,
+                until,
+            },
+            obs,
+        )
+        .await
     }
 
     /// Guarda un evento del harness en la sesión (`IssueLoaded`,
@@ -300,6 +403,16 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             obs,
         )
         .await?;
+        // Volvió la cuota del preferido: el turno empieza con él.
+        let now = self.clock.now().0;
+        if self.active != 0
+            && self.chain[0].model.is_some()
+            && self.chain[0].until.is_none_or(|u| u <= now)
+        {
+            let reason = format!("volvió la cuota de {}", self.chain[0].spec);
+            self.chain[0].until = None;
+            self.switch_to(0, turn, reason, None, obs).await?;
+        }
         self.push_user(vec![Content::Text {
             text: prompt.to_owned(),
             signature: None,
@@ -318,6 +431,32 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             };
             let (resp, timing) = match self.complete(turn, obs, cancel.as_mut()).await? {
                 Called::Done(resp, timing) => (resp, timing),
+                Called::Failed(PortError::QuotaExhausted { until_ms }) if self.chain.len() > 1 => {
+                    // Sin tools pendientes (el modelo todavía no respondió):
+                    // se sigue con el siguiente de la cadena.
+                    let now = self.clock.now().0;
+                    let until = until_ms.unwrap_or(now.saturating_add(QUOTA_DEFAULT_MS));
+                    self.chain[self.active].until = Some(until);
+                    if let Some(i) = self.next_available(now) {
+                        let reason = format!("{} agotó su cuota", self.chain[self.active].spec);
+                        self.switch_to(i, turn, reason, Some(until), obs).await?;
+                        continue;
+                    }
+                    let first = self
+                        .chain
+                        .iter()
+                        .filter_map(|s| s.until.map(|u| (u, s.spec.as_str())))
+                        .min();
+                    let why = match first {
+                        Some((u, spec)) => format!(
+                            "todos los modelos agotaron su cuota; el primero en volver es {spec}, en {}",
+                            wait_text(u.saturating_sub(now))
+                        ),
+                        None => "todos los modelos agotaron su cuota".to_owned(),
+                    };
+                    self.session.open_turn_mut()?.fail(short(&why))?;
+                    return self.close(turn, usage, String::new(), last_stop, obs).await;
+                }
                 Called::Failed(e) => {
                     self.session.open_turn_mut()?.fail(short(&e.to_string()))?;
                     return self.close(turn, usage, String::new(), last_stop, obs).await;
@@ -343,6 +482,8 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     parts: Some(parts),
                     latency_ms: Some(timing.latency_ms),
                     ttft_ms: timing.ttft_ms,
+                    provider: self.switched.then(|| self.model.provider().to_owned()),
+                    model: self.switched.then(|| self.config.model.clone()),
                 },
                 obs,
             )
@@ -818,6 +959,17 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             },
         );
         Ok(())
+    }
+}
+
+/// «2 h 5 min», «12 min», «40 s».
+fn wait_text(ms: u64) -> String {
+    let s = ms / 1000;
+    match (s / 3600, (s % 3600) / 60) {
+        (0, 0) => format!("{s} s"),
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
     }
 }
 

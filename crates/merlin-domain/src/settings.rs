@@ -26,6 +26,9 @@ pub const TUI_MANOLO: &str = "tui.manolo";
 /// Modelo de las sesiones nuevas (`proveedor/modelo`, ADR-0020 enmienda 1);
 /// vacío: `$MERLIN_MODEL` o el de fábrica.
 pub const MODEL_DEFAULT: &str = "model.default";
+/// Modelos de respaldo, en orden, separados por comas (#150): si el activo
+/// agota su cuota, la sesión sigue con el primero disponible.
+pub const MODEL_FALLBACK: &str = "model.fallback";
 
 /// Modelo de Melba por riesgo y tamaño del diff (ADR-0018 §9):
 /// `proveedor/modelo` o vacío (sin celda).
@@ -196,6 +199,11 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         "modelo de las sesiones nuevas (proveedor/modelo; vacío: $MERLIN_MODEL o gemini/gemini-4-hydrogen); elígelo con `merlin model`",
     ),
     (
+        MODEL_FALLBACK,
+        "",
+        "modelos de respaldo, en orden y separados por comas (proveedor/modelo); si el activo agota su cuota, la sesión sigue con el primero disponible y vuelve al preferido cuando recupera la cuota",
+    ),
+    (
         MELBA_AUTO_LOW,
         "nada",
         "al terminar un turno que escribió archivos, con riesgo bajo: nada, sugerir revisar con Melba o lanzarla",
@@ -315,6 +323,7 @@ pub fn spec(key: &str) -> Option<(&'static str, Kind)> {
             },
         ),
         MODEL_DEFAULT => ("Modelo por defecto", ROUTE),
+        MODEL_FALLBACK => ("Modelos de respaldo", FALLBACK),
         THEME => ("Tema", Kind::Choice(&["auto", "oscuro", "claro"])),
         TUI_DETAIL => ("Detalle de la TUI", Kind::Choice(&["simple", "detallado"])),
         TUI_MANOLO => ("Manolo", Kind::Choice(ManoloMode::VALUES)),
@@ -375,6 +384,10 @@ pub fn spec(key: &str) -> Option<(&'static str, Kind)> {
         _ => return None,
     })
 }
+
+const FALLBACK: Kind = Kind::Text {
+    hint: "proveedor/modelo separados por comas, p. ej. groq/openai/gpt-oss-120b, cerebras/gpt-oss-120b",
+};
 
 const ROUTE: Kind = Kind::Text {
     hint: "proveedor/modelo, p. ej. gemini/gemini-4-neon; vacío: sin elegir",
@@ -456,6 +469,9 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
             .ok_or_else(|| {
                 format!("{TUI_MANOLO} es auto, graficos, bloques o apagado, no {value:?}")
             }),
+        MODEL_FALLBACK => fallback_list(value)
+            .map(|l| l.join(", "))
+            .map_err(|e| format!("{MODEL_FALLBACK}: {e}")),
         k if k == MODEL_DEFAULT || MELBA_ROUTES.iter().flatten().any(|r| *r == k) => {
             let v = value.trim();
             if v.is_empty() {
@@ -509,6 +525,19 @@ fn number(key: &str, value: &str, min: u64, max: u64) -> Result<String, String> 
 }
 
 /// El valor guardado de `key` si es válido; si no, el de por defecto.
+/// La lista de respaldo (`model.fallback`): `proveedor/modelo` separados por
+/// comas, sin vacíos ni repetidos.
+pub fn fallback_list(value: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in value.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let spec = ModelRef::parse(part)?.to_string();
+        if !out.contains(&spec) {
+            out.push(spec);
+        }
+    }
+    Ok(out)
+}
+
 pub fn value_of<'a>(pairs: &'a [(&'a str, &'a str)], key: &str) -> String {
     pairs
         .iter()
@@ -769,5 +798,18 @@ mod tests {
                 max_files: 5
             }
         );
+    }
+
+    #[test]
+    fn la_lista_de_respaldo_se_normaliza() {
+        assert_eq!(
+            validate(
+                MODEL_FALLBACK,
+                " groq/openai/gpt-oss-120b ,cerebras/gpt-oss-120b,, groq/openai/gpt-oss-120b"
+            ),
+            Ok("groq/openai/gpt-oss-120b, cerebras/gpt-oss-120b".to_owned())
+        );
+        assert_eq!(validate(MODEL_FALLBACK, " "), Ok(String::new()));
+        assert!(validate(MODEL_FALLBACK, "groq/x, sin-barra").is_err());
     }
 }
