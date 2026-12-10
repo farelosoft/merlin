@@ -47,7 +47,7 @@ pub use error::PortError;
 pub use events::{EventStore, Offset, StoredEvent};
 pub use issue_tracker::{Issue, IssueTracker, READ_ISSUE_CLASS};
 pub use model::{
-    Block, Capabilities, Content, Message, ModelEvent, ModelPort, ModelRequest, ModelResponse,
+    Block, Capabilities, Content, Message, ModelEvent, ModelInfo, ModelPort, ModelRequest, ModelResponse,
     ModelSink, Role, StopReason, ToolSpec,
 };
 pub use projects::ProjectStore;
