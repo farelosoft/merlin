@@ -1,0 +1,338 @@
+#![allow(clippy::expect_used)] // tests de integración
+//! El adaptador contra un servidor HTTP local que imita a la API.
+
+use merlin_domain::{PermissionClass, Usage};
+use merlin_model_openai::{ApiKey, GENERIC, OpenAiModel};
+use merlin_ports::{
+    Content, Message, ModelPort, ModelRequest, PortError, Role, StopReason, ToolSpec,
+};
+use pollster::block_on;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const KEY: &str = "sk-clave-de-prueba";
+
+#[derive(Debug)]
+struct Seen {
+    request_line: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Seen {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+fn read_request(stream: &mut TcpStream) -> Seen {
+    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line).expect("línea");
+    let mut headers = Vec::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("cabecera");
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        let (k, v) = line.split_once(':').expect("k: v");
+        headers.push((k.trim().to_lowercase(), v.trim().to_owned()));
+    }
+    let len: usize = headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .map(|(_, v)| v.parse().expect("len"))
+        .unwrap_or(0);
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body).expect("cuerpo");
+    Seen {
+        request_line: request_line.trim_end().to_owned(),
+        headers,
+        body: String::from_utf8(body).expect("utf8"),
+    }
+}
+
+/// Servidor de una sola conexión: responde `status` con `body` y las
+/// cabeceras extra, y devuelve lo recibido.
+fn serve(status: &str, extra: &str, body: String) -> (String, mpsc::Receiver<Seen>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}/v1", listener.local_addr().expect("addr"));
+    let (tx, rx) = mpsc::channel();
+    let head = format!(
+        "HTTP/1.1 {status}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let seen = read_request(&mut stream);
+        stream.write_all(head.as_bytes()).expect("head");
+        stream.write_all(body.as_bytes()).expect("body");
+        let _ = tx.send(seen);
+    });
+    (base, rx)
+}
+
+const SSE: &str = "content-type: text/event-stream\r\n";
+const JSON: &str = "content-type: application/json\r\n";
+
+fn model(base: &str) -> OpenAiModel {
+    OpenAiModel::with_base_url(&GENERIC, Some(ApiKey::new(KEY).expect("key")), base)
+}
+
+fn request() -> ModelRequest {
+    ModelRequest {
+        model: "meta-llama/llama-4:free".into(),
+        system: vec![],
+        tools: vec![ToolSpec {
+            name: "fs.read".into(),
+            description: "lee un archivo".into(),
+            input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"}}}"#
+                .into(),
+            class: PermissionClass::Read,
+        }],
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![Content::Text {
+                text: "lee a.txt y b.txt".into(),
+                signature: None,
+            }],
+        }],
+        max_tokens: 256,
+        thinking_tokens: None,
+    }
+}
+
+fn sse(chunks: &[&str]) -> String {
+    chunks
+        .iter()
+        .map(|c| format!("data: {c}\n\n"))
+        .collect::<String>()
+        + "data: [DONE]\n\n"
+}
+
+#[test]
+fn fixture_tools_en_paralelo_y_la_key_solo_va_en_la_cabecera() {
+    let (base, seen) = serve(
+        "200 OK",
+        SSE,
+        include_str!("fixtures/generic/tools.sse").into(),
+    );
+    let mut sink: Vec<String> = Vec::new();
+    let resp = block_on(model(&base).complete(&request(), &mut sink)).expect("respuesta");
+    assert_eq!(
+        sink,
+        [
+            "thinking:Necesito leer ",
+            "thinking:los dos archivos.",
+            "text:Leo ambos.",
+            "tool:call_abc:fs.read",
+            "tool:call_def:fs.read",
+        ]
+    );
+    assert_eq!(resp.stop, StopReason::ToolUse);
+    assert_eq!(
+        resp.content[2..],
+        [
+            Content::ToolUse {
+                id: "call_abc".into(),
+                name: "fs.read".into(),
+                input_json: r#"{"path":"a.txt"}"#.into(),
+                signature: None
+            },
+            Content::ToolUse {
+                id: "call_def".into(),
+                name: "fs.read".into(),
+                input_json: r#"{"path":"b.txt"}"#.into(),
+                signature: None
+            },
+        ]
+    );
+    assert_eq!(
+        resp.usage,
+        Usage {
+            input: 300,
+            output: 64,
+            cache_read: 512,
+            cache_write: 0
+        }
+    );
+
+    let seen = seen.recv_timeout(Duration::from_secs(5)).expect("petición");
+    assert_eq!(seen.request_line, "POST /v1/chat/completions HTTP/1.1");
+    assert_eq!(
+        seen.header("authorization"),
+        Some(format!("Bearer {KEY}").as_str())
+    );
+    assert!(!seen.request_line.contains(KEY), "la key no va en la URL");
+    let body: serde_json::Value = serde_json::from_str(&seen.body).expect("json");
+    assert_eq!(body["model"], "meta-llama/llama-4:free");
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["tools"][0]["function"]["name"], "fs_read");
+}
+
+#[test]
+fn sin_key_no_manda_authorization() {
+    let body = sse(&[r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#]);
+    let (base, seen) = serve("200 OK", SSE, body);
+    let m = OpenAiModel::with_base_url(&GENERIC, None, &base);
+    let mut sink: Vec<String> = Vec::new();
+    let resp = block_on(m.complete(&request(), &mut sink)).expect("respuesta");
+    assert_eq!(resp.stop, StopReason::EndTurn);
+    let seen = seen.recv_timeout(Duration::from_secs(5)).expect("petición");
+    assert_eq!(seen.header("authorization"), None);
+}
+
+#[test]
+fn rate_limit_con_retry_after() {
+    let body = r#"{"error":{"message":"Rate limit reached","type":"tokens","code":"rate_limit_exceeded"}}"#;
+    let (base, _seen) = serve(
+        "429 Too Many Requests",
+        &format!("{JSON}retry-after: 7\r\n"),
+        body.into(),
+    );
+    let mut sink: Vec<String> = Vec::new();
+    let err = block_on(model(&base).complete(&request(), &mut sink)).expect_err("429");
+    assert_eq!(
+        err,
+        PortError::RateLimited {
+            retry_after_ms: 7_000
+        }
+    );
+}
+
+#[test]
+fn rate_limit_con_reset_estilo_go() {
+    let (base, _seen) = serve(
+        "429 Too Many Requests",
+        &format!("{JSON}x-ratelimit-reset-requests: 1m30s\r\n"),
+        r#"{"error":{"message":"slow down"}}"#.into(),
+    );
+    let mut sink: Vec<String> = Vec::new();
+    let err = block_on(model(&base).complete(&request(), &mut sink)).expect_err("429");
+    assert_eq!(
+        err,
+        PortError::RateLimited {
+            retry_after_ms: 90_000
+        }
+    );
+}
+
+#[test]
+fn cuota_agotada_no_se_reintenta() {
+    let body = r#"{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}"#;
+    let (base, _seen) = serve("429 Too Many Requests", JSON, body.into());
+    let mut sink: Vec<String> = Vec::new();
+    let err = block_on(model(&base).complete(&request(), &mut sink)).expect_err("cuota");
+    assert_eq!(err, PortError::QuotaExhausted { until_ms: None });
+    assert!(!err.is_retryable());
+}
+
+#[test]
+fn key_invalida_es_unauthorized_y_no_filtra_la_key() {
+    let body = r#"{"error":{"message":"Invalid API Key","type":"invalid_request_error","code":"invalid_api_key"}}"#;
+    let (base, _seen) = serve("401 Unauthorized", JSON, body.into());
+    let mut sink: Vec<String> = Vec::new();
+    let err = block_on(model(&base).complete(&request(), &mut sink)).expect_err("401");
+    assert!(
+        matches!(&err, PortError::Unauthorized(m) if m.contains("Invalid API Key")),
+        "{err:?}"
+    );
+    assert!(!err.to_string().contains(KEY));
+}
+
+#[test]
+fn error_a_mitad_del_stream_con_http_200() {
+    let body = sse(&[
+        r#"{"choices":[{"delta":{"content":"parcial"}}]}"#,
+        r#"{"error":{"code":"server_error","message":"upstream cayó"},"choices":[{"delta":{"content":""},"finish_reason":"error"}]}"#,
+    ]);
+    let (base, _seen) = serve("200 OK", SSE, format!(": OPENROUTER PROCESSING\n\n{body}"));
+    let mut sink: Vec<String> = Vec::new();
+    let err = block_on(model(&base).complete(&request(), &mut sink)).expect_err("error");
+    assert!(
+        matches!(&err, PortError::Unavailable(m) if m.contains("upstream cayó")),
+        "{err:?}"
+    );
+    assert!(err.is_retryable());
+}
+
+#[test]
+fn servidor_caido_es_reintentable() {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("addr")
+        .port();
+    let mut sink: Vec<String> = Vec::new();
+    let err = block_on(model(&format!("http://127.0.0.1:{port}")).complete(&request(), &mut sink))
+        .expect_err("sin servidor");
+    assert!(err.is_retryable(), "{err:?}");
+    assert!(!err.to_string().contains(KEY));
+}
+
+#[test]
+fn modelo_vacio_se_rechaza_sin_red() {
+    let mut sink: Vec<String> = Vec::new();
+    for bad in ["", "  ", "a\nb"] {
+        let mut req = request();
+        req.model = bad.into();
+        let err =
+            block_on(model("http://127.0.0.1:9").complete(&req, &mut sink)).expect_err("inválido");
+        assert!(matches!(err, PortError::Invalid(_)), "{bad:?}: {err:?}");
+    }
+}
+
+#[test]
+fn soltar_el_futuro_corta_la_conexion() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        read_request(&mut stream);
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+            )
+            .expect("head");
+        // Comentarios sin fin: el cliente debe cortar al soltarse el futuro.
+        let start = Instant::now();
+        let cut = loop {
+            if stream.write_all(b"data: {\"choices\":[]}\n\n").is_err() {
+                break true;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let _ = tx.send(cut);
+    });
+
+    let m = model(&base);
+    let req = request();
+    let mut sink: Vec<String> = Vec::new();
+    let mut fut = Box::pin(m.complete(&req, &mut sink));
+    let mut cx = Context::from_waker(Waker::noop());
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(300) {
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(fut);
+    assert!(
+        rx.recv_timeout(Duration::from_secs(10)).expect("servidor"),
+        "la conexión siguió abierta tras soltar el futuro"
+    );
+}
