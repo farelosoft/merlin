@@ -139,6 +139,23 @@ guardada (`merlin config set tui-detail simple|detallado`).
 - Si el daemon responde con un error, el aviso aparece en rojo en el borde de
   la caja de texto.
 
+## Manolo, el estado de un vistazo
+
+Manolo, el armadillo mago de merlin, muestra con lo que hace qué está pasando
+(ADR-0022): duerme hecho bola cuando no hay nada, escarba mientras corren
+tools, se para atento cuando te espera, se come los bugs que encuentra Melba,
+salta cuando los checks pasan y se enrolla si el turno falla.
+
+- **Entero** aparece arriba del panel lateral y a la derecha del Inicio, si la
+  terminal tiene al menos 100 columnas y 30 filas. Se dibuja con medios bloques
+  (`▀`, dos píxeles por carácter), así que se ve en cualquier terminal con
+  color; las partes sin dibujo llevan el fondo del tema.
+- **Solo la piedra** de su sombrero, en la línea de estado, con menos lugar o
+  sin color. Va siempre, también en el modo simple.
+- **Lo que cuesta:** se redibuja a 10 cuadros por segundo despierto y a 2
+  dormido, y solo mientras se ve; con el panel cerrado y fuera del Inicio no
+  hay temporizador. Con Manolo dormido la TUI usa menos del 1 % de CPU.
+
 ## La línea de estado
 
 La última línea siempre dice qué pasa y cuánto cuesta. Se arma solo con los
@@ -282,7 +299,8 @@ espacio: no se envía.)
 
 `ctrl-s` abre el **Inicio** en lugar de la conversación (en la cabecera se
 marca la pestaña 4 Sesiones). Sirve para ver de un vistazo qué pasa en todos
-tus proyectos y atender lo urgente sin entrar sesión por sesión:
+tus proyectos y atender lo urgente sin entrar sesión por sesión. Con al
+menos 100×30, Manolo acompaña arriba a la derecha:
 
 ```text
 ╭ Inicio ─────────────────────────────────────────────────────────────────╮
@@ -327,7 +345,8 @@ tus proyectos y atender lo urgente sin entrar sesión por sesión:
 ## El panel (`ctrl-p`)
 
 Con 100 columnas o más el panel está abierto a la derecha; `ctrl-p` lo cierra
-y lo vuelve a abrir. Con menos ancho, `ctrl-p` lo abre encima, a la derecha,
+y lo vuelve a abrir. Con 30 filas o más, Manolo va arriba del panel (ver
+[Manolo](#manolo-el-estado-de-un-vistazo)). Con menos ancho, `ctrl-p` lo abre encima, a la derecha,
 sin reacomodar el texto de debajo.
 
 ```text

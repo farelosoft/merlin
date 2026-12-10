@@ -45,9 +45,6 @@ use std::process::ExitCode;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-/// Cada cuánto se redibuja con un turno en curso (el indicador animado).
-const TICK: Duration = Duration::from_millis(render::SPIN_MS);
-
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -269,9 +266,10 @@ fn run(mut app: App, attached: Attached, connector: Connector) -> Result<()> {
         terminal.draw(|f| app.draw(f))?;
         loop {
             // Con un turno en curso se redibuja seguido para que avancen el
-            // indicador y los relojes; sin turno, se duerme hasta que pase algo.
-            let first = if app.animating() {
-                match inbox.recv_timeout(TICK) {
+            // indicador y los relojes; con Manolo a la vista, a su ritmo; si
+            // no, se duerme hasta que pase algo.
+            let first = if let Some(wait) = app.wait() {
+                match inbox.recv_timeout(wait) {
                     Ok(m) => Some(m),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),

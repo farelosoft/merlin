@@ -9,11 +9,29 @@
 //! - [`Manolo`] junta todo con el motor de `manolo-core`. Los eventos viejos
 //!   (el replay al abrir una sesión) solo mueven el estado: el motor
 //!   arranca donde dejó el último, sin animar lo que ya pasó.
+//! - [`Manolo::draw_blocks`] lo dibuja entero en medios bloques (HU #174,
+//!   ADR-0022 §2): en el Inicio y arriba del panel lateral.
 
-use manolo_core::{Engine, Gem, GemState, Library, Signal};
+use super::theme::Theme;
+use manolo_core::term::{BLOCK_PX, block_cell};
+use manolo_core::{Engine, Gem, GemState, Library, SceneId, Signal};
 use merlin_domain::{Decision, ToolCallId, TurnState};
 use merlin_protocol::{Event, Verdict};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use std::collections::HashSet;
+use std::time::Duration;
+
+/// Manolo entero en medios bloques: 24 columnas × 12 filas (`▀`, 2 px por fila).
+pub const COLS: u16 = BLOCK_PX as u16;
+pub const ROWS: u16 = (BLOCK_PX / 2) as u16;
+/// Terminal mínima para verlo entero; más chica, solo la piedra (ADR-0022 §3).
+pub const MIN_W: u16 = 100;
+pub const MIN_H: u16 = 30;
+/// Redibujo con Manolo a la vista: 10 cuadros por segundo despierto, 2
+/// dormido (ADR-0022 §4).
+const AWAKE: Duration = Duration::from_millis(100);
+const ASLEEP: Duration = Duration::from_millis(500);
 
 /// Un evento con más de esto de antigüedad es historia: no se anima.
 pub const STALE_MS: u64 = 5_000;
@@ -225,7 +243,7 @@ impl Manolo {
     fn awake(&self) -> bool {
         self.engine
             .as_ref()
-            .is_some_and(|e| e.scene() != manolo_core::SceneId::Duerme)
+            .is_some_and(|e| e.scene() != SceneId::Duerme)
     }
 
     /// La piedra para `context_used` (fracción de la ventana).
@@ -241,6 +259,55 @@ impl Manolo {
                 },
                 glow: 1.0,
             },
+        }
+    }
+
+    /// Cada cuánto redibujar mientras se ve entero.
+    pub fn frame_every(&self) -> Duration {
+        let asleep = self
+            .engine
+            .as_ref()
+            .is_none_or(|e| e.scene() == SceneId::Duerme);
+        if asleep { ASLEEP } else { AWAKE }
+    }
+
+    /// Dibuja el cuadro actual en medios bloques, centrado arriba de `area`
+    /// (hasta [`COLS`] × [`ROWS`]): el píxel de arriba va en el frente de
+    /// `▀` y el de abajo en el fondo; los transparentes, del fondo del tema.
+    /// Sin color no dibuja nada: queda la piedra en la línea de estado.
+    pub fn draw_blocks(&self, area: Rect, buf: &mut Buffer, th: &Theme) {
+        if !th.colored() {
+            return;
+        }
+        let Some(px) = self
+            .engine
+            .as_ref()
+            .and_then(|e| block_cell(e.frame().cell))
+        else {
+            return;
+        };
+        let (px, _) = px.as_chunks::<4>();
+        let w = area.width.min(COLS);
+        let h = area.height.min(ROWS);
+        let x0 = area.x + (area.width - w) / 2;
+        let side = usize::from(COLS);
+        let paint = |p: Option<&[u8; 4]>| match p {
+            Some(&[r, g, b, 255]) => Some(th.paint([r, g, b])),
+            _ => None,
+        };
+        for row in 0..h {
+            for col in 0..w {
+                let at = |y: usize| paint(px.get(y * side + usize::from(col)));
+                let (top, bottom) = (at(usize::from(row) * 2), at(usize::from(row) * 2 + 1));
+                if top.is_none() && bottom.is_none() {
+                    continue;
+                }
+                if let Some(c) = buf.cell_mut((x0 + col, area.y + row)) {
+                    c.set_symbol("▀")
+                        .set_fg(top.unwrap_or(th.bg()))
+                        .set_bg(bottom.unwrap_or(th.bg()));
+                }
+            }
         }
     }
 
@@ -260,7 +327,7 @@ impl Manolo {
     }
 
     #[cfg(test)]
-    fn scene(&self) -> Option<manolo_core::SceneId> {
+    fn scene(&self) -> Option<SceneId> {
         self.engine.as_ref().map(Engine::scene)
     }
 }
@@ -290,7 +357,6 @@ pub fn gem_word(state: GemState) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manolo_core::SceneId;
     use merlin_domain::{Finding, Location, PermissionClass, Severity, TurnFailure, TurnId, Usage};
 
     fn call(n: u32) -> ToolCallId {
@@ -553,6 +619,53 @@ mod tests {
         m.on(&proposed(1, Decision::Allow), t, t);
         assert_eq!(m.gem(0.0).state, GemState::Working);
         assert!(!m.settling());
+    }
+
+    #[test]
+    fn despierto_10_cuadros_por_segundo_y_dormido_2() {
+        let mut m = Manolo::default();
+        m.tick(0);
+        assert_eq!(m.frame_every(), ASLEEP, "abre dormido");
+        m.on(&proposed(1, Decision::Allow), 0, 0);
+        assert_eq!(m.frame_every(), AWAKE);
+        m.on(&finished(1), 0, 0);
+        // 20 s sin actividad: se enrolla y vuelve a dormir.
+        let mut t = 0;
+        while m.frame_every() == AWAKE && t < 60_000 {
+            t += 100;
+            m.tick(t);
+        }
+        assert_eq!(m.frame_every(), ASLEEP, "a los {t} ms sigue despierto");
+        assert!(t >= 20_000, "se durmió a los {t} ms");
+    }
+
+    #[test]
+    fn dibuja_con_medio_bloque_arte_arriba_y_fondo_abajo() {
+        use crate::tui::theme::Depth;
+        use ratatui::style::Color;
+        let mut m = Manolo::default();
+        m.tick(0);
+        let th = Theme::new(true, Depth::True);
+        let area = Rect::new(0, 0, 30, 14);
+        let mut buf = Buffer::empty(area);
+        m.draw_blocks(area, &mut buf, &th);
+        let drawn: Vec<_> = buf.content.iter().filter(|c| c.symbol() == "▀").collect();
+        assert!(drawn.len() > 50);
+        // Centrado: 3 columnas libres a cada lado y nada debajo de la fila 12.
+        for (i, c) in buf.content.iter().enumerate() {
+            let (x, y) = (i % 30, i / 30);
+            if c.symbol() == "▀" {
+                assert!((3..27).contains(&x) && y < 12, "({x}, {y})");
+            }
+        }
+        // Las celdas con un solo píxel de arte llevan el fondo del tema en
+        // la otra mitad.
+        assert!(drawn.iter().any(|c| c.bg == th.bg()));
+        assert!(drawn.iter().all(|c| matches!(c.fg, Color::Rgb(..))));
+        // Sin color no dibuja: queda la piedra.
+        let mut buf = Buffer::empty(area);
+        m.draw_blocks(area, &mut buf, &Theme::new(true, Depth::None));
+        assert!(buf.content.iter().all(|c| c.symbol() == " "));
     }
 
     #[test]
