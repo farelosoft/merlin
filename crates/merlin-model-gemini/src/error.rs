@@ -6,6 +6,9 @@ use serde_json::Value;
 
 /// Espera por defecto ante un 429 sin `retryDelay`.
 const DEFAULT_RETRY_MS: u64 = 2_000;
+/// Un 429 que pide esperar más que esto ya no es «por minuto»: es cuota
+/// agotada y no se reintenta (el respaldo de #150 cambia de proveedor).
+const QUOTA_MIN_WAIT_MS: u64 = 10 * 60 * 1000;
 
 pub(crate) fn from_api(http_status: u16, err: &ApiError) -> PortError {
     let code = if err.code == 0 { http_status } else { err.code };
@@ -21,14 +24,48 @@ pub(crate) fn from_api(http_status: u16, err: &ApiError) -> PortError {
         // Sin saldo prepago: reintentar no sirve.
         402 => PortError::Unauthorized(msg),
         404 => PortError::NotFound(msg),
-        429 => PortError::RateLimited {
-            retry_after_ms: retry_delay_ms(&err.details).unwrap_or(DEFAULT_RETRY_MS),
-        },
+        429 => {
+            let wait = retry_delay_ms(&err.details);
+            if per_day(&err.details) || wait.is_some_and(|w| w >= QUOTA_MIN_WAIT_MS) {
+                PortError::QuotaExhausted {
+                    until_ms: wait.map(|w| now_ms().saturating_add(w)),
+                }
+            } else {
+                PortError::RateLimited {
+                    retry_after_ms: wait.unwrap_or(DEFAULT_RETRY_MS),
+                }
+            }
+        }
         408 | 504 => PortError::Timeout(0),
         499 => PortError::Cancelled,
         500..=599 => PortError::Unavailable(msg),
         _ => PortError::Other(msg),
     }
+}
+
+/// `QuotaFailure` con una cuota diaria (`quotaId`
+/// `GenerateRequestsPerDayPerProjectPerModel-FreeTier`).
+fn per_day(details: &[Value]) -> bool {
+    details.iter().any(|d| {
+        d.get("@type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.ends_with("google.rpc.QuotaFailure"))
+            && d.get("violations")
+                .and_then(Value::as_array)
+                .is_some_and(|vs| {
+                    vs.iter().any(|v| {
+                        v.get("quotaId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|q| q.contains("PerDay"))
+                    })
+                })
+    })
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// `RetryInfo.retryDelay` (p. ej. `"12s"` o `"1.5s"`) si la API lo envía.
@@ -97,5 +134,41 @@ mod tests {
                 retry_after_ms: DEFAULT_RETRY_MS
             }
         );
+    }
+
+    #[test]
+    fn la_cuota_diaria_no_se_reintenta() {
+        // El cuerpo real del 429 del plan gratis (recortado).
+        let details = vec![
+            json!({"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[
+                {"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"20"}
+            ]}),
+            json!({"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"51728s"}),
+        ];
+        let before = now_ms();
+        let e = from_api(429, &api(429, "RESOURCE_EXHAUSTED", details));
+        let u = match e {
+            PortError::QuotaExhausted { until_ms: Some(u) } => u,
+            _ => 0,
+        };
+        assert!(u >= before + 51_728_000 && u < before + 51_738_000, "{u}");
+        assert!(!e.is_retryable());
+        // Una espera larga sin QuotaFailure también es cuota.
+        let long =
+            vec![json!({"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"3600s"})];
+        assert!(matches!(
+            from_api(429, &api(429, "RESOURCE_EXHAUSTED", long)),
+            PortError::QuotaExhausted { until_ms: Some(_) }
+        ));
+        // Por minuto sigue siendo reintento.
+        let minute = vec![
+            json!({"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[
+                {"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}
+            ]}),
+        ];
+        assert!(matches!(
+            from_api(429, &api(429, "RESOURCE_EXHAUSTED", minute)),
+            PortError::RateLimited { .. }
+        ));
     }
 }
