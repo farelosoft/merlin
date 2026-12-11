@@ -207,9 +207,18 @@ pub(crate) async fn edit<S: Sandbox>(sb: &S, args: EditArgs) -> Result<ToolOutpu
     let res = blocking(move || -> Result<usize, String> {
         let bytes = std::fs::read(&path).map_err(|e| format!("{rel}: {e}"))?;
         let text = String::from_utf8(bytes).map_err(|_| format!("{rel} no es UTF-8"))?;
-        let count = text.matches(&args.old_string).count();
+        // Una sola pasada en el caso normal; la limpieza solo si no aparece.
+        let (old, new, count) = match text.matches(&args.old_string).count() {
+            0 => match without_line_numbers(&text, &args.old_string, &args.new_string) {
+                Some((old, new)) => {
+                    let n = text.matches(&old).count();
+                    (old, new, n)
+                }
+                None => return Err(not_found(&text, &args.old_string, &rel)),
+            },
+            n => (args.old_string, args.new_string, n),
+        };
         match count {
-            0 => return Err(format!("old_string no aparece en {rel}")),
             1 => {}
             n if !args.replace_all => {
                 return Err(format!(
@@ -218,7 +227,7 @@ pub(crate) async fn edit<S: Sandbox>(sb: &S, args: EditArgs) -> Result<ToolOutpu
             }
             _ => {}
         }
-        let new = text.replace(&args.old_string, &args.new_string);
+        let new = text.replace(&old, &new);
         atomic_write(&path, new.as_bytes()).map_err(|e| format!("{rel}: {e}"))?;
         Ok(count)
     })
@@ -231,6 +240,108 @@ pub(crate) async fn edit<S: Sandbox>(sb: &S, args: EditArgs) -> Result<ToolOutpu
         )),
         Err(msg) => tool_error(msg),
     })
+}
+
+/// Las dos formas en que un modelo copia la numeración de `fs.read`
+/// (`{n:>6}\t{línea}`): con el tab, o con el tab perdido y la sangría
+/// intacta detrás del número.
+const NUMBERED: [fn(&str) -> Option<&str>; 2] = [
+    |l| {
+        let rest = l.trim_start_matches(' ');
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        (digits > 0)
+            .then(|| rest[digits..].strip_prefix('\t'))
+            .flatten()
+    },
+    |l| {
+        let rest = l.trim_start_matches(' ');
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        (digits > 0 && rest[digits..].starts_with(' ')).then(|| &rest[digits + 1..])
+    },
+];
+
+/// #209: si `old` no aparece pero cada línea trae un número de `fs.read`,
+/// se quita y se prueba de nuevo. `new` se limpia igual solo si todas sus
+/// líneas lo traen. Nada cambia si el texto limpio tampoco aparece.
+fn without_line_numbers(text: &str, old: &str, new: &str) -> Option<(String, String)> {
+    NUMBERED.iter().find_map(|strip| {
+        let clean = strip_all(old, *strip)?;
+        if clean.is_empty() || !text.contains(&clean) {
+            return None;
+        }
+        // Solo si `new` arranca en la misma línea: «    404 => x» es código,
+        // no la línea 404.
+        let new = match strip_all(new, *strip) {
+            Some(n) if first_number(new) == first_number(old) => n,
+            _ => new.to_owned(),
+        };
+        Some((clean, new))
+    })
+}
+
+fn first_number(s: &str) -> Option<&str> {
+    let rest = s.trim_start_matches(' ');
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    (digits > 0).then(|| &rest[..digits])
+}
+
+/// Aplica `strip` a cada línea; `None` si alguna no tiene el prefijo.
+fn strip_all(s: &str, strip: fn(&str) -> Option<&str>) -> Option<String> {
+    let mut out = String::with_capacity(s.len());
+    for (i, line) in s.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        // La última línea vacía (un `\n` final) no lleva número.
+        if line.is_empty() && i > 0 {
+            continue;
+        }
+        out.push_str(strip(line)?);
+    }
+    Some(out)
+}
+
+/// «No aparece», con la línea del archivo más parecida a la primera del
+/// fragmento: casi siempre la diferencia está en la sangría o en un número
+/// de línea copiado.
+fn not_found(text: &str, old: &str, rel: &str) -> String {
+    let first = old.lines().map(str::trim).find(|l| !l.is_empty());
+    let hint = first.and_then(|want| {
+        let bare = NUMBERED
+            .iter()
+            .find_map(|f| f(want))
+            .map_or(want, str::trim);
+        // La de prefijo común más largo, si comparten al menos 8 bytes.
+        text.lines()
+            .enumerate()
+            .map(|(i, l)| (common_prefix(l.trim(), bare), i, l.trim()))
+            .filter(|(n, _, _)| *n >= 8)
+            .max_by_key(|(n, i, _)| (*n, std::cmp::Reverse(*i)))
+            .map(|(_, i, l)| format!("; la línea {} se parece: {}", i + 1, clip(l, 120)))
+    });
+    match hint {
+        Some(h) => format!(
+            "old_string no aparece en {rel}{h}. Copia el texto exacto, con su sangría y sin los números de línea de fs.read"
+        ),
+        None => format!(
+            "old_string no aparece en {rel}. Copia el texto exacto, con su sangría y sin los números de línea de fs.read"
+        ),
+    }
+}
+
+fn common_prefix(a: &str, b: &str) -> usize {
+    a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
+}
+
+fn clip(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut cut = max;
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &s[..cut]
 }
 
 fn ok(head: String) -> ToolOutput {
