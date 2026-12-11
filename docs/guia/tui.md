@@ -417,6 +417,26 @@ sin reacomodar el texto de debajo.
   momento: con una pregunta pendiente, `y aprueba · n niega`; con una
   tarjeta elegida, cómo desplegarla; escribiendo, cómo hacer otra línea.
 
+## Lo que dice contra lo que hizo
+
+Al cerrar un turno, merlin compara lo que el agente afirma en su texto final
+con las tools que de verdad terminaron bien en la sesión, sin modelo:
+
+| Si dice que… | hace falta |
+| --- | --- |
+| hizo un commit | un `git.commit` (o `git commit` por `shell`) que terminó bien |
+| corrió los tests / pasan | un comando de tests por `shell` |
+| formateó el código | un comando fmt por `shell` |
+| agregó un test | una escritura en un archivo de tests |
+| abrió el PR | un `pr.open` que terminó bien |
+
+Si algo no cuadra, aparece un aviso antes del resumen: «⚠ Lo que dice no
+cuadra con lo que hizo: dice que hizo un commit; ningún git.commit terminó
+bien». Queda en la sesión (`ClaimsUnbacked`). merlin no corrige nada: te
+avisa para que no confíes en un «listo» sin evidencia. Las oraciones que
+niegan o dejan algo para después («el commit no se completó aún») no
+cuentan.
+
 ## Revisar con Melba (`ctrl-r`)
 
 Melba es la revisora adversarial: lee el cambio de la rama sin ver la

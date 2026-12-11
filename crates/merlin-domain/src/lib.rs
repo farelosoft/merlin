@@ -13,6 +13,7 @@
 
 mod budget;
 mod error;
+pub mod evidence;
 mod finding;
 pub mod git_template;
 mod ids;

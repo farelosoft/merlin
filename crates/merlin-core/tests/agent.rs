@@ -1205,3 +1205,46 @@ fn tras_la_espera_el_turno_siguiente_vuelve_al_preferido() {
     assert_eq!(out.text, "de vuelta");
     assert_eq!(agent.active_model(), "scripted/m");
 }
+
+// ── Listo con evidencia (#211) ─────────────────────────────────────────────
+
+#[test]
+fn un_cierre_que_afirma_sin_respaldo_queda_marcado_antes_del_fin() {
+    let (_h, mut agent, mut rec) = harness(
+        vec![Ok(text(
+            "Listo: hice el commit y corrí cargo test, todo pasa.",
+        ))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
+    let k = kinds(&rec);
+    let at = k
+        .iter()
+        .position(|k| *k == "ClaimsUnbacked")
+        .expect("marcado");
+    assert_eq!(k.get(at + 1), Some(&"TurnFinished"));
+    let claims = rec.events.iter().find_map(|e| match e {
+        Event::ClaimsUnbacked { claims, .. } => Some(claims.clone()),
+        _ => None,
+    });
+    let claims = claims.expect("claims");
+    assert_eq!(claims.len(), 2, "{claims:?}");
+    assert!(claims[0].contains("commit"), "{claims:?}");
+}
+
+#[test]
+fn un_cierre_respaldado_no_marca_nada() {
+    let (_h, mut agent, mut rec) = harness(
+        vec![
+            Ok(uses(&[("t1", "fs.read", "a")])),
+            Ok(text("Leí el archivo y te cuento qué tiene.")),
+        ],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
+    assert!(!kinds(&rec).contains(&"ClaimsUnbacked"));
+}

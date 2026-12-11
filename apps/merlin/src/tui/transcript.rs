@@ -1048,6 +1048,13 @@ impl Transcript {
                 self.drop_live();
                 self.push(Block::Note(text));
             }
+            Event::ClaimsUnbacked { claims, .. } => {
+                self.drop_live();
+                self.push(Block::Note(format!(
+                    "Lo que dice no cuadra con lo que hizo: {}. Revisa antes de seguir.",
+                    claims.join("; ")
+                )));
+            }
             Event::ModelSwitched {
                 from, to, reason, ..
             } => {
