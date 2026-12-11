@@ -22,6 +22,12 @@ use std::task::Poll;
 const QUOTA_DEFAULT_MS: u64 = 60 * 60 * 1000;
 /// Espera máxima entre reintentos del modelo.
 const MAX_BACKOFF_MS: u64 = 30_000;
+/// Espera máxima ante un límite de tasa: la pide el proveedor, y esperar
+/// menos gasta el intento (Cerebras gratis pide ~58 s, #201).
+const MAX_RATE_WAIT_MS: u64 = 120_000;
+/// Con respaldo, un límite de tasa que pide esperar más que esto pasa al
+/// siguiente modelo en vez de esperar (#201).
+const SWITCH_AFTER_MS: u64 = 15_000;
 /// Resultado que ven el modelo y los clientes de una tool cortada por `Cancel`.
 const CANCELLED: &str = "cancelada por el usuario";
 /// Un error que vuelve al dominio como motivo de fallo se recorta.
@@ -457,6 +463,24 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     self.session.open_turn_mut()?.fail(short(&why))?;
                     return self.close(turn, usage, String::new(), last_stop, obs).await;
                 }
+                Called::Failed(PortError::RateLimited { retry_after_ms })
+                    if self.next_available(self.clock.now().0).is_some() =>
+                {
+                    // Esperar sería más caro que cambiar: el preferido vuelve
+                    // en el turno siguiente si ya pasó su espera.
+                    let now = self.clock.now().0;
+                    let until = now.saturating_add(retry_after_ms);
+                    self.chain[self.active].until = Some(until);
+                    if let Some(i) = self.next_available(now) {
+                        let reason = format!(
+                            "{} pidió esperar {} (límite de peticiones)",
+                            self.chain[self.active].spec,
+                            wait_text(retry_after_ms)
+                        );
+                        self.switch_to(i, turn, reason, Some(until), obs).await?;
+                    }
+                    continue;
+                }
                 Called::Failed(e) => {
                     self.session.open_turn_mut()?.fail(short(&e.to_string()))?;
                     return self.close(turn, usage, String::new(), last_stop, obs).await;
@@ -662,19 +686,29 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     };
                     return Ok(Called::Done(resp, timing));
                 }
+                Err(PortError::RateLimited { retry_after_ms })
+                    if retry_after_ms > SWITCH_AFTER_MS
+                        && self.next_available(self.clock.now().0).is_some() =>
+                {
+                    return Ok(Called::Failed(PortError::RateLimited { retry_after_ms }));
+                }
                 Err(e) if e.is_retryable() && attempt < self.config.max_retries => {
                     attempt += 1;
-                    let wait_ms = match e {
-                        PortError::RateLimited { retry_after_ms } => {
-                            retry_after_ms.min(MAX_BACKOFF_MS)
-                        }
-                        _ => backoff_ms(attempt),
+                    let (wait_ms, error) = match e {
+                        PortError::RateLimited { retry_after_ms } => (
+                            retry_after_ms.min(MAX_RATE_WAIT_MS),
+                            format!(
+                                "{}: límite de peticiones del proveedor",
+                                self.active_model()
+                            ),
+                        ),
+                        _ => (backoff_ms(attempt), short(&e.to_string())),
                     };
                     self.emit(
                         Event::ModelRetry {
                             turn,
                             attempt,
-                            error: short(&e.to_string()),
+                            error,
                             wait_ms,
                         },
                         obs,

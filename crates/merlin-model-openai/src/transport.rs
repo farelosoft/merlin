@@ -5,6 +5,7 @@
 use crate::dialect::{Dialect, is_chat};
 use crate::error::{duration_ms, from_http};
 use crate::key::ApiKey;
+use crate::pace::Pace;
 use crate::request::{self, tool_names};
 use crate::stream::{Accumulator, sse_data};
 use crate::wire::{ApiError, Chunk};
@@ -18,7 +19,7 @@ use serde::Deserialize;
 use std::io::{BufRead, BufReader, Read};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Cuerpo de error leído como mucho (los errores reales son de pocos KB).
 const MAX_ERROR_BODY: u64 = 64 * 1024;
@@ -31,6 +32,8 @@ pub struct OpenAiModel {
     base: String,
     url: String,
     agent: ureq::Agent,
+    /// Ritmo por minuto del dialecto que lo informa (#201).
+    pace: Arc<Pace>,
 }
 
 impl OpenAiModel {
@@ -64,6 +67,7 @@ impl OpenAiModel {
             url: format!("{base}/chat/completions"),
             base,
             agent: config.into(),
+            pace: Arc::default(),
         }
     }
 }
@@ -104,6 +108,14 @@ impl ModelPort for OpenAiModel {
         }
         let names = tool_names(req)?;
         let body = request::encode(req, model, self.dialect)?;
+        if self.dialect.minute_remaining.is_some()
+            && let Some(wait) = self.pace.admit(Instant::now())
+        {
+            // Mandarla daría 429 y gastaría un intento.
+            return Err(PortError::RateLimited {
+                retry_after_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX).max(1),
+            });
+        }
 
         let (tx, mut rx) = unbounded();
         let job = self.job(self.url.clone());
@@ -127,6 +139,7 @@ impl OpenAiModel {
             url,
             key: self.key.clone(),
             dialect: self.dialect,
+            pace: Arc::clone(&self.pace),
         }
     }
 }
@@ -138,6 +151,7 @@ struct Job {
     url: String,
     key: Option<Arc<ApiKey>>,
     dialect: &'static Dialect,
+    pace: Arc<Pace>,
 }
 
 impl Job {
@@ -258,6 +272,14 @@ impl Job {
         if resp.status().as_u16() != 200 {
             let _ = tx.unbounded_send(Err(self.status_error(resp)));
             return;
+        }
+        if let Some(left) = self
+            .dialect
+            .minute_remaining
+            .and_then(|h| resp.headers().get(h))
+            .and_then(|v| v.to_str().ok())
+        {
+            self.pace.remaining(left, Instant::now());
         }
         let reader = resp.into_body().into_reader();
         for line in BufReader::new(reader).lines() {

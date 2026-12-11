@@ -66,6 +66,9 @@ pub struct Dialect {
     /// valores en segundos (`retry-after: 7`) o con unidad (`7.5s`, `250ms`).
     pub retry_headers: &'static [&'static str],
     pub quota: Option<QuotaHeaders>,
+    /// Cabecera de un 200 con las peticiones que quedan en el minuto. En `0`
+    /// la siguiente daría 429: el adaptador espera sin mandarla (#201).
+    pub minute_remaining: Option<&'static str>,
     /// La cuota diaria vuelve a la medianoche UTC (OpenRouter `:free`).
     pub quota_resets_at_utc_midnight: bool,
     /// Manda `provider.data_collection: "deny"`: ningún proveedor que guarde
@@ -126,6 +129,7 @@ pub const GENERIC: Dialect = Dialect {
         "x-ratelimit-reset-tokens",
     ],
     quota: None,
+    minute_remaining: None,
     quota_resets_at_utc_midnight: false,
     deny_data_collection: false,
     catalog_suffix: None,
@@ -168,6 +172,7 @@ pub const GROQ: Dialect = Dialect {
         remaining: "x-ratelimit-remaining-requests",
         reset: "x-ratelimit-reset-requests",
     }),
+    minute_remaining: None,
     quota_resets_at_utc_midnight: false,
     deny_data_collection: false,
     catalog_suffix: None,
@@ -216,6 +221,9 @@ pub const CEREBRAS: Dialect = Dialect {
         remaining: "x-ratelimit-remaining-requests-day",
         reset: "x-ratelimit-reset-requests-day",
     }),
+    // Plan gratis: 5 por minuto (#143). El 429 no trae `x-ratelimit-*`, los
+    // 200 sí.
+    minute_remaining: Some("x-ratelimit-remaining-requests-minute"),
     quota_resets_at_utc_midnight: false,
     deny_data_collection: false,
     catalog_suffix: None,
@@ -255,6 +263,7 @@ pub const OPENROUTER: Dialect = Dialect {
     // `X-RateLimit-Reset` es una hora (ms Unix), no una espera.
     retry_headers: &["retry-after"],
     quota: None,
+    minute_remaining: None,
     quota_resets_at_utc_midnight: true,
     deny_data_collection: true,
     catalog_suffix: Some(":free"),

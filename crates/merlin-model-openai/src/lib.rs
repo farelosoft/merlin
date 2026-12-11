@@ -10,7 +10,8 @@
 //!   `PortError`, nunca una respuesta (OpenRouter los manda con HTTP 200).
 //! - **Límites:** 429 → `RateLimited` con la espera de las cabeceras;
 //!   cuota agotada → `QuotaExhausted`, que no se reintenta en el mismo
-//!   proveedor.
+//!   proveedor. Si un 200 dice que no quedan peticiones en el minuto
+//!   (Cerebras), la siguiente no se manda: `RateLimited` con la espera.
 //! - **Secretos:** la key va en `Authorization: Bearer`, nunca en la URL, y
 //!   no aparece en `Debug` ni en mensajes de error.
 //! - **Cancelación:** soltar el futuro corta la conexión.
@@ -19,6 +20,7 @@ mod dialect;
 mod error;
 mod key;
 mod out;
+mod pace;
 mod request;
 mod stream;
 mod transport;

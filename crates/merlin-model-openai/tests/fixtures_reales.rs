@@ -263,6 +263,34 @@ fn el_429_de_cerebras_respeta_retry_after() {
     );
 }
 
+/// #201: el 200 grabado con `remaining-requests-minute: 0` frena la
+/// siguiente petición sin mandarla (el servidor de prueba ya no escucha:
+/// si saliera, sería `Unavailable`).
+#[test]
+fn sin_peticiones_en_el_minuto_cerebras_espera_sin_mandar() {
+    let f = fixtures()
+        .into_iter()
+        .find(|f| {
+            f.dialect == "cerebras"
+                && f.status == 200
+                && f.headers
+                    .iter()
+                    .any(|(k, v)| k == "x-ratelimit-remaining-requests-minute" && v == "0")
+        })
+        .expect("un 200 de cerebras sin peticiones en el minuto");
+    let (dialect, _) = split_model(&f.model).expect("modelo");
+    let base = serve(f.status, &f.headers, f.body);
+    let m = OpenAiModel::with_base_url(dialect, Some(ApiKey::new("sk-x").expect("key")), &base);
+    let mut sink: Vec<String> = Vec::new();
+    let req = request(&f.model, &f.case);
+    assert!(block_on(m.complete(&req, &mut sink)).is_ok());
+    let r = block_on(m.complete(&req, &mut sink));
+    assert!(
+        matches!(r, Err(PortError::RateLimited { retry_after_ms }) if (55_000..=60_000).contains(&retry_after_ms)),
+        "{r:?}"
+    );
+}
+
 #[test]
 fn ninguna_fixture_tiene_ids_de_cuenta() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
