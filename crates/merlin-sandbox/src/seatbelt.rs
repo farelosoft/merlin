@@ -23,7 +23,10 @@ const BASE: &str = r#"(version 1)
   (global-name "com.apple.system.notification_center")
   ; confstr(DARWIN_USER_TEMP_DIR): sin esto el shim /usr/bin/git de Xcode
   ; relanza xcodebuild en cada llamada (~1,5 s).
-  (global-name "com.apple.bsd.dirhelper"))
+  (global-name "com.apple.bsd.dirhelper")
+  ; Pertenencia a grupos (solo lectura). Sin esto, clang no puede crear el
+  ; temporal al preprocesar ensamblador (`.S`) y `ring` no compila (#220).
+  (global-name "com.apple.system.opendirectoryd.membership"))
 (allow file-write*
   (subpath (param "WORKSPACE"))
   (subpath (param "TMPDIR"))
