@@ -33,6 +33,7 @@ pub struct NativeSandbox {
     deny_read: Vec<PathBuf>,
     protected: Vec<String>,
     read_only: bool,
+    env: Vec<(String, String)>,
     backend: Backend,
 }
 
@@ -65,6 +66,7 @@ impl NativeSandbox {
             deny_read,
             protected: config.protected,
             read_only: config.read_only,
+            env: config.env,
             backend: detect()?,
         })
     }
@@ -138,6 +140,7 @@ impl NativeSandbox {
             out.env("HOME", home);
         }
         out.env("TERM", "dumb").env("TMPDIR", tmpdir);
+        out.envs(self.env.iter().map(|(k, v)| (k, v)));
         out.envs(cmd.env.iter().map(|(k, v)| (k, v)));
         Ok(out)
     }

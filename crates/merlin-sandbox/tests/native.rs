@@ -153,6 +153,32 @@ fn el_entorno_llega_limpio() {
     assert!(!out.contains("CARGO_MANIFEST_DIR"), "{out}");
     assert!(out.contains("MERLIN_X=1"));
     assert!(out.contains("PATH="));
+    // sccache no puede hablar con su servidor sin red (#221): apagado.
+    assert!(out.contains("RUSTC_WRAPPER=\n"), "{out}");
+    assert!(out.contains("CARGO_BUILD_RUSTC_WRAPPER=\n"), "{out}");
+    // El comando puede pisarlo.
+    cmd.env = vec![("RUSTC_WRAPPER".into(), "otro".into())];
+    assert!(stdout(&run(&f, &cmd)).contains("RUSTC_WRAPPER=otro"));
+}
+
+/// Un servidor local por socket unix (los tests de la TUI y del daemon) en el
+/// workspace o en el temporal privado (#223). Python porque `sh` no abre
+/// sockets.
+#[cfg(target_os = "macos")]
+#[test]
+fn sockets_unix_propios_en_el_workspace_y_el_temporal() {
+    let f = fixture();
+    let py = "import socket,sys\np=sys.argv[1]\ns=socket.socket(socket.AF_UNIX); s.bind(p); s.listen(1)\nc=socket.socket(socket.AF_UNIX); c.connect(p); a,_=s.accept(); c.send(b'ok'); print(a.recv(2).decode())";
+    for path in ["s.sock", "$TMPDIR/s.sock"] {
+        let o = run(&f, &sh(&format!("/usr/bin/python3 -c \"{py}\" {path}")));
+        assert_eq!(
+            o.exit_code,
+            Some(0),
+            "{path}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert!(stdout(&o).contains("ok"), "{path}");
+    }
 }
 
 #[test]

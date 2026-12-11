@@ -34,6 +34,15 @@ const BASE: &str = r#"(version 1)
   (literal "/dev/zero")
   (literal "/dev/tty")
   (regex #"^/dev/fd/[0-9]+$"))
+; Sockets unix propios, solo en el workspace y el temporal privado: los
+; tests que levantan un servidor local (#223). Los de fuera (ssh-agent,
+; docker) siguen negados. Una regla por ruta: dos filtros dentro del mismo
+; `unix-socket` no se suman.
+(allow system-socket (socket-domain AF_UNIX))
+(allow network-bind network-inbound (local unix-socket (subpath (param "WORKSPACE"))))
+(allow network-bind network-inbound (local unix-socket (subpath (param "TMPDIR"))))
+(allow network-outbound (remote unix-socket (subpath (param "WORKSPACE"))))
+(allow network-outbound (remote unix-socket (subpath (param "TMPDIR"))))
 "#;
 
 // Solo IP: un `network-outbound` sin filtro deja conectar a sockets unix
@@ -129,7 +138,9 @@ mod tests {
         );
         let profile = &a[1];
         assert!(!profile.contains("raro"), "la ruta no se interpola");
-        assert!(!profile.contains("network-outbound"));
+        // Sin red: solo sockets unix propios, nada de IP.
+        assert!(!profile.contains("remote ip"));
+        assert!(profile.contains("(remote unix-socket (subpath (param \"TMPDIR\")))"));
         assert!(profile.contains("com.apple.bsd.dirhelper"));
         let read = profile.find("(allow file-read*)").expect("lectura");
         let deny = profile
