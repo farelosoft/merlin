@@ -1,0 +1,38 @@
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"role":"assistant"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"The"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" user asks: \"En una sola respuesta y a la vez: lee a.txt con fs.read y lista la carpeta src con fs.list.\" So they"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" want"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" both operations in a single response. Probably we"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" need to call both functions:"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" read the file a.txt (likely path \"a.txt\"? Could"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" be"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" relative root), and list the folder \""},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"src"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"\". Use both functions and then output result."},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" Let's"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" call functions.\n\nWe need to call fs_read with path \"a.txt\"."},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" Also call fs_list with path \"src\". Let's do them."},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"tool_calls":[{"function":{"name":"fs_read","arguments":""},"type":"function","id":"ba20b8785","index":0}]},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{\"path"},"type":"function","index":0}]},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"tool_calls":[{"function":{"arguments":"\":\"a.txt\"}"},"type":"function","index":0}]},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{},"finish_reason":"tool_calls","index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk","usage":{"total_tokens":297,"completion_tokens":133,"completion_tokens_details":{"accepted_prediction_tokens":0,"rejected_prediction_tokens":0,"reasoning_tokens":108},"prompt_tokens":164,"prompt_tokens_details":{"cached_tokens":0}},"time_info":{"created":1796949076.9186237,"queue_time":0.002441635999999997,"prompt_time":0.002207968,"completion_time":0.072508721,"total_time":0.0835723876953125}}
+
+data: [DONE]
+

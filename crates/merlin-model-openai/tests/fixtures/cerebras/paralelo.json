@@ -1,0 +1,21 @@
+{
+  "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "x-ratelimit-limit-requests-day": "2400",
+    "x-ratelimit-limit-requests-hour": "150",
+    "x-ratelimit-limit-requests-minute": "5",
+    "x-ratelimit-limit-tokens-day": "1000000",
+    "x-ratelimit-limit-tokens-hour": "1000000",
+    "x-ratelimit-limit-tokens-minute": "30000",
+    "x-ratelimit-remaining-requests-day": "2396",
+    "x-ratelimit-remaining-requests-hour": "146",
+    "x-ratelimit-remaining-requests-minute": "1",
+    "x-ratelimit-remaining-tokens-day": "997174",
+    "x-ratelimit-remaining-tokens-hour": "2997174",
+    "x-ratelimit-remaining-tokens-minute": "27174"
+  },
+  "model": "cerebras/gpt-oss-120b",
+  "status": 200,
+  "total_ms": 284,
+  "ttft_ms": 209
+}

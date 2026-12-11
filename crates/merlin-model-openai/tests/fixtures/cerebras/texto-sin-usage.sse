@@ -1,0 +1,32 @@
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"role":"assistant"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"The"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" user asks in Spanish: \"Di en una frase qué es un armadillo.\" Means: \"Give in one sentence what an"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" arm"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"adillo is.\" So respond with a single sentence in Spanish"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" describing what a armadillo is. Provide concise definition"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":". Probably: \"El armadillo es un mamífero placent"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"ario, del orden Cingulata"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":", conocido por su caparazón de esc"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"amas óseas que lo protege.\""},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" That's one sentence. Ensure it's one sentence"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"El armadillo es un mamífer","reasoning":"."},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"o placentario del orden Cingulata, caracterizado por su cap"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"arazón de escamas óseas que le brinda protección."},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk","usage":{"total_tokens":227,"completion_tokens":149,"completion_tokens_details":{"accepted_prediction_tokens":0,"rejected_prediction_tokens":0,"reasoning_tokens":101},"prompt_tokens":78,"prompt_tokens_details":{"cached_tokens":0}},"time_info":{"created":1796949076.2237437,"queue_time":0.002066181000000007,"prompt_time":0.001149876,"completion_time":0.060288706,"total_time":0.06678032875061035}}
+
+data: [DONE]
+

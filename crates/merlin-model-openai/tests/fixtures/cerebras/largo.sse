@@ -1,0 +1,20 @@
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"role":"assistant"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"We"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" need to answer: \"¿Cuánto pesa la piedra de Manolo? Responde en"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" una frase.\" The data: \"Dato clave: la"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" piedra de Manolo pesa 314 gramos.\" So answer: \"La piedra de"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" Manolo pesa 314 gramos.\" Provide a sentence in"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"La piedra de Manolo pesa **314 gram","reasoning":" Spanish."},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"os**."},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk","usage":{"total_tokens":10177,"completion_tokens":82,"completion_tokens_details":{"accepted_prediction_tokens":0,"rejected_prediction_tokens":0,"reasoning_tokens":59},"prompt_tokens":10095,"prompt_tokens_details":{"cached_tokens":0}},"time_info":{"created":1796949135.5840096,"queue_time":0.002256003999999992,"prompt_time":0.111878668,"completion_time":0.028853036,"total_time":0.1515805721282959}}
+
+data: [DONE]
+

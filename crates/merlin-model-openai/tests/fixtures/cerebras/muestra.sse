@@ -1,0 +1,186 @@
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"role":"assistant"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"We"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" need Spanish answer ~300 words"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"**Cómo se defiende un","reasoning":"."},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" armadillo**\n\nLos armadillos, pertenecientes"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" a la familia *Dasypodidae*,"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" tienen una defensa única basada principalmente en"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" su caparazón óseo y en"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" una"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" serie de"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" comportamientos adaptativos. A continuación se describen los principales mecanismos que utiliza este"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" mamífero para protegerse de"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" depredadores y de otras amenazas.\n\n1. **Capar"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"azón rígido**  \n   El cap"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"arazón del armadillo está formado por"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" placas óseas (escudos"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":") recubiertas de queratina,"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" unidas entre sí por una piel flexible"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":". Estas placas cubren la mayor parte del cuerpo"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":", dejando solo la cabeza, la cola"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" y las extremidades expuestas. Cuando el"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" animal"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" se siente amenazado, enrolla su"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" cuerpo de forma casi completa, creando"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" una “bola” impenetrable"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":". En especies como el armad"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"illo de tres bandas (*Tolype"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"utes matacus*),"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" esta bola puede ser tan perfecta"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" que ni siquiera una garra"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" de zorro logra abrirla.\n\n2."},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" **Flexibilidad y movilidad del capar"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"azón**  \n   Aunque el caparazón es"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" rígido, las"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" articulaciones entre los escudos permiten cierto"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" grado de movimiento, lo que facilita"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" que el animal se encierre sin"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" romperse. Además, algunos arm"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"adillos pueden abrir ligeramente la “bola"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"” para respirar a través de pequeños or"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"ificios ubicados bajo los escudos"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":", manteniendo la protección mientras interc"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"ambian gases.\n\n3. **Velocidad"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" y capacidad de enterramiento**  \n   Cuando"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" la estrategia de enrollarse no es suficiente"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":","},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" el armadillo recurre a su rapidez y"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" a su habilidad para cavar. Con garras"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" fuertes y musculosas, puede crear zan"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"jas en el suelo y enterrarse rápidamente, desapare"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"ciendo bajo la tierra en cuestión de segundos."},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" El enterramiento no solo lo oc"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"ulta, sino que también reduce la temperatura corporal"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" en climas"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" extremos.\n\n4."},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" **Emisión de olores y defensa química"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"** (en algunas especies)  \n  "},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" Algunas especies, como el armadillo de"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" nariz larga (*Dasypus novemcinctus*"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"), poseen glándulas anales que liberan"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" un olor fuerte y desagradable cuando se"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" sienten acorralados. Este “spr"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"ay” químico puede desorientar a los"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" depredadores y servir como advertencia sin"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" necesidad de contacto físico.\n\n5. **Com"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"port"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"amiento de alerta y refugio**  \n   Los arm"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"adillos son animales nocturnos y crepus"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"culares; su actividad se concentra en"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" horarios de menor visibilidad para los depredadores"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":". Además, utilizan madrigueras sub"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"ter"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"rá"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"neas o huecos bajo rocas como refugios"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" seguros. Cuando perciben el"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" acercamiento de un peligro, su alerta sensorial (olf"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"ato"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" y audición agudos) les permite decidir si corren, se ent"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"erran"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" o"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" se enrollan.\n\nEn conjunto, estos mecanismos convierten al armadillo en una de las criaturas más ingeniosas en términos"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" de"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" defensa pasiva y activa. Su cap"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"arazón actúa como una arm"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"adura natural, mientras que sus habilidades de movimiento"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":", enterramiento y emisión de olores"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" complementan la protección"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":", asegurando su supervivencia en ecosistemas donde pred"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"adores como jag"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"ua"},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"res, aves rapaces y humanos representan amenazas constantes."},"index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":1796949135,"model":"gpt-oss-120b","system_fingerprint":"fp_69444425b891cf0edf59","object":"chat.completion.chunk","usage":{"total_tokens":769,"completion_tokens":686,"completion_tokens_details":{"accepted_prediction_tokens":0,"rejected_prediction_tokens":0,"reasoning_tokens":8},"prompt_tokens":83,"prompt_tokens_details":{"cached_tokens":0}},"time_info":{"created":1796949135.966734,"queue_time":0.022817890000000007,"prompt_time":0.020388884,"completion_time":0.443829668,"total_time":0.49112844467163086}}
+
+data: [DONE]
+

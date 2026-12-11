@@ -1,0 +1,16 @@
+{
+  "headers": {
+    "content-type": "application/json",
+    "retry-after": "23",
+    "x-ratelimit-limit-requests": "1000",
+    "x-ratelimit-limit-tokens": "8000",
+    "x-ratelimit-remaining-requests": "995",
+    "x-ratelimit-remaining-tokens": "7153",
+    "x-ratelimit-reset-requests": "7m12s",
+    "x-ratelimit-reset-tokens": "6.352s"
+  },
+  "model": "groq/openai/gpt-oss-120b",
+  "status": 413,
+  "total_ms": 222,
+  "ttft_ms": null
+}
