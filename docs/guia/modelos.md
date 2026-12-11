@@ -7,7 +7,7 @@ merlin habla con varios proveedores de modelos. Un modelo se nombra siempre
 | --- | --- | --- | --- |
 | `gemini` | `gemini/gemini-4-hydrogen` | `merlin-gemini` | Adaptador nativo. Un id sin prefijo es de Gemini. |
 | `groq` | `groq/openai/gpt-oss-120b` | `merlin-groq` | Plan gratis: 8K tokens por minuto y 200K por día por modelo. |
-| `cerebras` | `cerebras/gpt-oss-120b` | `merlin-cerebras` | El más rápido (~0,3 s por paso) y con más cuota diaria. |
+| `cerebras` | `cerebras/gpt-oss-120b` | `merlin-cerebras` | El más rápido (~0,3 s por paso) y con más cuota diaria. Plan gratis: 5 peticiones por minuto y 1M tokens por día. |
 | `openrouter` | `openrouter/google/gemma-4-31b-it:free` | `merlin-openrouter` | Solo se listan los modelos `:free` con tools. Nunca se usan proveedores que guarden los prompts. |
 | `openai` | `openai/gpt-5` | `merlin-openai` | API de OpenAI o cualquier servidor compatible. |
 
@@ -46,9 +46,15 @@ configuración, `$MERLIN_MODEL` y, si no hay nada, `gemini/gemini-4-hydrogen`.
 
 ## Cuando se acaba la cuota
 
-Un 429 por minuto se reintenta solo, con la espera que diga el proveedor.
-Si se acabó la cuota del día, el error dice «cuota agotada» y no se
-reintenta.
+Un 429 por minuto se reintenta solo, con la espera que diga el proveedor
+(hasta 2 min). La TUI lo muestra: «↻ cerebras/gpt-oss-120b: límite de
+peticiones del proveedor — reintento 1 en 58.0 s». Si se acabó la cuota del
+día, el error dice «cuota agotada» y no se reintenta.
+
+Con Cerebras, cada respuesta dice cuántas peticiones quedan en el minuto.
+Cuando no queda ninguna, merlin no manda la siguiente (daría 429 y gastaría
+un intento): espera a que se libere un lugar, o pasa al respaldo si la
+espera es larga.
 
 ### Respaldo entre proveedores
 
@@ -68,6 +74,10 @@ En la TUI: `ctrl-o`, «Modelos de respaldo».
 - La sesión anota el cambio (`ModelSwitched`) y la TUI lo dice: «Cambio de
   modelo: gemini/… → groq/… (gemini/… agotó su cuota)». La cabecera muestra
   el modelo nuevo.
+- Si el activo pide esperar más de 15 s por su límite por minuto (Cerebras
+  gratis pide ~1 min), merlin no espera: pasa al respaldo con el motivo
+  «cerebras/… pidió esperar 58 s (límite de peticiones)». Esperas más
+  cortas se esperan con el mismo modelo.
 - Cuando pasa la hora en que el preferido recupera su cuota (la dice el
   proveedor; si no la dice, una hora), el turno siguiente vuelve a él.
 - Si todos están agotados, el turno se detiene y dice cuál vuelve primero y

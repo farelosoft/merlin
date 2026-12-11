@@ -1112,3 +1112,96 @@ fn sin_respaldo_la_cuota_falla_como_antes() {
     assert!(matches!(out.state, TurnState::Failed(_)));
     assert!(switches(&rec).is_empty());
 }
+
+// ── Límite de tasa largo (#201) ────────────────────────────────────────────
+
+fn rate(ms: u64) -> Result<ModelResponse, PortError> {
+    Err(PortError::RateLimited { retry_after_ms: ms })
+}
+
+#[test]
+fn sin_respaldo_espera_lo_que_pide_el_proveedor_y_dice_la_causa() {
+    let (h, mut agent, mut rec) = harness(
+        vec![rate(58_000), Ok(text("listo"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    // Antes se cortaba a 30 s y el reintento volvía a dar 429.
+    assert_eq!(h.clock.slept(), [58_000]);
+    let error = rec.events.iter().find_map(|e| match e {
+        Event::ModelRetry { error, wait_ms, .. } => Some((error.clone(), *wait_ms)),
+        _ => None,
+    });
+    assert_eq!(
+        error,
+        Some((
+            "scripted/m: límite de peticiones del proveedor".into(),
+            58_000
+        ))
+    );
+}
+
+#[test]
+fn con_respaldo_una_espera_larga_pasa_al_siguiente_sin_esperar() {
+    let (h, agent, mut rec) = harness(
+        vec![rate(58_000)],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (_b, shared) = backup(vec![Ok(text("hecho"))]);
+    let mut agent = agent.with_fallback(vec![("groq/gpt-oss".into(), shared)]);
+    let out = block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert!(h.clock.slept().is_empty(), "{:?}", h.clock.slept());
+    assert_eq!(
+        switches(&rec),
+        [("scripted/m".into(), "groq/gpt-oss".into())]
+    );
+    let reason = rec.events.iter().find_map(|e| match e {
+        Event::ModelSwitched { reason, .. } => Some(reason.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        reason.as_deref(),
+        Some("scripted/m pidió esperar 58 s (límite de peticiones)")
+    );
+}
+
+#[test]
+fn con_respaldo_una_espera_corta_se_espera() {
+    let (h, agent, mut rec) = harness(
+        vec![rate(2_000), Ok(text("listo"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (b, shared) = backup(vec![]);
+    let mut agent = agent.with_fallback(vec![("groq/gpt-oss".into(), shared)]);
+    let out = block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert_eq!(h.clock.slept(), [2_000]);
+    assert!(switches(&rec).is_empty());
+    assert!(b.requests().is_empty());
+}
+
+#[test]
+fn tras_la_espera_el_turno_siguiente_vuelve_al_preferido() {
+    let (h, agent, mut rec) = harness(
+        vec![rate(58_000), Ok(text("de vuelta"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (_b, shared) = backup(vec![Ok(text("hecho"))]);
+    let mut agent = agent.with_fallback(vec![("groq/gpt-oss".into(), shared)]);
+    block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno 1");
+    assert_eq!(agent.active_model(), "groq/gpt-oss");
+    block_on(merlin_ports::Clock::sleep(&*h.clock, 60_000));
+    let out = block_on(agent.run_turn("y", &mut approver(true), &mut rec)).expect("turno 2");
+    assert_eq!(out.text, "de vuelta");
+    assert_eq!(agent.active_model(), "scripted/m");
+}
