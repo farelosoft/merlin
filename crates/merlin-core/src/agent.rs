@@ -2,9 +2,10 @@
 
 use crate::context::{self, system_blocks};
 use futures_util::future::join_all;
+use merlin_domain::evidence::{self, DoneCall};
 use merlin_domain::{
     Decision, DomainError, PermissionClass, PermissionPolicy, Session, SessionId, ToolCallId,
-    ToolRequest, TurnId, TurnState, Usage,
+    ToolCallState, ToolRequest, TurnId, TurnState, Usage,
 };
 use merlin_ports::{
     Clock, Content, EventStore, Message, ModelEvent, ModelPort, ModelRequest, ModelResponse,
@@ -941,6 +942,11 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             .ok_or(DomainError::NoOpenTurn)?;
         let state = t.state().clone();
         let steps = t.steps();
+        let claims = self.unbacked(&text);
+        if !claims.is_empty() {
+            self.emit(Event::ClaimsUnbacked { turn, claims }, obs)
+                .await?;
+        }
         self.emit(
             Event::TurnFinished {
                 turn,
@@ -958,6 +964,28 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             steps,
             last_stop,
         })
+    }
+
+    /// Lo que `text` afirma sin una tool de la sesión que lo respalde (#211).
+    fn unbacked(&self, text: &str) -> Vec<String> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let done: Vec<DoneCall<'_>> = self
+            .session
+            .turns()
+            .iter()
+            .flat_map(|t| t.tool_calls())
+            .filter(|c| matches!(c.state(), ToolCallState::Done))
+            .map(|c| DoneCall {
+                tool: &c.tool,
+                args_json: &c.args_json,
+            })
+            .collect();
+        evidence::unbacked(text, &done)
+            .into_iter()
+            .map(|c| c.describe().to_owned())
+            .collect()
     }
 
     /// Guarda el evento y solo después lo muestra.

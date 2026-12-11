@@ -128,6 +128,10 @@ impl Observer for Terminal {
                 "◆ PR #{number} {} · {url}",
                 if *updated { "actualizado" } else { "abierto" }
             )),
+            Event::ClaimsUnbacked { claims, .. } => self.err(&format!(
+                "⚠ lo que dice no cuadra con lo que hizo: {}",
+                claims.join("; ")
+            )),
             Event::ModelRetry {
                 attempt,
                 error,

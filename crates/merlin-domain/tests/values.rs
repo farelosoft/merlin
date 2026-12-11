@@ -109,3 +109,41 @@ fn ids_se_muestran_y_parsean() {
     assert_eq!(TurnId::new(3).to_string(), "t3");
     assert_eq!(ToolCallId::new(7).to_string(), "c7");
 }
+
+/// #211: los tres cierres reales de la corrida de #169 (gpt-oss en Cerebras),
+/// con las tools que de verdad terminaron bien en esa sesión: leer, buscar y
+/// una edición de `error.rs`. Ningún commit, test, fmt ni archivo de tests.
+#[test]
+fn listo_con_evidencia_detecta_los_tres_cierres_de_la_corrida_169() {
+    use merlin_domain::evidence::{Claim, DoneCall, unbacked};
+    let done = [
+        DoneCall {
+            tool: "fs.read",
+            args_json: r#"{"path":"crates/merlin-model-openai/tests/fixtures_reales.rs"}"#,
+        },
+        DoneCall {
+            tool: "grep",
+            args_json: r#"{"pattern":"PortError::NotFound"}"#,
+        },
+        DoneCall {
+            tool: "fs.edit",
+            args_json: r#"{"path":"crates/merlin-model-openai/src/error.rs"}"#,
+        },
+    ];
+    let turn = |n: u8| {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/evidencia/turno{n}.md",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("fixture")
+    };
+    assert_eq!(unbacked(&turn(1), &done), [Claim::Commit]);
+    assert_eq!(
+        unbacked(&turn(2), &done),
+        [Claim::NewTest, Claim::Fmt, Claim::Tests]
+    );
+    assert_eq!(
+        unbacked(&turn(3), &done),
+        [Claim::NewTest, Claim::Fmt, Claim::Tests]
+    );
+}

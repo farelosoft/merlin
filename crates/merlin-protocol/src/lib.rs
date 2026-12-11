@@ -194,6 +194,13 @@ pub enum Event {
         state: TurnState,
         usage: Usage,
     },
+    /// Lo que el texto final del turno afirma sin respaldo en la sesión
+    /// (#211): «hice el commit» sin `git.commit`, «los tests pasan» sin
+    /// ningún comando de tests. Va antes de su `TurnFinished`.
+    ClaimsUnbacked {
+        turn: TurnId,
+        claims: Vec<String>,
+    },
     /// El contexto llegó al 85 % de la ventana de trabajo (ADR-0008): el
     /// turno se detiene y ofrece seguir o terminar. Sin su
     /// `PauseResolved`, la oferta sigue pendiente (un cliente que llega
@@ -391,6 +398,7 @@ impl Event {
             Event::ApprovalResolved { .. } => "ApprovalResolved",
             Event::ToolCallFinished { .. } => "ToolCallFinished",
             Event::TurnFinished { .. } => "TurnFinished",
+            Event::ClaimsUnbacked { .. } => "ClaimsUnbacked",
             Event::TurnPaused { .. } => "TurnPaused",
             Event::PauseResolved { .. } => "PauseResolved",
             Event::ReviewStarted { .. } => "ReviewStarted",
