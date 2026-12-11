@@ -105,6 +105,12 @@ El agente no hace commits con `git commit` por `shell`: usa la tool
 - **Tus hooks de commit corren** (`pre-commit`, `commit-msg`…), dentro del
   sandbox, sin red y sin el token de GitHub. Si uno rechaza el commit, el
   agente ve el motivo y puede arreglarlo.
+- **Si firmas tus commits** (`commit.gpgsign = true`), salen firmados con
+  tu clave y tu `gpg.program`, igual que en tu terminal. merlin hace el
+  commit en el sandbox y lo firma fuera, sin hooks: la clave nunca queda al
+  alcance del agente. Si gpg no puede firmar (clave bloqueada, sin
+  `pinentry`), el commit no se hace, los cambios quedan preparados y el
+  agente ve qué dijo gpg. merlin nunca desactiva la firma por su cuenta.
 - Está **permitido por defecto** (es local y se deshace con git). Si quieres
   aprobar cada commit, agrega una regla en `merlin.toml`:
 

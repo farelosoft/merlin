@@ -59,6 +59,8 @@ El modelo no corre `git commit` ni `git push` por `shell`. Tiene tools tipadas q
 | `pr.open` | write | Push de la rama y abre el PR, o actualiza el que ya existe (`find_pull_request`); nunca duplica | Título y cuerpo según la plantilla de PR |
 | `ci.status` | read | Estado de los checks del último push, y la cola del log de un check fallido, ya redactada y por handle | Nada |
 
+**Commits firmados (#206).** Con `commit.gpgsign` activo, el commit se hace en el sandbox sin firma (con sus hooks) y el harness lo rehace firmado fuera, con `git commit-tree -S` (sin hooks): mismo árbol, padres, mensaje, identidad y fechas. La clave (`~/.gnupg`, `~/.ssh`) no se abre al sandbox, porque los hooks corren scripts del workspace que el agente puede escribir. La configuración que se usa para firmar es la de la persona: `.git/config` está protegido. Si la firma falla, el commit se deshace y el error lo dice; merlin nunca desactiva la firma.
+
 Reglas del push:
 
 1. **Nunca forzado.** El puerto no tiene ese caso, y el comando es fijo: `git push origin <rama>:<rama>`, sin flags que el modelo pueda agregar.

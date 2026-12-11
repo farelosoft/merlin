@@ -10,6 +10,8 @@ description = "Adaptador de git de merlin: ChangeSource ejecutando git dentro de
 merlin-domain.workspace = true
 merlin-ports.workspace = true
 futures-util.workspace = true
+futures-channel.workspace = true
+rustix.workspace = true
 
 [dev-dependencies]
 merlin-ports = { workspace = true, features = ["test-support"] }

@@ -764,11 +764,13 @@ dependencies = [
 name = "merlin-git"
 version = "0.1.0"
 dependencies = [
+ "futures-channel",
  "futures-util",
  "merlin-domain",
  "merlin-ports",
  "merlin-sandbox",
  "pollster",
+ "rustix",
  "tempfile",
 ]
 

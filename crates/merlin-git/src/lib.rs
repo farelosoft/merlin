@@ -20,6 +20,7 @@ use merlin_ports::{
 };
 use std::sync::Arc;
 
+mod sign;
 mod tree;
 pub use tree::GitTree;
 

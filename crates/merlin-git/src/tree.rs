@@ -7,8 +7,11 @@
 //! vacío en [`crate::run_git`]): un `post-checkout` no se ejecuta por crear
 //! una rama.
 
+use crate::sign;
 use crate::{GitOpts, exec_git, failure, first_line, run_git, split_z};
-use merlin_ports::{BranchSwitch, Commit, GitAuth, PortError, RepoRef, Sandbox, WorkingTree};
+use merlin_ports::{
+    Access, BranchSwitch, Commit, GitAuth, PortError, RepoRef, Sandbox, WorkingTree,
+};
 use std::sync::Arc;
 
 const SMALL: usize = 64 * 1024;
@@ -28,6 +31,69 @@ impl<S> GitTree<S> {
 }
 
 impl<S: Sandbox> GitTree<S> {
+    /// `commit.gpgsign` en la configuración de git (global o del repo).
+    async fn wants_signature(&self) -> Result<bool, PortError> {
+        let out = run_git(
+            &*self.sandbox,
+            &["config", "--bool", "--get", "commit.gpgsign"],
+            SMALL,
+        )
+        .await?;
+        Ok(out.exit_code == Some(0) && first_line(&out.stdout) == "true")
+    }
+
+    /// Rehace `unsigned` (el `HEAD` recién creado) firmado, fuera del
+    /// sandbox, y mueve `HEAD` al firmado. Si no puede firmar, deshace el
+    /// commit: los cambios quedan preparados y el error dice qué pasó.
+    async fn sign_head(&self, unsigned: &str) -> Result<String, PortError> {
+        let raw = self
+            .git_ok(&["cat-file", "commit", unsigned], SMALL)
+            .await?;
+        let commit = sign::parse_commit(&raw).ok_or_else(|| {
+            PortError::Other(format!("no pude leer el commit {unsigned} para firmarlo"))
+        })?;
+        let parent = commit.parents.first().cloned();
+        let cwd = self.sandbox.resolve(".", Access::Read)?;
+        match sign::sign(cwd, commit).await {
+            Ok(signed) => {
+                self.git_ok(
+                    &[
+                        "update-ref",
+                        "-m",
+                        "merlin: commit firmado",
+                        "HEAD",
+                        &signed,
+                        unsigned,
+                    ],
+                    SMALL,
+                )
+                .await?;
+                Ok(signed)
+            }
+            Err(why) => {
+                let undo: Vec<&str> = match parent.as_deref() {
+                    Some(p) => vec![
+                        "update-ref",
+                        "-m",
+                        "merlin: firma fallida",
+                        "HEAD",
+                        p,
+                        unsigned,
+                    ],
+                    None => vec!["update-ref", "-d", "HEAD", unsigned],
+                };
+                self.git_ok(&undo, SMALL).await?;
+                Err(PortError::Invalid(format!(
+                    "git commit no se hizo: la configuración pide firmar (commit.gpgsign) y la firma falló:\n{why}\n\
+                     Deshice el commit; los cambios siguen preparados. merlin firma fuera del sandbox con tu \
+                     configuración de git: revisa que la clave esté disponible (p. ej. `echo x | gpg --clearsign` \
+                     en una terminal, o user.signingkey) y vuelve a llamar a git.commit. No desactives la firma: \
+                     eso lo decide la persona."
+                )))
+            }
+        }
+    }
+
     async fn git_ok(&self, args: &[&str], max: usize) -> Result<Vec<u8>, PortError> {
         let out = run_git(&*self.sandbox, args, max).await?;
         if out.exit_code != Some(0) {
@@ -158,7 +224,14 @@ impl<S: Sandbox> WorkingTree for GitTree<S> {
         if out.exit_code != Some(0) {
             return Err(PortError::Invalid(tail(&out.stderr)));
         }
-        let mut commit = vec!["commit", "--quiet", "-m", title];
+        // Con firma, el sandbox hace el commit sin firmar y el harness lo
+        // firma fuera (ver `crate::sign`).
+        let signed = self.wants_signature().await?;
+        let mut commit = vec!["commit", "--quiet"];
+        if signed {
+            commit.push("--no-gpg-sign");
+        }
+        commit.extend(["-m", title]);
         if !body.trim().is_empty() {
             commit.extend(["-m", body]);
         }
@@ -175,7 +248,10 @@ impl<S: Sandbox> WorkingTree for GitTree<S> {
             }
             return Err(PortError::Invalid(format!("git commit no se hizo: {why}")));
         }
-        let sha = first_line(&self.git_ok(&["rev-parse", "HEAD"], SMALL).await?);
+        let mut sha = first_line(&self.git_ok(&["rev-parse", "HEAD"], SMALL).await?);
+        if signed {
+            sha = self.sign_head(&sha).await?;
+        }
         let files = self
             .git_ok(&["show", "--name-only", "--format=", "HEAD"], STATUS_MAX)
             .await?

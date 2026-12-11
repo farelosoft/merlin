@@ -230,3 +230,75 @@ fn rama_titulos_y_pre_push_sin_token() {
         "{env}"
     );
 }
+
+/// Un `gpg.program` falso, fuera del workspace: firma con un texto fijo o
+/// falla como gpg sin clave.
+fn fake_gpg(dir: &Path, works: bool) -> String {
+    let script = dir.join(if works { "gpg-ok" } else { "gpg-mal" });
+    let body = if works {
+        "#!/bin/sh\ncat >/dev/null\nprintf '\\n[GNUPG:] SIG_CREATED D 1 8 00 0 FALSA\\n' >&2\nprintf -- '-----BEGIN PGP SIGNATURE-----\\n\\nZmFsc2E=\\n-----END PGP SIGNATURE-----\\n'\n"
+    } else {
+        "#!/bin/sh\ncat >/dev/null\necho 'gpg: signing failed: No secret key' >&2\nexit 2\n"
+    };
+    std::fs::write(&script, body).expect("gpg");
+    Command::new("chmod")
+        .arg("+x")
+        .arg(&script)
+        .status()
+        .expect("chmod");
+    script.to_string_lossy().into_owned()
+}
+
+#[test]
+fn con_gpgsign_el_commit_sale_firmado_y_si_no_puede_lo_deshace() {
+    let d = repo();
+    let p = d.path();
+    identity(p);
+    git(p, &["config", "commit.gpgsign", "true"]);
+    let bin = tempfile::tempdir().expect("tmp");
+    let t = tree(p);
+    let base = git(p, &["rev-parse", "HEAD"]);
+
+    // gpg sin clave: el error lo dice y no queda commit sin firmar.
+    git(p, &["config", "gpg.program", &fake_gpg(bin.path(), false)]);
+    std::fs::write(p.join("b.txt"), "x\n").expect("write");
+    let e = block_on(t.commit(&["b.txt".into()], "feat: b (#2)", "")).expect_err("sin firma");
+    assert!(
+        matches!(&e, PortError::Invalid(m) if m.contains("No secret key") && m.contains("No desactives la firma")),
+        "{e}"
+    );
+    assert_eq!(git(p, &["rev-parse", "HEAD"]), base);
+    assert_eq!(git(p, &["diff", "--cached", "--name-only"]), "b.txt");
+    assert_eq!(git(p, &["config", "--local", "commit.gpgsign"]), "true");
+
+    // Con la firma andando: mismo árbol, mismo mensaje, firmado.
+    git(p, &["config", "gpg.program", &fake_gpg(bin.path(), true)]);
+    let c = block_on(t.commit(&["b.txt".into()], "feat: b (#2)", "Cuerpo.")).expect("commit");
+    assert_eq!(c.sha, git(p, &["rev-parse", "HEAD"]));
+    assert_eq!(c.files, 1);
+    assert_eq!(git(p, &["rev-parse", "HEAD~1"]), base);
+    let raw = git(p, &["cat-file", "commit", "HEAD"]);
+    assert!(
+        raw.contains("\ngpgsig -----BEGIN PGP SIGNATURE-----"),
+        "{raw}"
+    );
+    assert!(raw.ends_with("feat: b (#2)\n\nCuerpo."), "{raw}");
+    assert!(block_on(t.dirty()).expect("dirty").is_empty());
+
+    // Primer commit de un repo, sin padre: también se deshace bien.
+    let v = tempfile::tempdir().expect("tmp");
+    let q = v.path();
+    git(q, &["init", "-q", "-b", "main"]);
+    identity(q);
+    git(q, &["config", "commit.gpgsign", "true"]);
+    git(q, &["config", "gpg.program", &fake_gpg(bin.path(), false)]);
+    std::fs::write(q.join("a.txt"), "x\n").expect("write");
+    let e = block_on(tree(q).commit(&["a.txt".into()], "feat: a", "")).expect_err("sin firma");
+    assert!(matches!(e, PortError::Invalid(_)), "{e}");
+    let out = Command::new("git")
+        .args(["rev-parse", "--verify", "-q", "HEAD"])
+        .current_dir(q)
+        .output()
+        .expect("git");
+    assert!(!out.status.success(), "quedó un commit sin firmar");
+}
