@@ -1,0 +1,18 @@
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"role":"assistant"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"User"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":": \"Lee el archivo a.txt con la tool.\" Means read file a.txt using tool. Use functions"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":".fs"},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"_read."},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"tool_calls":[{"function":{"name":"fs_read","arguments":""},"type":"function","id":"0d0604426","index":0}]},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{\"path\":\"a.txt\"}"},"type":"function","index":0}]},"index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{},"finish_reason":"tool_calls","index":0}],"created":1796949076,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk","usage":{"total_tokens":178,"completion_tokens":50,"completion_tokens_details":{"accepted_prediction_tokens":0,"rejected_prediction_tokens":0,"reasoning_tokens":25},"prompt_tokens":128,"prompt_tokens_details":{"cached_tokens":0}},"time_info":{"created":1796949076.6711094,"queue_time":0.0022022549999999967,"prompt_time":0.001895024,"completion_time":0.027284516,"total_time":0.034055471420288086}}
+
+data: [DONE]
+

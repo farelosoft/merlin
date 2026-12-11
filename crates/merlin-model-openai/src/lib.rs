@@ -29,3 +29,13 @@ pub use dialect::{
 };
 pub use key::ApiKey;
 pub use transport::OpenAiModel;
+
+/// El cuerpo JSON exacto que el adaptador manda a `/chat/completions`. Para
+/// el grabador de fixtures (`--example record`), que necesita el SSE crudo.
+#[doc(hidden)]
+pub fn request_body(
+    dialect: &Dialect,
+    req: &merlin_ports::ModelRequest,
+) -> Result<Vec<u8>, merlin_ports::PortError> {
+    request::encode(req, dialect.strip(&req.model), dialect)
+}

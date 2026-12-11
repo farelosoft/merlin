@@ -1,0 +1,9 @@
+{
+  "headers": {
+    "content-type": "application/json"
+  },
+  "model": "openrouter/nvidia/nemotron-3.5-lightning:free",
+  "status": 404,
+  "total_ms": 309,
+  "ttft_ms": null
+}

@@ -17,6 +17,13 @@ impl ApiKey {
         Ok(Self(key))
     }
 
+    /// El texto de la key. Solo para el grabador de fixtures, que la manda
+    /// en la cabecera y comprueba que no quedó en ninguna respuesta.
+    #[doc(hidden)]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
     /// La variable de entorno del dialecto o, en macOS, su servicio del
     /// llavero. `Ok(None)` si el dialecto no exige key y no hay ninguna.
     pub fn for_dialect(d: &Dialect) -> Result<Option<Self>, PortError> {

@@ -1,0 +1,15 @@
+{
+  "headers": {
+    "content-type": "text/event-stream",
+    "x-ratelimit-limit-requests": "1000",
+    "x-ratelimit-limit-tokens": "8000",
+    "x-ratelimit-remaining-requests": "997",
+    "x-ratelimit-remaining-tokens": "7279",
+    "x-ratelimit-reset-requests": "4m19.2s",
+    "x-ratelimit-reset-tokens": "5.407s"
+  },
+  "model": "groq/openai/gpt-oss-120b",
+  "status": 200,
+  "total_ms": 506,
+  "ttft_ms": 405
+}

@@ -1,0 +1,24 @@
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"role":"assistant"},"index":0}],"created":1796949075,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"We"},"index":0}],"created":1796949075,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" need to respond in Spanish, one sentence describing what an armadillo is. Should be concise. Probably \"El"},"index":0}],"created":1796949075,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" arm"},"index":0}],"created":1796949075,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":"adillo es un mamífero placentario...\""},"index":0}],"created":1796949075,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"reasoning":" One phrase. So answer in one"},"index":0}],"created":1796949075,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"Un armadillo es un mamí","reasoning":" sentence."},"index":0}],"created":1796949075,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"fero placentario, típico de América, caracter"},"index":0}],"created":1796949075,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":"izado por su caparazón rígido"},"index":0}],"created":1796949075,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{"content":" de escamas óseas que lo protege."},"index":0}],"created":1796949075,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk"}
+
+data: {"id":"chatcmpl-redactado","choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":1796949075,"model":"gpt-oss-120b","system_fingerprint":"fp_877ce865db808499c1c4","object":"chat.completion.chunk","usage":{"total_tokens":171,"completion_tokens":93,"completion_tokens_details":{"accepted_prediction_tokens":0,"rejected_prediction_tokens":0,"reasoning_tokens":46},"prompt_tokens":78,"prompt_tokens_details":{"cached_tokens":0}},"time_info":{"created":1796949075.9161582,"queue_time":0.0018734200000000006,"prompt_time":0.001208043,"completion_time":0.044275063,"total_time":0.05025815963745117}}
+
+data: [DONE]
+

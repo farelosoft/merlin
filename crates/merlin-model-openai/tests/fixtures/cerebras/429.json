@@ -1,0 +1,10 @@
+{
+  "headers": {
+    "content-type": "application/json",
+    "retry-after": "58"
+  },
+  "model": "cerebras/gpt-oss-120b",
+  "status": 429,
+  "total_ms": 290,
+  "ttft_ms": null
+}

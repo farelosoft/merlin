@@ -1,0 +1,9 @@
+{
+  "headers": {
+    "content-type": "application/json"
+  },
+  "model": "openrouter/google/gemma-4-31b-it:free",
+  "status": 429,
+  "total_ms": 216,
+  "ttft_ms": null
+}
