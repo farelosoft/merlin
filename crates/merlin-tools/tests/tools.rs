@@ -350,6 +350,9 @@ fn glob_lista_ordenado_y_relativo_al_workspace() {
 
 #[test]
 fn shell_corre_sin_red_en_el_workspace() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let f = fx();
     let o = f.run(Builtin::Shell, r#"{"command":"ls src && echo err >&2"}"#);
     assert!(!o.is_error, "{}", o.head);
@@ -366,6 +369,9 @@ fn shell_corre_sin_red_en_el_workspace() {
 
 #[test]
 fn shell_timeout_lo_acota_el_harness() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let f = fx();
     let ctx = ToolContext {
         workspace: &f.ws,
@@ -537,4 +543,16 @@ fn code_outline_da_el_esqueleto_y_errores_claros() {
         f.run_with(Builtin::CodeOutline, r#"{"path":"../fuera.rs"}"#, 1024),
         Err(PortError::Denied(_))
     ));
+}
+
+/// Dentro del sandbox de merlin (`MERLIN_SANDBOX=1`) no se puede abrir otro
+/// sandbox ni hay red local: este test se salta y lo dice. En el CI y en una
+/// terminal corre completo.
+#[allow(clippy::print_stderr)] // avisa que el test se salta
+fn dentro_del_sandbox() -> bool {
+    let dentro = std::env::var_os("MERLIN_SANDBOX").is_some_and(|v| v == "1");
+    if dentro {
+        eprintln!("se salta: dentro del sandbox de merlin");
+    }
+    dentro
 }

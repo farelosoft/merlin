@@ -24,3 +24,6 @@ Opción 3. El workspace se puede escribir y el resto queda en solo lectura. Hay 
 - La seguridad no depende de que el modelo obedezca.
 - Hay costo por comando (~6 ms con `sandbox-exec`, #25), medido con `--example exec`.
 - Docker queda como módulo opcional (v0.4), nunca como requisito.
+- Sin red no quiere decir sin sockets propios: un proceso puede abrir sockets unix dentro del workspace y del temporal privado (los tests que levantan un servidor local, #223), pero no alcanzar los de fuera, como el de ssh-agent.
+- Las herramientas que necesitan un servidor de fuera se apagan con variables fijas de cada `exec`: hoy `RUSTC_WRAPPER` y `CARGO_BUILD_RUSTC_WRAPPER` vacías, porque sccache habla por TCP local con su servidor (#221). Se compila sin caché dentro del sandbox; el comando puede pisarlas.
+- Cada `exec` lleva `MERLIN_SANDBOX=1`. macOS no deja abrir un sandbox dentro de otro y dentro no hay red local, así que los tests que necesitan una de las dos (los del propio sandbox, git, Melba, los adaptadores HTTP) se saltan y lo dicen. Así `scripts/check.sh` corre entero dentro del sandbox (el `pre-push` de `pr.open`); en el CI y en una terminal esos tests corren completos.
