@@ -223,6 +223,74 @@ fn fs_edit_exige_fragmento_unico() {
     }
 }
 
+/// #209: el caso real de la corrida de #169 (gpt-oss copió la numeración
+/// de fs.read, con el tab perdido) y la forma con tab.
+#[test]
+fn fs_edit_tolera_los_numeros_de_linea_de_fs_read() {
+    let f = fx();
+    let src =
+        "fn f(s: u16) {\n    match s {\n            404 => uno(),\n        _ => dos(),\n    }\n}\n";
+    std::fs::write(f.ws.join("m.rs"), src).expect("m");
+    let args = serde_json::json!({
+        "path": "m.rs",
+        "old_string": "3            404 => uno(),",
+        "new_string": "            404 => tres(),",
+    });
+    let o = f.run(Builtin::FsEdit, &args.to_string());
+    assert!(!o.is_error, "{}", o.head);
+    let out = std::fs::read_to_string(f.ws.join("m.rs")).expect("m");
+    assert!(out.contains("            404 => tres(),\n"), "{out}");
+    // Con tab y en varias líneas; new_string también numerado.
+    let args = serde_json::json!({
+        "path": "m.rs",
+        "old_string": "     4\t        _ => dos(),\n     5\t    }",
+        "new_string": "     4\t        _ => cuatro(),\n     5\t    }",
+    });
+    let o = f.run(Builtin::FsEdit, &args.to_string());
+    assert!(!o.is_error, "{}", o.head);
+    let out = std::fs::read_to_string(f.ws.join("m.rs")).expect("m");
+    assert!(out.contains("        _ => cuatro(),\n    }\n}"), "{out}");
+}
+
+#[test]
+fn fs_edit_que_no_encuentra_dice_la_linea_parecida() {
+    let f = fx();
+    let args = serde_json::json!({
+        "path": "src/main.rs",
+        "old_string": "println!(\"hola\");  // otro",
+        "new_string": "x",
+    });
+    let o = f.run(Builtin::FsEdit, &args.to_string());
+    assert!(o.is_error);
+    assert!(o.head.contains("la línea 2 se parece"), "{}", o.head);
+    assert!(o.head.contains("sin los números de línea"), "{}", o.head);
+}
+
+/// #210: en la corrida de #169 el modelo repitió `from_http(` 5 veces.
+#[test]
+fn grep_con_regex_invalido_busca_el_texto_literal() {
+    let f = fx();
+    std::fs::write(f.ws.join("src/e.rs"), "let e = from_http(a, b);\n").expect("e");
+    let o = f.run(Builtin::Grep, r#"{"pattern":"from_http("}"#);
+    assert!(!o.is_error, "{}", o.head);
+    assert!(
+        o.head.starts_with("[«from_http(» no es un regex válido"),
+        "{}",
+        o.head
+    );
+    assert!(
+        o.head.contains("src/e.rs:1:let e = from_http(a, b);"),
+        "{}",
+        o.head
+    );
+    // Con literal explícito no hay aviso, y un regex válido se busca como
+    // texto: `.` no es comodín.
+    let o = f.run(Builtin::Grep, r#"{"pattern":"from_http(","literal":true}"#);
+    assert!(o.head.starts_with("src/e.rs:1:"), "{}", o.head);
+    let o = f.run(Builtin::Grep, r#"{"pattern":"e.rs","literal":true}"#);
+    assert_eq!(o.head, "sin coincidencias");
+}
+
 #[test]
 fn grep_respeta_gitignore_y_filtra_por_glob() {
     let f = fx();
@@ -246,10 +314,9 @@ fn grep_respeta_gitignore_y_filtra_por_glob() {
         f.run(Builtin::Grep, r#"{"pattern":"zzz"}"#).head,
         "sin coincidencias"
     );
-    assert!(matches!(
-        f.run_with(Builtin::Grep, r#"{"pattern":"("}"#, 100),
-        Err(PortError::Invalid(_))
-    ));
+    // Un regex inválido ya no es error: se busca literal (#210).
+    let o = f.run(Builtin::Grep, r#"{"pattern":"("}"#);
+    assert!(o.head.contains("se buscó como texto literal"), "{}", o.head);
 }
 
 #[test]
