@@ -320,6 +320,23 @@ fn git_commit_funciona_en_un_repo_existente() {
     assert!(stdout(&o).contains("uno"));
 }
 
+/// Lo que hace `cc-rs` con el ensamblador de `ring`: clang preprocesa a un
+/// temporal y ensambla (#220).
+#[cfg(target_os = "macos")]
+#[test]
+fn clang_compila_ensamblador_dentro_del_sandbox() {
+    let f = fixture();
+    std::fs::write(f.ws.join("x.S"), ".text\n.globl _f\n_f:\n ret\n").expect("x.S");
+    let o = run(&f, &sh("cc -c x.S -o x.o"));
+    assert_eq!(
+        o.exit_code,
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(f.ws.join("x.o").exists());
+}
+
 /// Solo macOS: en Linux bubblewrap no impide `connect()` a un socket en una
 /// ruta de solo lectura; ahí se ocultan /tmp, /run y la lista negra, y el caso
 /// general queda para seccomp en #9.
