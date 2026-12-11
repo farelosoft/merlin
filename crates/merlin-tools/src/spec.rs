@@ -66,7 +66,7 @@ impl Builtin {
                 r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}"#,
             ),
             Builtin::FsEdit => (
-                "Reemplaza old_string por new_string en un archivo. old_string debe aparecer exactamente una vez, salvo con replace_all.",
+                "Reemplaza old_string por new_string en un archivo. old_string es el texto tal cual, con su sangría y sin los números de línea de fs.read; debe aparecer exactamente una vez, salvo con replace_all.",
                 r#"{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_string","new_string"],"additionalProperties":false}"#,
             ),
             Builtin::Grep => (
