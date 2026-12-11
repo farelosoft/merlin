@@ -82,6 +82,9 @@ fn read_review(c: &mut Client, session: SessionId) -> Vec<Event> {
 
 #[test]
 fn revision_de_punta_a_punta_solo_lectura_y_resumen_en_el_origen() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = Daemon::start(0, Limits::default());
     let ws = repo(CAMBIO);
     let ws_path = ws.path().canonicalize().expect("canon");
@@ -205,6 +208,9 @@ fn revision_de_punta_a_punta_solo_lectura_y_resumen_en_el_origen() {
 
 #[test]
 fn sin_cambios_no_abre_sesion_y_fuera_de_un_repo_es_error() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = Daemon::start(0, Limits::default());
     let mut c = d.client();
     let ws = repo(ORIGINAL);
@@ -231,6 +237,9 @@ fn sin_cambios_no_abre_sesion_y_fuera_de_un_repo_es_error() {
 
 #[test]
 fn cancelar_la_revision_la_cierra_incompleta() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = Daemon::start(0, Limits::default());
     let mut c = d.client();
     let ws = repo(&format!("{CAMBIO}// {MELBA_ESPERA}\n"));
@@ -296,6 +305,9 @@ fn started(c: &mut Client, ws: &Path) -> (Event, String) {
 
 #[test]
 fn riesgo_y_ruteo_desde_la_configuracion() {
+    if dentro_del_sandbox() {
+        return;
+    }
     use merlin_domain::melba::Risk;
     let d = Daemon::start(0, Limits::default());
     let mut c = d.client();
@@ -368,6 +380,9 @@ fn turno_que_escribe(c: &mut Client, s: SessionId) {
 
 #[test]
 fn melba_se_sugiere_o_se_lanza_sola_una_vez_por_huella() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = Daemon::start(0, Limits::default());
     let mut c = d.client();
     let ws = repo(CAMBIO);
@@ -462,4 +477,16 @@ fn melba_se_sugiere_o_se_lanza_sola_una_vez_por_huella() {
         matches!(&evs[0], Event::SessionStarted { parent: Some(p), .. } if *p == s.to_string())
     );
     assert!(matches!(&evs[1], Event::ReviewStarted { auto: true, .. }));
+}
+
+/// Dentro del sandbox de merlin (`MERLIN_SANDBOX=1`) no se puede abrir otro
+/// sandbox ni hay red local: este test se salta y lo dice. En el CI y en una
+/// terminal corre completo.
+#[allow(clippy::print_stderr)] // avisa que el test se salta
+fn dentro_del_sandbox() -> bool {
+    let dentro = std::env::var_os("MERLIN_SANDBOX").is_some_and(|v| v == "1");
+    if dentro {
+        eprintln!("se salta: dentro del sandbox de merlin");
+    }
+    dentro
 }

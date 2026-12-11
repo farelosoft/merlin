@@ -65,12 +65,18 @@ fn repo() -> tempfile::TempDir {
 
 #[test]
 fn cumple_el_contrato() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     block_on(contract::change_source(&source(d.path()))).expect("contrato de ChangeSource");
 }
 
 #[test]
 fn incluye_commits_staged_unstaged_y_sin_rastrear_pero_no_ignorados() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     let p = d.path();
     write(p, "quieto.txt", "igual\nstaged\n");
@@ -86,6 +92,9 @@ fn incluye_commits_staged_unstaged_y_sin_rastrear_pero_no_ignorados() {
 
 #[test]
 fn no_toca_el_repo() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     let p = d.path();
     write(p, "quieto.txt", "otro\n");
@@ -102,6 +111,9 @@ fn no_toca_el_repo() {
 
 #[test]
 fn base_explicita_y_generados() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     let p = d.path();
     write(p, ".gitattributes", "gen/** linguist-generated\n");
@@ -117,6 +129,9 @@ fn base_explicita_y_generados() {
 
 #[test]
 fn generados_por_info_attributes_y_sin_atributos() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     let p = d.path();
     let snap = block_on(source(p).snapshot(&ChangeRequest::new(None, None))).expect("foto");
@@ -132,6 +147,9 @@ fn generados_por_info_attributes_y_sin_atributos() {
 
 #[test]
 fn sin_commits_y_head_desacoplado_comparan_contra_el_arbol_vacio() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = tempfile::tempdir().expect("tmp");
     let p = d.path();
     git(p, &["init", "-q", "-b", "main"]);
@@ -163,6 +181,9 @@ fn sin_commits_y_head_desacoplado_comparan_contra_el_arbol_vacio() {
 
 #[test]
 fn errores_claros() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = tempfile::tempdir().expect("tmp");
     let err = block_on(source(d.path()).snapshot(&ChangeRequest::new(None, None)));
     assert!(matches!(err, Err(PortError::Invalid(m)) if m.contains("no es un repo git")));
@@ -185,6 +206,9 @@ fn errores_claros() {
 
 #[test]
 fn archivo_sin_rastrear_grande_va_sin_contenido() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     write(d.path(), "grande.txt", &"x".repeat(2000));
     let src = source(d.path()).with_max_untracked_bytes(1000);
@@ -199,6 +223,9 @@ fn archivo_sin_rastrear_grande_va_sin_contenido() {
 
 #[test]
 fn remoto_de_github_desde_origin() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     let src = source(d.path());
     assert_eq!(block_on(src.github_repo()).expect("sin origin"), None);
@@ -230,4 +257,16 @@ fn remoto_de_github_desde_origin() {
         block_on(src.remote_url("--upload-pack=x")),
         Err(PortError::Invalid(_))
     ));
+}
+
+/// Dentro del sandbox de merlin (`MERLIN_SANDBOX=1`) no se puede abrir otro
+/// sandbox ni hay red local: este test se salta y lo dice. En el CI y en una
+/// terminal corre completo.
+#[allow(clippy::print_stderr)] // avisa que el test se salta
+fn dentro_del_sandbox() -> bool {
+    let dentro = std::env::var_os("MERLIN_SANDBOX").is_some_and(|v| v == "1");
+    if dentro {
+        eprintln!("se salta: dentro del sandbox de merlin");
+    }
+    dentro
 }

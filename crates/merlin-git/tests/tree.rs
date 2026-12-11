@@ -49,6 +49,9 @@ fn repo() -> tempfile::TempDir {
 
 #[test]
 fn limpio_sucio_y_sin_rastrear() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     let t = tree(d.path());
     assert!(block_on(t.dirty()).expect("dirty").is_empty());
@@ -61,6 +64,9 @@ fn limpio_sucio_y_sin_rastrear() {
 
 #[test]
 fn crea_la_rama_desde_la_base_y_la_retoma() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     let p = d.path();
     let t = tree(p);
@@ -88,6 +94,9 @@ fn crea_la_rama_desde_la_base_y_la_retoma() {
 
 #[test]
 fn base_del_remoto_y_errores() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     let p = d.path();
     let t = tree(p);
@@ -140,6 +149,9 @@ fn identity(p: &Path) {
 
 #[test]
 fn commit_agrega_cambios_y_borrados_y_corren_los_hooks() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     let p = d.path();
     identity(p);
@@ -185,6 +197,9 @@ fn commit_agrega_cambios_y_borrados_y_corren_los_hooks() {
 
 #[test]
 fn rama_titulos_y_pre_push_sin_token() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     let p = d.path();
     identity(p);
@@ -251,6 +266,9 @@ fn fake_gpg(dir: &Path, works: bool) -> String {
 
 #[test]
 fn con_gpgsign_el_commit_sale_firmado_y_si_no_puede_lo_deshace() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = repo();
     let p = d.path();
     identity(p);
@@ -301,4 +319,16 @@ fn con_gpgsign_el_commit_sale_firmado_y_si_no_puede_lo_deshace() {
         .output()
         .expect("git");
     assert!(!out.status.success(), "quedó un commit sin firmar");
+}
+
+/// Dentro del sandbox de merlin (`MERLIN_SANDBOX=1`) no se puede abrir otro
+/// sandbox ni hay red local: este test se salta y lo dice. En el CI y en una
+/// terminal corre completo.
+#[allow(clippy::print_stderr)] // avisa que el test se salta
+fn dentro_del_sandbox() -> bool {
+    let dentro = std::env::var_os("MERLIN_SANDBOX").is_some_and(|v| v == "1");
+    if dentro {
+        eprintln!("se salta: dentro del sandbox de merlin");
+    }
+    dentro
 }

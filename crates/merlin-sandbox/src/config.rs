@@ -30,7 +30,15 @@ const PROTECTED: &[&str] = &[".git/hooks", ".git/config", "merlin.toml"];
 /// servidor de fuera del sandbox (#221): sccache como `rustc-wrapper` habla
 /// por TCP local con su servidor, y sin red falla. Vacías apagan el wrapper
 /// (también el de `~/.cargo/config.toml`); el comando las puede pisar.
-const ENV: &[(&str, &str)] = &[("RUSTC_WRAPPER", ""), ("CARGO_BUILD_RUSTC_WRAPPER", "")];
+///
+/// `MERLIN_SANDBOX=1` avisa que ya se está dentro: macOS no deja abrir un
+/// sandbox dentro de otro y no hay red local, así que los tests que
+/// necesitan una de las dos se saltan (`dentro_del_sandbox` en cada uno).
+const ENV: &[(&str, &str)] = &[
+    ("RUSTC_WRAPPER", ""),
+    ("CARGO_BUILD_RUSTC_WRAPPER", ""),
+    ("MERLIN_SANDBOX", "1"),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxConfig {

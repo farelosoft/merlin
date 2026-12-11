@@ -73,6 +73,9 @@ fn cumple_el_contrato_de_resolve() {
 
 #[test]
 fn ejecuta_dentro_del_workspace_y_escribe_ahi() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let f = fixture();
     let mut cmd = sh("cat inside.txt; echo nuevo > nuevo.txt; pwd");
     cmd.cwd = ".".into();
@@ -144,6 +147,9 @@ fn rutas_protegidas_son_de_solo_lectura() {
 
 #[test]
 fn el_entorno_llega_limpio() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let f = fixture();
     // cargo define CARGO_MANIFEST_DIR al correr los tests: no debe filtrarse.
     assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
@@ -167,6 +173,9 @@ fn el_entorno_llega_limpio() {
 #[cfg(target_os = "macos")]
 #[test]
 fn sockets_unix_propios_en_el_workspace_y_el_temporal() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let f = fixture();
     let py = "import socket,sys\np=sys.argv[1]\ns=socket.socket(socket.AF_UNIX); s.bind(p); s.listen(1)\nc=socket.socket(socket.AF_UNIX); c.connect(p); a,_=s.accept(); c.send(b'ok'); print(a.recv(2).decode())";
     for path in ["s.sock", "$TMPDIR/s.sock"] {
@@ -217,6 +226,9 @@ fn cwd_fuera_del_workspace_se_rechaza() {
 
 #[test]
 fn timeout_mata_al_grupo_entero() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let f = fixture();
     let mut cmd = sh("sleep 30 & sleep 30");
     cmd.timeout_ms = 300;
@@ -229,6 +241,9 @@ fn timeout_mata_al_grupo_entero() {
 
 #[test]
 fn procesos_en_segundo_plano_no_cuelgan_la_captura() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let f = fixture();
     let t = Instant::now();
     let o = run(&f, &sh("sleep 30 & echo listo"));
@@ -239,6 +254,9 @@ fn procesos_en_segundo_plano_no_cuelgan_la_captura() {
 
 #[test]
 fn salida_grande_se_trunca() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let f = fixture();
     let mut cmd = sh("head -c 200000 /dev/zero");
     cmd.max_output_bytes = 1000;
@@ -250,6 +268,9 @@ fn salida_grande_se_trunca() {
 
 #[test]
 fn codigo_de_salida_y_stderr() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let f = fixture();
     let o = run(&f, &sh("echo error >&2; exit 3"));
     assert_eq!(o.exit_code, Some(3));
@@ -259,6 +280,9 @@ fn codigo_de_salida_y_stderr() {
 
 #[test]
 fn descartar_el_futuro_mata_el_proceso() {
+    if dentro_del_sandbox() {
+        return;
+    }
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
     let f = fixture();
@@ -308,6 +332,9 @@ fn alive(pid: i32) -> bool {
 
 #[test]
 fn control_sin_lista_negra_el_secreto_si_se_lee() {
+    if dentro_del_sandbox() {
+        return;
+    }
     // Prueba que lo que bloquea en `no_lee_secretos_de_la_lista_negra` es la
     // lista negra y no otra cosa (permisos, rutas).
     let f = fixture();
@@ -319,6 +346,9 @@ fn control_sin_lista_negra_el_secreto_si_se_lee() {
 
 #[test]
 fn git_commit_funciona_en_un_repo_existente() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let dir = tempfile::tempdir().expect("ws");
     let ws = dir.path().canonicalize().expect("canon");
     let git = |args: &[&str]| {
@@ -351,6 +381,9 @@ fn git_commit_funciona_en_un_repo_existente() {
 #[cfg(target_os = "macos")]
 #[test]
 fn clang_compila_ensamblador_dentro_del_sandbox() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let f = fixture();
     std::fs::write(f.ws.join("x.S"), ".text\n.globl _f\n_f:\n ret\n").expect("x.S");
     let o = run(&f, &sh("cc -c x.S -o x.o"));
@@ -389,6 +422,9 @@ fn con_red_completa_no_alcanza_sockets_unix_locales() {
 
 #[test]
 fn solo_lectura_no_escribe_el_workspace_pero_si_el_temporal() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let dir = tempfile::tempdir().expect("ws");
     let ws = dir.path().canonicalize().expect("canon");
     std::fs::write(ws.join("inside.txt"), "hola").expect("inside");
@@ -416,4 +452,16 @@ fn solo_lectura_no_escribe_el_workspace_pero_si_el_temporal() {
         Err(PortError::Denied(_))
     ));
     assert!(sb.resolve("inside.txt", Access::Read).is_ok());
+}
+
+/// Dentro del sandbox de merlin (`MERLIN_SANDBOX=1`) no se puede abrir otro
+/// sandbox ni hay red local: este test se salta y lo dice. En el CI y en una
+/// terminal corre completo.
+#[allow(clippy::print_stderr)] // avisa que el test se salta
+fn dentro_del_sandbox() -> bool {
+    let dentro = std::env::var_os("MERLIN_SANDBOX").is_some_and(|v| v == "1");
+    if dentro {
+        eprintln!("se salta: dentro del sandbox de merlin");
+    }
+    dentro
 }

@@ -61,6 +61,9 @@ fn wait_for(what: &str, cond: impl Fn() -> bool) {
 
 #[test]
 fn cancelar_con_una_tool_corriendo_mata_sus_procesos_y_la_sesion_sigue() {
+    if dentro_del_sandbox() {
+        return;
+    }
     let d = Daemon::start(0, Limits::default());
     let mut a = d.client();
     let session = d.new_session(&mut a, None, None);
@@ -217,4 +220,16 @@ fn cancelar_una_sesion_sin_agente_es_error() {
         })
         .expect("cancel");
     assert!(matches!(reply, ServerMsg::Error { .. }), "{reply:?}");
+}
+
+/// Dentro del sandbox de merlin (`MERLIN_SANDBOX=1`) no se puede abrir otro
+/// sandbox ni hay red local: este test se salta y lo dice. En el CI y en una
+/// terminal corre completo.
+#[allow(clippy::print_stderr)] // avisa que el test se salta
+fn dentro_del_sandbox() -> bool {
+    let dentro = std::env::var_os("MERLIN_SANDBOX").is_some_and(|v| v == "1");
+    if dentro {
+        eprintln!("se salta: dentro del sandbox de merlin");
+    }
+    dentro
 }
