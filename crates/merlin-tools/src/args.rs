@@ -44,6 +44,9 @@ pub(crate) struct GrepArgs {
     /// Solo las rutas con su número de coincidencias.
     #[serde(default)]
     pub files_only: bool,
+    /// El patrón es texto, no un regex (#210).
+    #[serde(default)]
+    pub literal: bool,
 }
 
 #[derive(Debug, Deserialize)]

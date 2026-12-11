@@ -62,12 +62,33 @@ pub(crate) async fn grep<S: Sandbox, A: ArtifactStore>(
 ) -> Result<ToolOutput, PortError> {
     let workspace = sb.resolve(".", Access::Read)?;
     let root = sb.resolve(args.path.as_deref().unwrap_or("."), Access::Read)?;
-    let matcher = RegexMatcherBuilder::new()
-        .case_insensitive(args.case_insensitive)
-        .size_limit(1 << 20)
-        .line_terminator(Some(b'\n'))
-        .build(&args.pattern)
-        .map_err(|e| PortError::Invalid(format!("regex inválida: {e}")))?;
+    let build = |literal: bool| {
+        RegexMatcherBuilder::new()
+            .case_insensitive(args.case_insensitive)
+            .fixed_strings(literal)
+            .size_limit(1 << 20)
+            .line_terminator(Some(b'\n'))
+            .build(&args.pattern)
+    };
+    // #210: un patrón que no es un regex válido (`from_http(`) casi siempre
+    // es texto que el modelo quiso buscar tal cual: se busca literal y se
+    // avisa en una línea, en vez de un error que el modelo repite.
+    let (matcher, as_text) = match build(args.literal) {
+        Ok(m) => (m, false),
+        Err(_) if !args.literal => (
+            build(true).map_err(|e| PortError::Invalid(format!("patrón inválido: {e}")))?,
+            true,
+        ),
+        Err(e) => return Err(PortError::Invalid(format!("patrón inválido: {e}"))),
+    };
+    let note = if as_text {
+        format!(
+            "[«{}» no es un regex válido: se buscó como texto literal]\n",
+            args.pattern
+        )
+    } else {
+        String::new()
+    };
     let filter = args.glob.as_deref().map(glob_matcher).transpose()?;
     let limits = Limits {
         total: args.max_results.unwrap_or(DEFAULT_MAX_RESULTS).max(1),
@@ -86,7 +107,7 @@ pub(crate) async fn grep<S: Sandbox, A: ArtifactStore>(
             artifacts,
             "grep",
             ctx.head_bytes,
-            "sin coincidencias".into(),
+            format!("{note}sin coincidencias"),
             false,
         )
         .await;
@@ -96,7 +117,8 @@ pub(crate) async fn grep<S: Sandbox, A: ArtifactStore>(
     } else {
         compact(&found, limits)
     };
-    let mut text = view.text;
+    let mut text = note;
+    text.push_str(&view.text);
     if view.hidden > 0 {
         // Lo que no se muestra queda entero en un artifact, con el formato de
         // siempre (`ruta:línea:texto`).

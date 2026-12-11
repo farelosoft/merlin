@@ -266,6 +266,31 @@ fn fs_edit_que_no_encuentra_dice_la_linea_parecida() {
     assert!(o.head.contains("sin los números de línea"), "{}", o.head);
 }
 
+/// #210: en la corrida de #169 el modelo repitió `from_http(` 5 veces.
+#[test]
+fn grep_con_regex_invalido_busca_el_texto_literal() {
+    let f = fx();
+    std::fs::write(f.ws.join("src/e.rs"), "let e = from_http(a, b);\n").expect("e");
+    let o = f.run(Builtin::Grep, r#"{"pattern":"from_http("}"#);
+    assert!(!o.is_error, "{}", o.head);
+    assert!(
+        o.head.starts_with("[«from_http(» no es un regex válido"),
+        "{}",
+        o.head
+    );
+    assert!(
+        o.head.contains("src/e.rs:1:let e = from_http(a, b);"),
+        "{}",
+        o.head
+    );
+    // Con literal explícito no hay aviso, y un regex válido se busca como
+    // texto: `.` no es comodín.
+    let o = f.run(Builtin::Grep, r#"{"pattern":"from_http(","literal":true}"#);
+    assert!(o.head.starts_with("src/e.rs:1:"), "{}", o.head);
+    let o = f.run(Builtin::Grep, r#"{"pattern":"e.rs","literal":true}"#);
+    assert_eq!(o.head, "sin coincidencias");
+}
+
 #[test]
 fn grep_respeta_gitignore_y_filtra_por_glob() {
     let f = fx();
@@ -289,10 +314,9 @@ fn grep_respeta_gitignore_y_filtra_por_glob() {
         f.run(Builtin::Grep, r#"{"pattern":"zzz"}"#).head,
         "sin coincidencias"
     );
-    assert!(matches!(
-        f.run_with(Builtin::Grep, r#"{"pattern":"("}"#, 100),
-        Err(PortError::Invalid(_))
-    ));
+    // Un regex inválido ya no es error: se busca literal (#210).
+    let o = f.run(Builtin::Grep, r#"{"pattern":"("}"#);
+    assert!(o.head.contains("se buscó como texto literal"), "{}", o.head);
 }
 
 #[test]
