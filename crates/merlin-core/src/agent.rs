@@ -464,6 +464,23 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     self.session.open_turn_mut()?.fail(short(&why))?;
                     return self.close(turn, usage, String::new(), last_stop, obs).await;
                 }
+                Called::Failed(PortError::TooLarge(_))
+                    if self.next_available(self.clock.now().0).is_some() =>
+                {
+                    // Este modelo no puede con el contexto; el turno sigue con
+                    // otro. El contexto solo crece: no vuelve en un rato.
+                    let now = self.clock.now().0;
+                    let until = now.saturating_add(QUOTA_DEFAULT_MS);
+                    self.chain[self.active].until = Some(until);
+                    if let Some(i) = self.next_available(now) {
+                        let reason = format!(
+                            "{} no admite una petición de este tamaño (límite de tokens del plan)",
+                            self.chain[self.active].spec
+                        );
+                        self.switch_to(i, turn, reason, Some(until), obs).await?;
+                    }
+                    continue;
+                }
                 Called::Failed(PortError::RateLimited { retry_after_ms })
                     if self.next_available(self.clock.now().0).is_some() =>
                 {

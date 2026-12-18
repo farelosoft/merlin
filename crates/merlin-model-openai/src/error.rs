@@ -25,7 +25,15 @@ pub(crate) fn from_http(
         },
         401 | 403 => PortError::Unauthorized(msg),
         402 => PortError::Unauthorized(format!("{msg} (sin crédito en {provider})")),
-        400 | 413 | 422 => PortError::Invalid(msg),
+        413 => too_large(provider, msg),
+        400 if err
+            .message
+            .to_ascii_lowercase()
+            .contains("request too large") =>
+        {
+            too_large(provider, msg)
+        }
+        400 | 422 => PortError::Invalid(msg),
         404 if provider == "openrouter"
             && err.message.to_ascii_lowercase().contains("data policy") =>
         {
@@ -59,6 +67,20 @@ pub(crate) fn from_stream(provider: &str, err: &ApiError) -> PortError {
         }
         _ => PortError::Other(msg),
     }
+}
+
+/// #208: el plan gratis de Groq no admite ninguna petición de más tokens que
+/// su límite por minuto; esperar no sirve.
+fn too_large(provider: &str, msg: String) -> PortError {
+    let why = if msg.to_ascii_lowercase().contains("tokens per minute") {
+        "el contexto supera el límite de tokens por minuto de tu plan"
+    } else {
+        "la petición supera el tamaño que acepta"
+    };
+    // La causa va primero: el motivo del turno se corta si es largo.
+    PortError::TooLarge(format!(
+        "{why} en {provider}. Usa como respaldo un modelo con más límite (⌃O m o `merlin model`). Detalle: {msg}"
+    ))
 }
 
 fn message(provider: &str, status: u16, err: &ApiError) -> String {
