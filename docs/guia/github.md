@@ -117,6 +117,33 @@ Una HU se escribe rápido y suele quedar laxa. Si no está **refinada**
 Una HU ya refinada entra directo a construir: queda `CriteriaAgreed` con
 quién y cuándo aprobó (de su marca).
 
+## Refinar un lote de HU: `merlin refine`
+
+Para dejar listo un lote de HU que un agente pueda tomar solo, sin
+construir nada todavía:
+
+```sh
+merlin refine #243 #244 #249      # esas HU, en ese orden
+merlin refine --parent #242       # las hijas sin refinar de la Feature #242
+```
+
+En la TUI: en el Inicio (`ctrl-s`) escribe `#243 #244` (o `hijas #242`) y
+pulsa `r`.
+
+- La sesión es de **solo lectura** de punta a punta: lee, pregunta y propone.
+- Recorre las HU **de una en una**, con el mismo ciclo de la fase Definir:
+  apruebas, corriges (y vuelve a proponer) o saltas con un motivo. Al
+  aprobar una HU queda refinada en ese momento (criterios, marca, etiqueta y
+  *Lista*), sin esperar al final; saltarla la deja como estaba.
+- Entran solo HU sin refinar que cuelgan de una Feature o Spike: las épicas,
+  Features, Spikes, issues sin padre, cerrados o ya refinados quedan afuera
+  y el resumen dice por qué. La sesión no crea HU nuevas.
+- En `merlin refine`, después de cada turno escribes tu respuesta; una línea
+  vacía corta el lote. **Retomar** es pedir el mismo lote otra vez: las que
+  ya quedaron refinadas se saltan y sigue la primera sin refinar.
+- Al final (o al cortar), un resumen: cuáles quedaron refinadas, cuáles no y
+  por qué.
+
 ## Dejar HU refinadas: `merlin github refine`
 
 Una HU **refinada** (ADR-0023) tiene los criterios que aprobaste escritos en

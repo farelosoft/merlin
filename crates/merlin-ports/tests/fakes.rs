@@ -285,6 +285,7 @@ fn fake_issues_cumple_el_contrato() {
             labels: vec![],
             open: true,
             url: "https://example.invalid/o/r/issues/5".into(),
+            parent: None,
         },
     );
     t.prs.lock().expect("lock").push(6);
@@ -295,5 +296,10 @@ fn fake_issues_cumple_el_contrato() {
     t.board.lock().expect("lock").insert(5, "Borrador".into());
     block_on(contract::issue_tracker_writes(&t, &repo(), 5, "Lista", 7))
         .expect("contrato de escrituras");
+    let mut child = t.issues.lock().expect("lock")[&5].clone();
+    child.number = 9;
+    child.parent = Some(5);
+    t.issues.lock().expect("lock").insert(9, child);
+    block_on(contract::issue_tracker_tree(&t, &repo(), 5, 9, 7)).expect("contrato del árbol");
     assert_eq!(t.board.lock().expect("lock")[&5], "Lista");
 }

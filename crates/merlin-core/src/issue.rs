@@ -95,6 +95,7 @@ impl IssueStart {
                 criteria: merlin_domain::refine::agreed_texts(&self.issue.body),
                 scope: String::new(),
                 decisions: Vec::new(),
+                issue: Some(self.issue.number),
                 approved_by: mark.by,
                 at: merlin_domain::refine::ms_of(&mark.date).unwrap_or(0),
             });
@@ -253,6 +254,7 @@ mod tests {
             labels: labels.iter().map(|l| (*l).into()).collect(),
             open: true,
             url: format!("https://github.com/farelosoft/merlin/issues/{n}"),
+            parent: None,
         }
     }
 

@@ -13,6 +13,7 @@
 //! `fs.edit` y los eventos que el observador guarda en la sesión
 //! (`take_events`, como la revisión de Melba).
 
+pub mod batch;
 pub mod ci;
 mod commit;
 pub mod criteria;
@@ -67,6 +68,9 @@ pub struct Flow {
     /// Fase Definir (ADR-0023 §0): solo tools de lectura y `criteria.propose`
     /// hasta que la persona apruebe o salte.
     defining: bool,
+    /// Sesión de refinamiento por lote (#249): siempre en Definir; `issue`
+    /// es la HU de turno.
+    batch: Option<batch::Batch>,
     /// La última revisión de Melba que llegó: su huella y cómo quedó cada
     /// criterio. `pr.open` la usa si la huella es la del cambio de ahora.
     pub(crate) review: Option<(Option<String>, Vec<merlin_protocol::CriterionResult>)>,
@@ -93,8 +97,29 @@ impl Flow {
             criteria: Vec::new(),
             agreed: false,
             defining: false,
+            batch: None,
             review: None,
         }
+    }
+
+    /// Sesión de refinamiento: recorre el lote en solo lectura.
+    pub fn start_batch(&mut self, b: batch::Batch) {
+        self.issue = b.current().map(|h| h.number);
+        self.batch = Some(b);
+        self.defining = true;
+    }
+
+    pub fn batch(&self) -> Option<&batch::Batch> {
+        self.batch.as_ref()
+    }
+
+    /// Cierra la HU de turno del lote y pasa a la siguiente; devuelve qué
+    /// decirle al agente. `None` fuera de un lote.
+    pub(crate) fn close_current(&mut self, outcome: batch::Outcome) -> Option<String> {
+        let b = self.batch.as_mut()?;
+        let text = b.finish(outcome);
+        self.issue = b.current().map(|h| h.number);
+        Some(text)
     }
 
     /// Empieza en Definir: la HU no está refinada.
@@ -120,18 +145,31 @@ impl Flow {
             criteria,
             scope,
             decisions,
+            issue: self.issue,
             approved_by,
             at,
         };
         self.observe(&ev);
         self.emit(ev);
-        self.defining = false;
+        // Un lote no construye: sigue en solo lectura.
+        self.defining = self.batch.is_some();
     }
 
-    /// La persona saltó el refinamiento: valen los criterios del issue.
-    pub fn skip(&mut self, reason: String) {
-        self.emit(Event::CriteriaSkipped { reason });
+    /// La persona saltó el refinamiento: valen los criterios del issue (en
+    /// un lote, la HU queda como estaba y sigue la próxima). Devuelve qué
+    /// decirle al agente.
+    pub fn skip(&mut self, reason: String) -> String {
+        self.emit(Event::CriteriaSkipped {
+            reason: reason.clone(),
+            issue: self.issue,
+        });
+        if let Some(next) = self.close_current(batch::Outcome::Skipped(reason.clone())) {
+            return format!("la persona saltó esta HU ({reason}): queda como estaba.\n\n{next}");
+        }
         self.defining = false;
+        format!(
+            "la persona saltó el refinamiento ({reason}): valen los criterios del issue tal como están y ya puedes construir"
+        )
     }
 
     /// Lo que un evento de la sesión dice de sus criterios (las reglas de
@@ -512,6 +550,14 @@ impl IssueTracker for NoHost {
         _: &merlin_ports::RepoRef,
         _: u64,
     ) -> Result<merlin_ports::Issue, PortError> {
+        Err(PortError::Invalid("sin conector de GitHub".into()))
+    }
+
+    async fn sub_issues(
+        &self,
+        _: &merlin_ports::RepoRef,
+        _: u64,
+    ) -> Result<Vec<merlin_ports::Issue>, PortError> {
         Err(PortError::Invalid("sin conector de GitHub".into()))
     }
 

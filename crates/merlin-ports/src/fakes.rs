@@ -297,6 +297,10 @@ impl IssueTracker for FakeCodeHost {
         self.issues.issue(repo, number).await
     }
 
+    async fn sub_issues(&self, repo: &RepoRef, number: u64) -> Result<Vec<Issue>, PortError> {
+        self.issues.sub_issues(repo, number).await
+    }
+
     async fn update_issue(
         &self,
         repo: &RepoRef,
@@ -397,6 +401,20 @@ impl IssueTracker for FakeIssues {
             .get(&number)
             .cloned()
             .ok_or_else(|| PortError::NotFound(format!("issue #{number}")))
+    }
+
+    async fn sub_issues(&self, _repo: &RepoRef, number: u64) -> Result<Vec<Issue>, PortError> {
+        let issues = lock(&self.issues)?;
+        if !issues.contains_key(&number) {
+            return Err(PortError::NotFound(format!("issue #{number}")));
+        }
+        let mut out: Vec<Issue> = issues
+            .values()
+            .filter(|i| i.parent == Some(number))
+            .cloned()
+            .collect();
+        out.sort_by_key(|i| i.number);
+        Ok(out)
     }
 
     async fn update_issue(

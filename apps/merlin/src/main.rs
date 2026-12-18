@@ -35,11 +35,18 @@ mod github {
     pub fn example_issue(_: &std::path::Path, _: u64) -> anyhow::Result<(String, u64, String)> {
         anyhow::bail!(SIN)
     }
+
+    pub fn tracker(
+        _: &std::path::Path,
+    ) -> anyhow::Result<(merlin_flow::NoHost, merlin_ports::RepoRef, String)> {
+        anyhow::bail!(SIN)
+    }
 }
 mod init;
 mod melba;
 mod models;
 mod projects;
+mod refine;
 mod run;
 mod sessions;
 mod settings;
@@ -112,6 +119,13 @@ fn main() -> ExitCode {
         },
         Ok(args::Command::Config(set)) => match settings::config(set) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(args::Command::Refine(opts)) => match refine::refine(opts) {
+            Ok(code) => code,
             Err(e) => {
                 let _ = writeln!(std::io::stderr().lock(), "merlin: {e:#}");
                 ExitCode::FAILURE

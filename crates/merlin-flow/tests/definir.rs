@@ -66,10 +66,11 @@ impl Approver for Person {
     async fn approve(&mut self, req: &ApprovalRequest<'_>) -> bool {
         self.asked.push(req.tool.to_owned());
         let (ok, note, skip) = self.answers.remove(0);
-        if let Some(reason) = skip {
-            self.flow.lock().expect("lock").skip(reason.into());
-        }
-        self.note = note.map(str::to_owned);
+        self.note = match skip {
+            // Como el daemon y la terminal: lo que dice `skip` va al agente.
+            Some(reason) => Some(self.flow.lock().expect("lock").skip(reason.into())),
+            None => note.map(str::to_owned),
+        };
         ok
     }
     fn note(&mut self) -> Option<String> {
@@ -175,6 +176,7 @@ fn fx() -> Fx {
             labels: vec![],
             open: true,
             url: "https://example.invalid/7".into(),
+            parent: None,
         },
     );
     host.issues
@@ -306,7 +308,7 @@ fn saltar_deja_los_criterios_del_issue_y_habilita_escribir() {
     assert!(r[0].1, "{r:?}");
     assert_eq!(r[1], ("escrito".to_owned(), false));
     assert!(events.iter().any(
-        |e| matches!(e, Event::CriteriaSkipped { reason } if reason == "es un arreglo chico")
+        |e| matches!(e, Event::CriteriaSkipped { reason, .. } if reason == "es un arreglo chico")
     ));
     assert!(
         !events
@@ -334,4 +336,173 @@ fn sin_definir_proponer_otra_vez_no_cambia_nada() {
     let (model, _) = run(&f, vec![step(PROPOSE, PROPUESTA), done()], &mut person);
     let r = results(&model);
     assert!(r[0].1 && r[0].0.contains("ya están acordados"), "{r:?}");
+}
+
+/// Un lote de #2, #3 y #4 (HU de la Feature #1, sin refinar).
+fn lote() -> Fx {
+    let flow = Flow::new(
+        GitProfile::default(),
+        Some("fabio".into()),
+        None,
+        Vec::new(),
+    )
+    .shared();
+    let host = FakeCodeHost::default();
+    for (n, title, parent) in [
+        (1, "Feature: datos", None),
+        (2, "HU: exportar", Some(1)),
+        (3, "HU: importar", Some(1)),
+        (4, "HU: borrar", Some(1)),
+    ] {
+        host.issues.issues.lock().expect("lock").insert(
+            n,
+            Issue {
+                number: n,
+                title: title.into(),
+                body: format!("**Como** persona, **quiero** {title}.\n"),
+                labels: vec![],
+                open: true,
+                url: format!("https://example.invalid/{n}"),
+                parent,
+            },
+        );
+        host.issues
+            .board
+            .lock()
+            .expect("lock")
+            .insert(n, "Borrador".into());
+    }
+    Fx {
+        flow,
+        host: Arc::new(Remote {
+            host,
+            auth: GitAuth::new("AUTHORIZATION: basic eA=="),
+        }),
+    }
+}
+
+fn select(f: &Fx, named: &[u64]) -> merlin_flow::batch::Batch {
+    let repo = merlin_ports::RepoRef {
+        owner: "farelosoft".into(),
+        name: "merlin".into(),
+    };
+    block_on(merlin_flow::batch::select(&f.host.host, &repo, named, None)).expect("lote")
+}
+
+fn refined(f: &Fx, n: u64) -> bool {
+    let issue = f.host.host.issues.issues.lock().expect("lock")[&n].clone();
+    merlin_domain::refine::agreed(&issue.body).is_some()
+        && issue.labels.iter().any(|l| l == "refinada")
+        && f.host.host.issues.board.lock().expect("lock")[&n] == "Lista"
+}
+
+#[test]
+fn un_lote_de_tres_aprobada_corregida_y_saltada() {
+    let f = lote();
+    let b = select(&f, &[2, 3, 4]);
+    assert!(merlin_flow::batch::intro(&b).contains("HU #2: HU: exportar"));
+    f.flow.lock().expect("lock").start_batch(b);
+    let mut person = Person {
+        answers: vec![
+            (true, None, None),
+            (false, Some("separa importar de validar"), None),
+            (true, None, None),
+            (false, None, Some("todavía no sabemos qué borrar")),
+        ],
+        asked: Vec::new(),
+        note: None,
+        flow: Arc::clone(&f.flow),
+    };
+    let (model, events) = run(
+        &f,
+        vec![
+            step(PROPOSE, PROPUESTA),
+            step(PROPOSE, PROPUESTA),
+            step(PROPOSE, PROPUESTA),
+            step(PROPOSE, PROPUESTA),
+            // Un lote no construye: escribir se niega hasta el final.
+            step("fs.write", "{}"),
+            done(),
+        ],
+        &mut person,
+    );
+    let r = results(&model);
+    // Cada HU aprobada queda refinada al aprobarse y llega la siguiente.
+    assert!(
+        r[0].0.contains("issue #2 refinado") && r[0].0.contains("HU 2 de 3"),
+        "{r:?}"
+    );
+    assert!(r[0].0.contains("HU #3: HU: importar"), "{r:?}");
+    assert!(
+        r[1].1 && r[1].0.contains("separa importar de validar"),
+        "{r:?}"
+    );
+    assert!(
+        r[2].0.contains("issue #3 refinado") && r[2].0.contains("HU #4"),
+        "{r:?}"
+    );
+    // Saltar la última cierra el lote con el resumen.
+    assert!(r[3].0.contains("Terminó el lote"), "{r:?}");
+    assert!(r[3].0.contains("- #2: issue #2 refinado"), "{r:?}");
+    assert!(
+        r[3].0
+            .contains("- #4: sin refinar, la saltaste (todavía no sabemos qué borrar)"),
+        "{r:?}"
+    );
+    assert!(r[4].1 && r[4].0.contains(IN_DEFINE), "{r:?}");
+    assert!(refined(&f, 2) && refined(&f, 3) && !refined(&f, 4));
+    let per_hu: Vec<(&str, Option<u64>)> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::CriteriaAgreed { issue, .. } => Some(("acordada", *issue)),
+            Event::CriteriaSkipped { issue, .. } => Some(("saltada", *issue)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        per_hu,
+        [
+            ("acordada", Some(2)),
+            ("acordada", Some(3)),
+            ("saltada", Some(4))
+        ]
+    );
+    assert_eq!(
+        f.flow.lock().expect("lock").batch().map(|b| b.refined()),
+        Some(2)
+    );
+}
+
+#[test]
+fn cortado_a_la_mitad_se_retoma_desde_la_primera_sin_refinar() {
+    let f = lote();
+    f.flow
+        .lock()
+        .expect("lock")
+        .start_batch(select(&f, &[2, 3, 4]));
+    let mut person = Person {
+        answers: vec![(true, None, None)],
+        asked: Vec::new(),
+        note: None,
+        flow: Arc::clone(&f.flow),
+    };
+    // Aprueba #2 y la persona corta ahí.
+    run(&f, vec![step(PROPOSE, PROPUESTA), done()], &mut person);
+    let cut = f
+        .flow
+        .lock()
+        .expect("lock")
+        .batch()
+        .map(|b| b.summary())
+        .expect("lote");
+    assert!(
+        cut.contains("- #3: sin refinar, el lote se cortó antes"),
+        "{cut}"
+    );
+    assert!(refined(&f, 2) && !refined(&f, 3));
+    // Retomar es pedir el mismo lote: #2 ya está refinada y queda afuera.
+    let again = select(&f, &[2, 3, 4]);
+    assert_eq!(again.current().map(|h| h.number), Some(3));
+    assert_eq!(again.total(), 2);
+    assert!(again.summary().contains("#2: ya está refinada"));
 }

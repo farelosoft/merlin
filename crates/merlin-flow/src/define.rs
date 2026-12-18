@@ -54,11 +54,11 @@ pub(crate) async fn run<W: WorkingTree, H: IssueTracker>(
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    let (issue, by) = {
+    let (issue, by, in_batch) = {
         let mut f = lock(flow)?;
-        if !f.defining() {
+        if !f.defining() || f.batch().is_some_and(|b| b.current().is_none()) {
             return Ok(output(
-                "los criterios ya están acordados: sigue construyendo".into(),
+                "los criterios ya están acordados: no hay nada que proponer".into(),
                 true,
             ));
         }
@@ -70,17 +70,19 @@ pub(crate) async fn run<W: WorkingTree, H: IssueTracker>(
             by.clone(),
             at,
         );
-        (f.issue, by)
+        (f.issue, by, f.batch().is_some())
     };
     let n = args.criteria.len();
-    let mut text = format!(
-        "la persona aprobó {n} {}: ya puedes escribir, hacer commits y publicar",
-        if n == 1 { "criterio" } else { "criterios" }
-    );
+    let crits = if n == 1 { "criterio" } else { "criterios" };
+    let mut text = if in_batch {
+        format!("la persona aprobó {n} {crits} de esta HU")
+    } else {
+        format!("la persona aprobó {n} {crits}: ya puedes escribir, hacer commits y publicar")
+    };
     let Some(number) = issue else {
         return Ok(output(text, false));
     };
-    let refined = match (remote, tree.origin().await) {
+    let (refined, complete) = match (remote, tree.origin().await) {
         (Ok(r), Ok(Some(repo))) => {
             let date = merlin_domain::refine::date_of(at);
             let a = Agreement {
@@ -90,15 +92,25 @@ pub(crate) async fn run<W: WorkingTree, H: IssueTracker>(
                 by: &by,
                 date: &date,
             };
-            refine::refine_issue(&r.host, &repo, number, &a)
-                .await
-                .summary()
+            let r = refine::refine_issue(&r.host, &repo, number, &a).await;
+            (r.summary(), r.pending.is_empty())
         }
-        (Err(why), _) => format!("issue #{number} sin refinar: {why}"),
-        (_, Ok(None)) => format!("issue #{number} sin refinar: la carpeta no tiene `origin`"),
-        (_, Err(e)) => format!("issue #{number} sin refinar: {e}"),
+        (Err(why), _) => (format!("issue #{number} sin refinar: {why}"), false),
+        (_, Ok(None)) => (
+            format!("issue #{number} sin refinar: la carpeta no tiene `origin`"),
+            false,
+        ),
+        (_, Err(e)) => (format!("issue #{number} sin refinar: {e}"), false),
     };
     text.push('\n');
     text.push_str(&refined);
+    let next = lock(flow)?.close_current(crate::batch::Outcome::Refined {
+        summary: refined,
+        complete,
+    });
+    if let Some(next) = next {
+        text.push_str("\n\n");
+        text.push_str(&next);
+    }
     Ok(output(text, false))
 }

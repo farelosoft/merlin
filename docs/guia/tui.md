@@ -360,6 +360,9 @@ menos 100×30, Manolo acompaña arriba a la derecha:
   la caja se queda.
 - `n` (con la caja vacía) abre una **sesión nueva** en el proyecto de la
   sesión elegida y pasa a ella.
+- `#243 #244` en la caja y `r` abre una **sesión de refinamiento** de esas
+  HU; `hijas #242` y `r`, de las hijas sin refinar de #242
+  ([github.md](github.md#refinar-un-lote-de-hu-merlin-refine)).
 - `Esc` o `ctrl-s` vuelven a la conversación.
 - Se actualiza sola cuando una sesión empieza, termina, pregunta o entra en
   espera, sin gastar CPU mientras nada cambia. Aparecen también los

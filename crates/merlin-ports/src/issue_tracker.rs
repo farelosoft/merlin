@@ -30,6 +30,9 @@ pub struct Issue {
     pub labels: Vec<String>,
     pub open: bool,
     pub url: String,
+    /// El issue del que cuelga (sub-issue), si hay.
+    #[serde(default)]
+    pub parent: Option<u64>,
 }
 
 pub trait IssueTracker: Send + Sync {
@@ -40,6 +43,14 @@ pub trait IssueTracker: Send + Sync {
         repo: &RepoRef,
         number: u64,
     ) -> impl Future<Output = Result<Issue, PortError>> + Send;
+
+    /// Los sub-issues de `number`, en el orden del tracker. Vacío si no
+    /// tiene; `NotFound` si el issue no existe.
+    fn sub_issues(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+    ) -> impl Future<Output = Result<Vec<Issue>, PortError>> + Send;
 
     /// Reescribe el cuerpo y suma etiquetas ([`UPDATE_ISSUE_CLASS`]).
     /// `NotFound` si el issue no existe; `Unauthorized` sin permiso.
