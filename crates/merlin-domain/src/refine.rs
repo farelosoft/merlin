@@ -65,6 +65,44 @@ pub fn date_of(ms: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// El inicio (UTC, en ms Unix) del día `AAAA-MM-DD`; `None` si no es una
+/// fecha.
+pub fn ms_of(date: &str) -> Option<u64> {
+    let mut it = date.trim().splitn(3, '-');
+    let y: i64 = it.next()?.parse().ok()?;
+    let m: i64 = it.next()?.parse().ok()?;
+    let d: i64 = it.next()?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days).ok().map(|d| d * 86_400_000)
+}
+
+/// Los textos de los criterios de una HU refinada, sin su `Cn.`.
+pub fn agreed_texts(body: &str) -> Vec<String> {
+    crate::criteria::parse(body)
+        .into_iter()
+        .map(|c| {
+            let t = c.text.as_str();
+            let rest = t
+                .strip_prefix('C')
+                .map(|r| r.trim_start_matches(|ch: char| ch.is_ascii_digit()))
+                .and_then(|r| r.strip_prefix(". "));
+            match rest {
+                Some(r) if t.len() > r.len() + 3 => r.to_owned(),
+                _ => c.text,
+            }
+        })
+        .collect()
+}
+
 /// Las casillas de la sección de criterios, numeradas.
 pub fn section(criteria: &[String]) -> String {
     criteria
@@ -294,6 +332,18 @@ mod tests {
         assert_eq!(date_of(0), "1970-01-01");
         assert_eq!(date_of(951_782_400_000), "2000-02-29");
         assert_eq!(date_of(1_797_552_000_000), "2026-12-18");
+        for ms in [0, 951_782_400_000, 1_797_552_000_000] {
+            assert_eq!(ms_of(&date_of(ms)), Some(ms));
+        }
+        assert_eq!(ms_of("2026-13-01"), None);
+        assert_eq!(ms_of("ayer"), None);
+    }
+
+    #[test]
+    fn los_textos_acordados_sin_su_numero() {
+        let crit = vec!["Exporta.".to_owned(), "C2 no es número".to_owned()];
+        let (b, _) = body(ORIGINAL, &agreement(&crit, &[]));
+        assert_eq!(agreed_texts(&b), ["Exporta.", "C2 no es número"]);
     }
 
     #[test]

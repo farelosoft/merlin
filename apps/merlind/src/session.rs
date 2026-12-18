@@ -120,6 +120,37 @@ impl Sessions {
         })
     }
 
+    /// Salta el refinamiento de la HU mientras `call` (un `criteria.propose`)
+    /// espera respuesta: `CriteriaSkipped` en la sesión y la propuesta
+    /// negada con el motivo (ADR-0023 §0).
+    pub fn skip_criteria(
+        &self,
+        s: SessionId,
+        call: ToolCallId,
+        reason: &str,
+    ) -> Result<(), String> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err("saltar el refinamiento pide un motivo".into());
+        }
+        let flow = self.flow(s).ok_or("la sesión no trabaja un issue")?;
+        {
+            let mut f = flow.lock().unwrap_or_else(PoisonError::into_inner);
+            if !f.defining() {
+                return Err("la sesión no está en Definir".into());
+            }
+            f.skip(reason.to_owned());
+        }
+        self.resolve(
+            s,
+            call,
+            false,
+            Some(format!(
+                "la persona saltó el refinamiento ({reason}): valen los criterios del issue tal como están y ya puedes construir"
+            )),
+        )
+    }
+
     /// El flujo de git de la sesión viva, si tiene.
     pub fn flow(&self, s: SessionId) -> Option<SharedFlow> {
         self.lock().get(&s)?.flow.clone()
@@ -339,6 +370,7 @@ pub async fn create<B: Backend>(
     };
     // Después de armar el modelo: sin key no se toca la rama.
     let mut user = None;
+    let mut defining = false;
     let intro = match issue {
         Some(n) => {
             let src = state.backend.issue_source(&workspace).await?;
@@ -353,14 +385,19 @@ pub async fn create<B: Backend>(
             )
             .await
             .map_err(|e| e.to_string())?;
+            defining = start.defining();
             Some(Intro {
-                events: start.events().to_vec(),
+                events: start.events(),
                 prompt: start.prompt(),
             })
         }
         None => None,
     };
     let flow = flow(state, &workspace, user, issue).await;
+    // Una HU sin refinar empieza en Definir (ADR-0023 §0).
+    if let (true, Some((f, _))) = (defining, &flow) {
+        f.lock().unwrap_or_else(PoisonError::into_inner).define();
+    }
     let mut ci = None;
     let tools: Vec<BaseTool<B>> = match &flow {
         Some((flow, tree)) => {

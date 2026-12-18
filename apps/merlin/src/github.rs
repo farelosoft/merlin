@@ -80,11 +80,11 @@ fn refine(lote: &std::path::Path, dry_run: bool) -> Result<()> {
         if dry_run {
             let issue = pollster::block_on(gh.issue(&repo, number))
                 .map_err(|e| anyhow!("#{number}: {e}"))?;
-            let (body, hash) = merlin_core::preview_refined(&issue.body, &a);
+            let (body, hash) = merlin_flow::refine::preview(&issue.body, &a);
             writeln!(out, "--- #{number} (hash {hash})\n{body}")?;
             continue;
         }
-        let r = pollster::block_on(merlin_core::refine_issue(&gh, &repo, number, &a));
+        let r = pollster::block_on(merlin_flow::refine::refine_issue(&gh, &repo, number, &a));
         writeln!(out, "{} (hash {})", r.summary(), r.hash)?;
         incomplete += usize::from(!r.pending.is_empty());
     }

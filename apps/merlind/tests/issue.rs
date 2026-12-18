@@ -32,12 +32,14 @@ fn arranca_en_la_rama_con_el_issue_como_primer_mensaje() {
     let mut seen = Seen::default();
     read_turn(&mut c, &mut seen);
     let kinds: Vec<&str> = seen.events.iter().map(|(_, k)| k.as_str()).collect();
+    // La HU ya está refinada: entra con sus criterios, sin Definir.
     assert_eq!(
-        &kinds[..4],
+        &kinds[..5],
         [
             "SessionStarted",
             "IssueLoaded",
             "BranchCreated",
+            "CriteriaAgreed",
             "TurnStarted"
         ],
         "{kinds:?}"

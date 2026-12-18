@@ -16,13 +16,15 @@
 pub mod ci;
 mod commit;
 pub mod criteria;
+mod define;
 mod pr;
+pub mod refine;
 
 use merlin_domain::PermissionClass;
 use merlin_domain::git_template::GitProfile;
 use merlin_ports::{
-    CiProvider, CodeHost, GitAuth, PortError, ToolContext, ToolOutput, ToolPort, ToolSpec,
-    WorkingTree,
+    CiProvider, CodeHost, GitAuth, IssueTracker, PortError, ToolContext, ToolOutput, ToolPort,
+    ToolSpec, WorkingTree,
 };
 use merlin_protocol::Event;
 use std::collections::BTreeSet;
@@ -33,6 +35,9 @@ pub const COMMIT: &str = "git.commit";
 pub const PR_OPEN: &str = "pr.open";
 pub const CI_STATUS: &str = "ci.status";
 pub const CI_RERUN: &str = "ci.rerun";
+pub const PROPOSE: &str = "criteria.propose";
+/// Lo que recibe el modelo si intenta algo que no es de lectura en Definir.
+pub const IN_DEFINE: &str = "primero acordemos los criterios (fase Definir): lee, pregunta y propón con criteria.propose; escribir y publicar se habilitan cuando la persona los apruebe";
 
 /// Tools que escriben archivos: sus rutas entran al próximo commit.
 const WRITERS: &[&str] = &["fs.write", "fs.edit"];
@@ -59,6 +64,9 @@ pub struct Flow {
     /// Los criterios salen de un acuerdo (`CriteriaAgreed`): el issue ya
     /// no manda.
     agreed: bool,
+    /// Fase Definir (ADR-0023 §0): solo tools de lectura y `criteria.propose`
+    /// hasta que la persona apruebe o salte.
+    defining: bool,
     /// La última revisión de Melba que llegó: su huella y cómo quedó cada
     /// criterio. `pr.open` la usa si la huella es la del cambio de ahora.
     pub(crate) review: Option<(Option<String>, Vec<merlin_protocol::CriterionResult>)>,
@@ -84,8 +92,46 @@ impl Flow {
             last_push: None,
             criteria: Vec::new(),
             agreed: false,
+            defining: false,
             review: None,
         }
+    }
+
+    /// Empieza en Definir: la HU no está refinada.
+    pub fn define(&mut self) {
+        self.defining = true;
+    }
+
+    pub fn defining(&self) -> bool {
+        self.defining
+    }
+
+    /// La persona aprobó los criterios: queda `CriteriaAgreed` y se habilita
+    /// construir.
+    pub fn agree(
+        &mut self,
+        criteria: Vec<String>,
+        scope: String,
+        decisions: Vec<String>,
+        approved_by: String,
+        at: u64,
+    ) {
+        let ev = Event::CriteriaAgreed {
+            criteria,
+            scope,
+            decisions,
+            approved_by,
+            at,
+        };
+        self.observe(&ev);
+        self.emit(ev);
+        self.defining = false;
+    }
+
+    /// La persona saltó el refinamiento: valen los criterios del issue.
+    pub fn skip(&mut self, reason: String) {
+        self.emit(Event::CriteriaSkipped { reason });
+        self.defining = false;
     }
 
     /// Lo que un evento de la sesión dice de sus criterios (las reglas de
@@ -181,6 +227,8 @@ pub enum FlowKind {
     PrOpen,
     CiStatus,
     CiRerun,
+    /// `criteria.propose`, solo en una sesión desde un issue.
+    Propose,
 }
 
 impl FlowKind {
@@ -210,6 +258,12 @@ impl FlowKind {
                 description: "Estado de los checks del último push de la sesión y, si alguno falló, la cola de su log (o la del check_id que pidas). No hace falta esperar el CI llamándola: el daemon lo consulta solo y avisa.".into(),
                 input_schema_json: r#"{"type":"object","properties":{"check_id":{"type":"integer","minimum":1}},"additionalProperties":false}"#.into(),
                 class: PermissionClass::Read,
+            },
+            FlowKind::Propose => ToolSpec {
+                name: PROPOSE.into(),
+                description: "Propone a la persona los criterios de aceptación de la HU (fase Definir). Cada criterio, medible y verificable con evidencia en el cambio; el alcance, en una frase; las decisiones que acordaron; y tus preguntas, si quedan. La persona aprueba, corrige (te llega su texto: ajusta y vuelve a proponer) o salta. Al aprobar, merlin escribe el issue y se habilitan escribir y publicar. No mandes el cuerpo del issue: solo esto.".into(),
+                input_schema_json: r#"{"type":"object","properties":{"criteria":{"type":"array","items":{"type":"string"},"minItems":1},"scope":{"type":"string","description":"Qué entra y qué no, en una frase"},"decisions":{"type":"array","items":{"type":"string"}},"questions":{"type":"array","items":{"type":"string"}}},"required":["criteria","scope"],"additionalProperties":false}"#.into(),
+                class: PermissionClass::Write,
             },
             FlowKind::CiRerun => ToolSpec {
                 name: CI_RERUN.into(),
@@ -256,7 +310,7 @@ impl<W, H> FlowTool<W, H> {
     }
 }
 
-impl<W: WorkingTree, H: CodeHost + CiProvider> ToolPort for FlowTool<W, H> {
+impl<W: WorkingTree, H: CodeHost + CiProvider + IssueTracker> ToolPort for FlowTool<W, H> {
     fn spec(&self) -> &ToolSpec {
         &self.spec
     }
@@ -267,6 +321,7 @@ impl<W: WorkingTree, H: CodeHost + CiProvider> ToolPort for FlowTool<W, H> {
             FlowKind::PrOpen => pr::parse(args_json).map(|_| Vec::new()),
             FlowKind::CiStatus => ci::parse_status(args_json).map(|_| Vec::new()),
             FlowKind::CiRerun => ci::parse_rerun(args_json).map(|_| Vec::new()),
+            FlowKind::Propose => define::parse(args_json).map(|_| Vec::new()),
         }
     }
 
@@ -283,6 +338,15 @@ impl<W: WorkingTree, H: CodeHost + CiProvider> ToolPort for FlowTool<W, H> {
             }
             FlowKind::CiRerun => {
                 ci::rerun(&self.flow, &self.remote, ci::parse_rerun(args_json)?).await
+            }
+            FlowKind::Propose => {
+                define::run(
+                    &self.flow,
+                    &*self.tree,
+                    &self.remote,
+                    define::parse(args_json)?,
+                )
+                .await
             }
         }
     }
@@ -329,7 +393,11 @@ pub fn with_flow<T, W, H>(
         Arc::clone(&tree),
         remote.clone(),
     )?));
-    for kind in [FlowKind::PrOpen, FlowKind::CiStatus, FlowKind::CiRerun] {
+    let mut kinds = vec![FlowKind::PrOpen, FlowKind::CiStatus, FlowKind::CiRerun];
+    if lock(&flow)?.issue.is_some() {
+        kinds.push(FlowKind::Propose);
+    }
+    for kind in kinds {
         out.push(Tracked::Flow(FlowTool::new(
             kind,
             Arc::clone(&flow),
@@ -340,7 +408,25 @@ pub fn with_flow<T, W, H>(
     Ok(out)
 }
 
-impl<T: ToolPort, W: WorkingTree, H: CodeHost + CiProvider> ToolPort for Tracked<T, W, H> {
+impl<T, W, H> Tracked<T, W, H> {
+    /// En Definir, lo que no es de lectura ni `criteria.propose` se niega
+    /// antes de preguntar nada.
+    fn gate(&self, class: PermissionClass, name: &str) -> Result<(), PortError> {
+        let flow = match self {
+            Tracked::Base(_, f) => f,
+            Tracked::Flow(t) => &t.flow,
+            Tracked::Plain(_) => return Ok(()),
+        };
+        if class != PermissionClass::Read && name != PROPOSE && lock(flow)?.defining {
+            return Err(PortError::Invalid(IN_DEFINE.into()));
+        }
+        Ok(())
+    }
+}
+
+impl<T: ToolPort, W: WorkingTree, H: CodeHost + CiProvider + IssueTracker> ToolPort
+    for Tracked<T, W, H>
+{
     fn spec(&self) -> &ToolSpec {
         match self {
             Tracked::Base(t, _) | Tracked::Plain(t) => t.spec(),
@@ -349,6 +435,8 @@ impl<T: ToolPort, W: WorkingTree, H: CodeHost + CiProvider> ToolPort for Tracked
     }
 
     fn paths(&self, args_json: &str) -> Result<Vec<String>, PortError> {
+        let spec = self.spec();
+        self.gate(spec.class, &spec.name)?;
         match self {
             Tracked::Base(t, _) | Tracked::Plain(t) => t.paths(args_json),
             Tracked::Flow(t) => t.paths(args_json),
@@ -363,6 +451,10 @@ impl<T: ToolPort, W: WorkingTree, H: CodeHost + CiProvider> ToolPort for Tracked
     }
 
     async fn run(&self, ctx: ToolContext<'_>, args_json: &str) -> Result<ToolOutput, PortError> {
+        let spec = self.spec();
+        if let Err(e) = self.gate(spec.class, &spec.name) {
+            return Ok(output(e.to_string(), true));
+        }
         match self {
             Tracked::Base(t, flow) => {
                 let out = t.run(ctx, args_json).await?;
@@ -405,6 +497,34 @@ impl CodeHost for NoHost {
     }
 
     async fn update_pull_request_body(
+        &self,
+        _: &merlin_ports::RepoRef,
+        _: u64,
+        _: &str,
+    ) -> Result<(), PortError> {
+        Err(PortError::Invalid("sin conector de GitHub".into()))
+    }
+}
+
+impl IssueTracker for NoHost {
+    async fn issue(
+        &self,
+        _: &merlin_ports::RepoRef,
+        _: u64,
+    ) -> Result<merlin_ports::Issue, PortError> {
+        Err(PortError::Invalid("sin conector de GitHub".into()))
+    }
+
+    async fn update_issue(
+        &self,
+        _: &merlin_ports::RepoRef,
+        _: u64,
+        _: &merlin_ports::IssueUpdate,
+    ) -> Result<(), PortError> {
+        Err(PortError::Invalid("sin conector de GitHub".into()))
+    }
+
+    async fn set_status(
         &self,
         _: &merlin_ports::RepoRef,
         _: u64,

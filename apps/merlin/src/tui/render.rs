@@ -953,6 +953,10 @@ pub fn activity_line(a: &Activity<'_>, now_ms: u64, th: &Theme, detail: Detail) 
             format!("corriendo {} {}", card.tool, card.target),
             th.text(Role::Tool),
         ),
+        Who::Approval(card) if card.tool == merlin_flow::PROPOSE => (
+            "propone los criterios de la HU: s aprueba · c corrige · x salta".to_owned(),
+            th.text(Role::You).add_modifier(Modifier::BOLD),
+        ),
         Who::Approval(card) if simple => (
             format!(
                 "te pide permiso para {} (s/n/e)",

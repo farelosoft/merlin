@@ -104,6 +104,11 @@ impl Rule {
 /// se deshacen con git. Una regla del repo las puede endurecer.
 pub const ALLOWED_WRITES: &[&str] = &["git.commit"];
 
+/// Tools que siempre pregunta: las responde un humano, ni una regla del
+/// repo ni `--yes` las aprueban solas (ADR-0023 §0: los criterios los
+/// aprueba la persona).
+pub const HUMAN_ONLY: &[&str] = &["criteria.propose"];
+
 /// Política de permisos de un repo.
 ///
 /// Sin reglas que apliquen: `Read → Allow`, `Write → Ask` (salvo
@@ -135,7 +140,7 @@ impl PermissionPolicy {
             }
             PermissionClass::Write | PermissionClass::Destructive => Decision::Ask,
         });
-        if req.class == PermissionClass::Destructive {
+        if req.class == PermissionClass::Destructive || HUMAN_ONLY.contains(&req.tool) {
             d.max(Decision::Ask)
         } else {
             d
@@ -146,6 +151,24 @@ impl PermissionPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn los_criterios_siempre_los_aprueba_un_humano() {
+        let mut p = PermissionPolicy::default();
+        assert_eq!(
+            p.decide(&req("criteria.propose", PermissionClass::Write, &[])),
+            Decision::Ask
+        );
+        p.rules.push(Rule {
+            tool: Some(PathPattern::new("criteria.propose")),
+            path: None,
+            class: None,
+            decision: Decision::Allow,
+        });
+        let mut r = req("criteria.propose", PermissionClass::Write, &[]);
+        r.granted = true;
+        assert_eq!(p.decide(&r), Decision::Ask);
+    }
 
     fn req<'a>(tool: &'a str, class: PermissionClass, paths: &'a [&'a str]) -> ToolRequest<'a> {
         ToolRequest {

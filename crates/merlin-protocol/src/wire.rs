@@ -93,6 +93,14 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    /// Salta el refinamiento de la HU (ADR-0023 §0) mientras `call` (un
+    /// `criteria.propose`) espera respuesta: la propuesta se niega con el
+    /// motivo y la sesión sigue con los criterios del issue.
+    SkipCriteria {
+        session: SessionId,
+        call: ToolCallId,
+        reason: String,
+    },
     /// Corta el turno en curso (y mata los procesos que haya lanzado).
     Cancel {
         session: SessionId,

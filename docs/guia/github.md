@@ -91,6 +91,32 @@ El `{type}` de la rama sale de las etiquetas del issue (`bug` → `fix`,
 En la sesión quedan dos eventos: `IssueLoaded` (qué issue) y `BranchCreated`
 (qué rama y desde dónde).
 
+### Primero, acordar los criterios (fase Definir)
+
+Una HU se escribe rápido y suele quedar laxa. Si no está **refinada**
+(etiqueta `refinada` y marca válida, ver más abajo), la sesión empieza en
+**Definir** ([ADR-0023](../adr/0023-criterios-verificados.md)):
+
+- El agente solo puede leer: lee la HU, su padre y el ADR/HLD que enlaza,
+  contrasta con el código y te hace preguntas concretas con su propuesta.
+  Escribir, hacer commits y publicar se niegan con «primero acordemos los
+  criterios».
+- Cuando tiene una propuesta, te la muestra: criterios numerados, alcance,
+  decisiones y sus preguntas. Respondes:
+  - **Aprobar** (`s` en la TUI, `a` en `merlin run`): queda
+    `CriteriaAgreed`, se habilita construir y merlin deja la HU refinada en
+    GitHub (como `merlin github refine`).
+  - **Corregir** (`c`): escribes qué cambiar; le llega al agente, que ajusta
+    y vuelve a proponer.
+  - **Saltar** (`x` en la TUI, `s` en `merlin run`): con un motivo. Queda
+    `CriteriaSkipped`, valen los criterios del issue tal como están y se
+    habilita construir.
+- `--yes` no aprueba los criterios ni una regla del `merlin.toml`: siempre
+  los decide una persona.
+
+Una HU ya refinada entra directo a construir: queda `CriteriaAgreed` con
+quién y cuándo aprobó (de su marca).
+
 ## Dejar HU refinadas: `merlin github refine`
 
 Una HU **refinada** (ADR-0023) tiene los criterios que aprobaste escritos en

@@ -203,6 +203,8 @@ pub struct FakeCodeHost {
     opened: Mutex<Vec<NewPullRequest>>,
     /// El CI del mismo host (GitHub es los dos).
     pub ci: FakeCi,
+    /// Los issues del mismo host (GitHub es los tres).
+    pub issues: FakeIssues,
 }
 
 impl FakeCodeHost {
@@ -287,6 +289,25 @@ impl FakeCodeHost {
             .iter()
             .find(|p| p.number == number)
             .map(|p| p.body.clone())
+    }
+}
+
+impl IssueTracker for FakeCodeHost {
+    async fn issue(&self, repo: &RepoRef, number: u64) -> Result<Issue, PortError> {
+        self.issues.issue(repo, number).await
+    }
+
+    async fn update_issue(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        update: &IssueUpdate,
+    ) -> Result<(), PortError> {
+        self.issues.update_issue(repo, number, update).await
+    }
+
+    async fn set_status(&self, repo: &RepoRef, number: u64, status: &str) -> Result<(), PortError> {
+        self.issues.set_status(repo, number, status).await
     }
 }
 

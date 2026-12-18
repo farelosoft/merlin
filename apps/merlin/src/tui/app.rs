@@ -119,6 +119,9 @@ pub struct App {
     fold_thinking: bool,
     /// Último error del daemon o de la conexión; se borra al escribir.
     notice: Option<String>,
+    /// Respondiendo a `criteria.propose` con texto: el próximo Enter lo
+    /// manda como corrección o como motivo para saltar (ADR-0023 §0).
+    criteria_reply: Option<CriteriaReply>,
     /// Se pulsó ctrl-c una vez: la siguiente sale.
     quit_armed: bool,
     pub conn: Conn,
@@ -176,6 +179,7 @@ impl App {
             page: 10,
             fold_thinking: true,
             notice: None,
+            criteria_reply: None,
             quit_armed: false,
             conn: Conn::Connected,
             now_ms: 0,
@@ -425,8 +429,47 @@ impl App {
                     return Some(Action::Send(ClientMsg::ListProjects));
                 }
             }
+            KeyCode::Char(c @ ('s' | 'c' | 'x'))
+                if !ctrl
+                    && !alt
+                    && empty
+                    && self
+                        .transcript
+                        .pending_approval()
+                        .is_some_and(|p| p.tool == merlin_flow::PROPOSE) =>
+            {
+                let call = self.transcript.pending_approval().map(|p| p.call)?;
+                let session = self.session;
+                match c {
+                    's' => {
+                        self.notice = None;
+                        self.criteria_reply = None;
+                        return Some(Action::Send(ClientMsg::Approve { session, call }));
+                    }
+                    'c' => {
+                        self.criteria_reply = Some(CriteriaReply::Correct);
+                        self.notice = Some(
+                            "Escribe qué cambiar y Enter: le llega al agente (Esc cancela)".into(),
+                        );
+                    }
+                    _ => {
+                        self.criteria_reply = Some(CriteriaReply::Skip);
+                        self.notice = Some(
+                            "Escribe por qué lo saltas y Enter: valdrán los criterios del issue (Esc cancela)"
+                                .into(),
+                        );
+                    }
+                }
+                return None;
+            }
             KeyCode::Char(c @ ('s' | 'y' | 'n' | 'e'))
-                if !ctrl && !alt && empty && self.transcript.pending_approval().is_some() =>
+                if !ctrl
+                    && !alt
+                    && empty
+                    && self
+                        .transcript
+                        .pending_approval()
+                        .is_some_and(|p| p.tool != merlin_flow::PROPOSE) =>
             {
                 let call = self.transcript.pending_approval().map(|p| p.call)?;
                 self.notice = None;
@@ -519,6 +562,10 @@ impl App {
             KeyCode::End => self.input.end(),
             KeyCode::Tab => self.select(true),
             KeyCode::BackTab => self.select(false),
+            KeyCode::Esc if self.criteria_reply.is_some() => {
+                self.criteria_reply = None;
+                self.notice = None;
+            }
             KeyCode::Esc if self.selected.is_some() => self.selected = None,
             KeyCode::Esc
                 if (self.transcript.running || self.transcript.queued.is_some())
@@ -538,6 +585,32 @@ impl App {
                     self.expanded.insert(i);
                     self.reveal = Some(i);
                 }
+            }
+            KeyCode::Enter
+                if !empty
+                    && let Some(reply) = self.criteria_reply
+                    && let Some(call) = self
+                        .transcript
+                        .pending_approval()
+                        .filter(|p| p.tool == merlin_flow::PROPOSE)
+                        .map(|p| p.call) =>
+            {
+                let text = self.input.take().trim().to_owned();
+                self.criteria_reply = None;
+                self.notice = None;
+                let session = self.session;
+                return Some(Action::Send(match reply {
+                    CriteriaReply::Correct => ClientMsg::Deny {
+                        session,
+                        call,
+                        note: Some(text),
+                    },
+                    CriteriaReply::Skip => ClientMsg::SkipCriteria {
+                        session,
+                        call,
+                        reason: text,
+                    },
+                }));
             }
             KeyCode::Enter => {
                 let text = self.input.text().trim().to_owned();
@@ -1104,7 +1177,11 @@ impl App {
             && let Some(Item::Tool(card)) = self.transcript.blocks().get(i)
         {
             let why = self.transcript.reason_before(i);
-            permission(f, body, card, why, &th);
+            if card.tool == merlin_flow::PROPOSE {
+                criteria_window(f, body, card, why, &th);
+            } else {
+                permission(f, body, card, why, &th);
+            }
         } else if !self.help
             && self.picker.is_none()
             && self.input.is_empty()
@@ -1619,6 +1696,100 @@ fn help_rows() -> Vec<(String, String)> {
             "sale (el agente sigue en el daemon)".into(),
         ),
     ]
+}
+
+/// Cómo se responde con texto a `criteria.propose`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CriteriaReply {
+    Correct,
+    Skip,
+}
+
+/// La propuesta de criterios (ADR-0023 §0): qué entra, qué se decidió y
+/// qué pregunta el agente, con aprobar, corregir o saltar.
+fn criteria_window(f: &mut Frame<'_>, area: Rect, c: &ToolCard, why: Option<&str>, th: &Theme) {
+    use super::render::wrap;
+    let w = area.width.saturating_sub(4).clamp(20, 90);
+    let inner = usize::from(w.saturating_sub(4));
+    let v: serde_json::Value = serde_json::from_str(&c.args_json).unwrap_or_default();
+    let list = |k: &str| -> Vec<String> {
+        v[k].as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if let Some(why) = why.map(str::trim).filter(|w| !w.is_empty()) {
+        let mut said = wrap(why, inner, th.muted());
+        said.truncate(3);
+        lines.extend(said);
+        lines.push(Line::default());
+    }
+    lines.push(Line::styled("Criterios de aceptación", th.strong()));
+    for (i, crit) in list("criteria").iter().enumerate() {
+        lines.extend(wrap(
+            &format!("C{}. {crit}", i + 1),
+            inner,
+            Style::default(),
+        ));
+    }
+    let mut section = |title: &str, items: Vec<String>| {
+        if items.is_empty() {
+            return;
+        }
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            title.to_owned(),
+            th.muted().add_modifier(Modifier::BOLD),
+        ));
+        for it in items {
+            lines.extend(wrap(&format!("• {it}"), inner, Style::default()));
+        }
+    };
+    section(
+        "Alcance",
+        v["scope"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .into_iter()
+            .collect(),
+    );
+    section("Decisiones", list("decisions"));
+    section("Te pregunta", list("questions"));
+    lines.push(Line::default());
+    lines.push(Line::from(vec![
+        Span::styled(" s  Aprobar ", th.fill(Role::Done)),
+        Span::raw("  "),
+        Span::styled(" c  Corregir ", th.fill(Role::Read)),
+        Span::raw("  "),
+        Span::styled(" x  Saltar ", th.fill(Role::Paused)),
+    ]));
+    let h = u16::try_from(lines.len() + 2)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let r = Rect::new(
+        area.x + (area.width.saturating_sub(w)) / 2,
+        area.y + area.height.saturating_sub(h),
+        w.min(area.width),
+        h,
+    );
+    clear(f, r, th);
+    f.render_widget(
+        Paragraph::new(lines).block(
+            rounded(th)
+                .border_style(th.text(Role::You))
+                .padding(ratatui::widgets::Padding::horizontal(1))
+                .title(Span::styled(
+                    " Acordemos los criterios ",
+                    th.fill(Role::You),
+                )),
+        ),
+        r,
+    );
 }
 
 /// La ventana de permiso: qué quiere hacer, el riesgo, por qué y lo
@@ -4199,6 +4370,64 @@ pub(crate) mod tests {
         typed(&mut app, "x");
         let s = text_of(&screen(&mut app, 100, 30));
         assert!(!s.contains("Merlin te pide permiso"), "{s}");
+    }
+
+    const PROPUESTA: &str = r#"{"criteria":["Exporta a CSV.","Con encabezados."],"scope":"solo CSV","questions":["¿Separador coma?"]}"#;
+
+    #[test]
+    fn la_propuesta_de_criterios_se_aprueba_corrige_o_salta() {
+        let session = SessionId::from_u128(1);
+        let call = ToolCallId::new(1);
+        let mut app = asking(PermissionClass::Write, "criteria.propose", PROPUESTA);
+        let s = text_of(&screen(&mut app, 100, 40));
+        assert!(s.contains("Acordemos los criterios"), "{s}");
+        assert!(s.contains("C1. Exporta a CSV."), "{s}");
+        assert!(s.contains("C2. Con encabezados."), "{s}");
+        assert!(
+            s.contains("solo CSV") && s.contains("¿Separador coma?"),
+            "{s}"
+        );
+        assert!(s.contains("s  Aprobar") && s.contains("x  Saltar"), "{s}");
+        // `n` y `e` no responden: los criterios se aprueban, corrigen o saltan.
+        assert_eq!(app.on_key(key(KeyCode::Char('n'))), None);
+        app.input.take();
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('s'))),
+            Some(Action::Send(ClientMsg::Approve { session, call }))
+        );
+        // Corregir: el texto que se escribe le llega al agente.
+        assert_eq!(app.on_key(key(KeyCode::Char('c'))), None);
+        typed(&mut app, "falta el caso vacío");
+        assert_eq!(
+            app.on_key(key(KeyCode::Enter)),
+            Some(Action::Send(ClientMsg::Deny {
+                session,
+                call,
+                note: Some("falta el caso vacío".into())
+            }))
+        );
+        // Saltar, con el motivo.
+        assert_eq!(app.on_key(key(KeyCode::Char('x'))), None);
+        typed(&mut app, "arreglo chico");
+        assert_eq!(
+            app.on_key(key(KeyCode::Enter)),
+            Some(Action::Send(ClientMsg::SkipCriteria {
+                session,
+                call,
+                reason: "arreglo chico".into()
+            }))
+        );
+        // Esc suelta el modo: Enter vuelve a mandar un mensaje común.
+        app.on_key(key(KeyCode::Char('x')));
+        app.on_key(key(KeyCode::Esc));
+        typed(&mut app, "hola");
+        assert_eq!(
+            app.on_key(key(KeyCode::Enter)),
+            Some(Action::Send(ClientMsg::SendMessage {
+                session,
+                text: "hola".into()
+            }))
+        );
     }
 
     #[test]

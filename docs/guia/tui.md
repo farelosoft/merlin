@@ -226,6 +226,11 @@ sigue a la vista.
 
 - Las teclas solo cuentan con la caja vacía. Si empiezas a escribir, la
   ventana se aparta y las letras escriben; la pregunta sigue en la tarjeta.
+- **Criterios de una HU** (fase Definir, [github.md](github.md)): la ventana
+  «Acordemos los criterios» muestra la propuesta del agente. `s` aprueba;
+  `c` corrige (escribes qué cambiar y `Enter`: le llega al agente); `x` salta
+  el refinamiento (escribes el motivo y `Enter`). `Esc` suelta lo que
+  estabas por responder.
 - Si otra ventana responde antes, la pregunta se cierra sola con esa
   respuesta. Si cierras la TUI y vuelves, la ventana aparece igual.
 - `Esc` cancela el turno en curso: se corta el modelo, mueren los comandos que
@@ -498,6 +503,7 @@ la TUI te lo recuerda, y la ayuda (`?`) también.
 | `ctrl-r` | Revisa el cambio con Melba; en la sesión de Melba, vuelve a la del cambio. |
 | `p` | Con una tarjeta de Melba elegida, le pasa los hallazgos al agente. |
 | `s` / `n` / `e` | Sí, no o «explícame más» a la tool que espera permiso (con la caja de texto vacía). |
+| `s` / `c` / `x` | Aprobar, corregir o saltar los criterios que propone el agente (fase Definir). |
 | `a` / `t` | En una pausa por la ventana de trabajo, amplía o termina (con la caja vacía). |
 | `Esc` | Suelta la tarjeta elegida; si no hay, cancela el turno en curso o saca de la cola el que espera lugar. |
 | `?` | Ayuda con todas las teclas (con la caja vacía). |
