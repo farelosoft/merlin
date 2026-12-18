@@ -2,7 +2,7 @@
 
 use crate::context::{self, system_blocks};
 use futures_util::future::join_all;
-use merlin_domain::evidence::{self, DoneCall};
+use merlin_domain::evidence::{self, Call};
 use merlin_domain::{
     Decision, DomainError, PermissionClass, PermissionPolicy, Session, SessionId, ToolCallId,
     ToolCallState, ToolRequest, TurnId, TurnState, Usage,
@@ -988,18 +988,25 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         if text.is_empty() {
             return Vec::new();
         }
-        let done: Vec<DoneCall<'_>> = self
+        let calls: Vec<Call<'_>> = self
             .session
             .turns()
             .iter()
             .flat_map(|t| t.tool_calls())
-            .filter(|c| matches!(c.state(), ToolCallState::Done))
-            .map(|c| DoneCall {
-                tool: &c.tool,
-                args_json: &c.args_json,
+            .filter_map(|c| {
+                let ok = match c.state() {
+                    ToolCallState::Done => true,
+                    ToolCallState::Failed(_) => false,
+                    _ => return None,
+                };
+                Some(Call {
+                    tool: &c.tool,
+                    args_json: &c.args_json,
+                    ok,
+                })
             })
             .collect();
-        evidence::unbacked(text, &done)
+        evidence::unbacked(text, &calls)
             .into_iter()
             .map(|c| c.describe().to_owned())
             .collect()
