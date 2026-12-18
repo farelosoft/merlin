@@ -143,8 +143,18 @@ fn bind(sock: &PathBuf) -> Result<std::os::unix::net::UnixListener> {
 
 fn remove_stale(sock: &Path) -> Result<()> {
     match std::fs::symlink_metadata(sock) {
-        Ok(m) if m.file_type().is_socket() => std::fs::remove_file(sock)
-            .with_context(|| format!("quitando el socket huérfano {}", sock.display())),
+        // Segunda defensa además del lock (#214): si alguien todavía atiende
+        // el socket (el lock se borró a mano, otro binario…), no se le quita.
+        Ok(m) if m.file_type().is_socket() => {
+            if std::os::unix::net::UnixStream::connect(sock).is_ok() {
+                anyhow::bail!(
+                    "ya hay un daemon escuchando en {} aunque nadie tiene el lock; este termina y el otro sigue",
+                    sock.display()
+                );
+            }
+            std::fs::remove_file(sock)
+                .with_context(|| format!("quitando el socket huérfano {}", sock.display()))
+        }
         Ok(_) => anyhow::bail!(
             "{} existe y no es un socket; no se toca: muévelo a mano",
             sock.display()
