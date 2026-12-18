@@ -343,6 +343,8 @@ impl IssueTracker for FakeIssues {
 #[derive(Debug)]
 pub struct FakeTree {
     pub dirty: Mutex<Vec<String>>,
+    /// Los de `dirty` que están sin rastrear.
+    pub untracked: Mutex<Vec<String>>,
     pub base: String,
     pub branches: Mutex<Vec<String>>,
     pub current: Mutex<String>,
@@ -362,6 +364,7 @@ impl Default for FakeTree {
     fn default() -> Self {
         Self {
             dirty: Mutex::default(),
+            untracked: Mutex::default(),
             base: "main".into(),
             branches: Mutex::new(vec!["main".into()]),
             current: Mutex::new("main".into()),
@@ -380,6 +383,10 @@ impl Default for FakeTree {
 impl WorkingTree for FakeTree {
     async fn dirty(&self) -> Result<Vec<String>, PortError> {
         Ok(lock(&self.dirty)?.clone())
+    }
+
+    async fn untracked(&self) -> Result<Vec<String>, PortError> {
+        Ok(lock(&self.untracked)?.clone())
     }
 
     async fn default_base(&self) -> Result<String, PortError> {

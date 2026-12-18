@@ -154,6 +154,19 @@ impl<S: Sandbox> WorkingTree for GitTree<S> {
         Ok(status_paths(&out))
     }
 
+    async fn untracked(&self) -> Result<Vec<String>, PortError> {
+        let out = self
+            .git_ok(
+                &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+                STATUS_MAX,
+            )
+            .await?;
+        Ok(split_z(&out)
+            .into_iter()
+            .filter_map(|e| e.strip_prefix("?? ").map(str::to_owned))
+            .collect())
+    }
+
     async fn default_base(&self) -> Result<String, PortError> {
         let args = [
             "symbolic-ref",
