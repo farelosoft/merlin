@@ -115,6 +115,10 @@ pub struct GatedBackend {
     host: Arc<FakeCodeHost>,
 }
 
+/// El cuerpo del issue #7: con un criterio de aceptación (ADR-0023).
+pub const ISSUE_BODY: &str =
+    "Como persona quiero exportar.\n\n## Criterios de aceptación\n- [ ] Exporta a CSV.\n";
+
 /// Con este mensaje, el modelo falso publica con `pr.open`.
 pub const PUBLICA: &str = "PUBLICA";
 
@@ -125,6 +129,9 @@ const PR_BODY: &str = "Closes #7\n\n## Qué cambia\nExporta.\n\n## Criterios de 
 pub struct SharedTree(pub Arc<FakeTree>);
 
 impl WorkingTree for SharedTree {
+    async fn change_hash(&self) -> Result<String, PortError> {
+        self.0.change_hash().await
+    }
     async fn dirty(&self) -> Result<Vec<String>, PortError> {
         self.0.dirty().await
     }
@@ -236,7 +243,7 @@ impl Backend for GatedBackend {
             Issue {
                 number: ISSUE,
                 title: "HU: exportar a CSV".into(),
-                body: "Como persona quiero exportar.".into(),
+                body: ISSUE_BODY.into(),
                 labels: Vec::new(),
                 open: true,
                 url: "https://github.com/farelosoft/merlin/issues/7".into(),
@@ -778,6 +785,18 @@ fn melba_step(req: &ModelRequest) -> Option<Result<ModelResponse, PortError>> {
                 "w",
                 "fs.write",
                 format!(r#"{{"path":"{MELBA_ARCHIVO}","content":"borrado"}}"#),
+            ),
+        ]),
+        // Con criterios, también responde el primero con evidencia.
+        1 if req.tools.iter().any(|t| t.name == "melba.criterion") => uses(&[
+            ("b1", "melba.report", report(99)),
+            ("ok", "melba.report", report(2)),
+            (
+                "c1",
+                "melba.criterion",
+                format!(
+                    r#"{{"n":1,"status":"met","evidence":"{MELBA_ARCHIVO}:2","why":"divide"}}"#
+                ),
             ),
         ]),
         1 => uses(&[

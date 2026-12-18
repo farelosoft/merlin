@@ -199,6 +199,8 @@ impl EventStore for MemEventStore {
 pub struct FakeCodeHost {
     pushes: Mutex<Vec<String>>,
     prs: Mutex<Vec<PullRequest>>,
+    /// Los PR abiertos, como se pidieron.
+    opened: Mutex<Vec<NewPullRequest>>,
     /// El CI del mismo host (GitHub es los dos).
     pub ci: FakeCi,
 }
@@ -206,6 +208,11 @@ pub struct FakeCodeHost {
 impl FakeCodeHost {
     pub fn pushes(&self) -> Vec<String> {
         lock(&self.pushes).map(|p| p.clone()).unwrap_or_default()
+    }
+
+    /// Los PR que se abrieron, con su título y cuerpo.
+    pub fn opened(&self) -> Vec<NewPullRequest> {
+        lock(&self.opened).map(|p| p.clone()).unwrap_or_default()
     }
 }
 
@@ -240,6 +247,7 @@ impl CodeHost for FakeCodeHost {
             open: true,
         };
         prs.push(created.clone());
+        lock(&self.opened)?.push(pr.clone());
         Ok(created)
     }
 
@@ -358,6 +366,8 @@ pub struct FakeTree {
     pub reject_push: Mutex<Option<String>>,
     /// Pushes hechos: `(repo, rama, cabecera de auth)`.
     pub pushes: Mutex<Vec<(String, String, String)>>,
+    /// Lo que devuelve `change_hash`.
+    pub change_hash: Mutex<String>,
 }
 
 impl Default for FakeTree {
@@ -376,11 +386,16 @@ impl Default for FakeTree {
             reject: Mutex::default(),
             reject_push: Mutex::default(),
             pushes: Mutex::default(),
+            change_hash: Mutex::new("h0".into()),
         }
     }
 }
 
 impl WorkingTree for FakeTree {
+    async fn change_hash(&self) -> Result<String, PortError> {
+        Ok(lock(&self.change_hash)?.clone())
+    }
+
     async fn dirty(&self) -> Result<Vec<String>, PortError> {
         Ok(lock(&self.dirty)?.clone())
     }

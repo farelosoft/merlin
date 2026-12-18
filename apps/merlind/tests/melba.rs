@@ -490,3 +490,110 @@ fn dentro_del_sandbox() -> bool {
     }
     dentro
 }
+
+/// Eventos de `c` (ya suscrito) hasta uno de tipo `kind`.
+fn until(c: &mut Client, kind: &str) -> Vec<Event> {
+    let mut seen = Vec::new();
+    loop {
+        if let ServerMsg::Event(f) = c.recv().expect("recv") {
+            let ev = f.event().expect("evento");
+            let done = ev.kind() == kind;
+            seen.push(ev);
+            if done {
+                return seen;
+            }
+        }
+    }
+}
+
+#[test]
+fn pr_open_escribe_las_casillas_con_la_revision_de_la_huella_actual() {
+    if dentro_del_sandbox() {
+        return;
+    }
+    // #247: la sesión sale del issue #7 (un criterio); Melba lo da por
+    // cumplido con evidencia; `pr.open` escribe la casilla si la huella del
+    // cambio es la revisada, y si no, la deja sin verificar.
+    let d = Daemon::start(1, Limits::default());
+    d.tree.commits.lock().expect("lock").push((
+        vec!["src/csv.rs".into()],
+        "feat(csv): exportar a CSV (#7)".into(),
+        String::new(),
+    ));
+    let mut c = d.client();
+    let ServerMsg::SessionCreated { session } = c
+        .request(&ClientMsg::NewSession {
+            workspace: d.home.path().display().to_string(),
+            model: None,
+            project: None,
+            task: None,
+            issue: Some(common::ISSUE),
+        })
+        .expect("new session")
+    else {
+        panic!("esperaba SessionCreated");
+    };
+    subscribe(&mut c, session, 1);
+    d.open_gate(1);
+    until(&mut c, "TurnFinished");
+
+    let ws = repo(CAMBIO);
+    let ws_path = ws.path().canonicalize().expect("canon");
+    let mut c2 = d.client();
+    let ServerMsg::ReviewCreated {
+        session: Some(melba),
+        ..
+    } = start(&mut c2, &ws_path, Some(session))
+    else {
+        panic!("esperaba una revisión");
+    };
+    let evs = read_review(&mut c2, melba);
+    assert!(
+        evs.iter().any(|e| matches!(e,
+            Event::TurnStarted { prompt, .. } if prompt.contains("<criterios>") && prompt.contains("Exporta a CSV."))),
+        "el prompt de Melba lleva el criterio del issue"
+    );
+    // El resumen llega a la sesión de origen, con la huella revisada.
+    let Some(Event::ReviewFinished {
+        diff_hash: Some(hash),
+        criteria,
+        ..
+    }) = until(&mut c, "ReviewFinished").pop()
+    else {
+        panic!("esperaba ReviewFinished con huella");
+    };
+    assert_eq!(criteria.len(), 1);
+
+    // El cambio de ahora es el revisado: la casilla sale marcada.
+    *d.tree.change_hash.lock().expect("lock") = hash;
+    c.send(&ClientMsg::SendMessage {
+        session,
+        text: common::PUBLICA.into(),
+    })
+    .expect("send");
+    until(&mut c, "PullRequestOpened");
+    let body = d.host.opened().pop().expect("PR").body;
+    assert!(
+        body.contains("## Criterios de aceptación → tests\n- [x] Exporta a CSV. (src/div.rs:2)\n"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("- x\n"),
+        "lo del modelo se reemplaza: {body}"
+    );
+    until(&mut c, "TurnFinished");
+
+    // Otro cambio: no se verificó, y la tool lo dice.
+    *d.tree.change_hash.lock().expect("lock") = "otro".into();
+    c.send(&ClientMsg::SendMessage {
+        session,
+        text: common::PUBLICA.into(),
+    })
+    .expect("send");
+    let seen = until(&mut c, "PullRequestOpened");
+    assert!(
+        seen.iter().any(|e| matches!(e,
+            Event::ToolCallFinished { head, .. } if head.contains("los criterios no se verificaron"))),
+        "{seen:?}"
+    );
+}

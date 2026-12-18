@@ -5,7 +5,7 @@
 //! y cuerpo con la plantilla → `pre-push` del repo sin red ni token → push
 //! fijo (nunca forzado) → PR nuevo o el que ya había.
 
-use crate::{Flow, RemoteSlot, lock, output};
+use crate::{Flow, RemoteSlot, criteria, lock, output};
 use merlin_domain::git_template::{Expected, Vars, Verdict};
 use merlin_ports::{CodeHost, NewPullRequest, PortError, ToolOutput, WorkingTree};
 use merlin_protocol::Event;
@@ -64,6 +64,25 @@ pub(crate) async fn run<W: WorkingTree, H: CodeHost>(
             "`{branch}` no tiene commits nuevos sobre `{base}`: haz antes git.commit"
         ));
     }
+    // Las casillas de criterios las escribe el harness (ADR-0023 §5). La
+    // huella se mide antes de tomar el lock: es git, puede tardar.
+    let has_criteria = !lock(flow)?.criteria.is_empty();
+    let now = if has_criteria {
+        tree.change_hash().await.ok()
+    } else {
+        None
+    };
+    let (body, unverified) = {
+        let f = lock(flow)?;
+        let review = f
+            .review
+            .as_ref()
+            .filter(|(hash, _)| hash.is_some() && *hash == now)
+            .map(|(_, results)| results.as_slice());
+        let (heading, next) = criteria::template_headings(&f.profile.pr_body);
+        let w = criteria::write(&args.body, &f.criteria, review, &heading, next.as_deref());
+        (w.body, w.unverified)
+    };
     // Título y validación de todo lo que sale, sin red.
     let (title, warnings) = {
         let f = lock(flow)?;
@@ -91,7 +110,7 @@ pub(crate) async fn run<W: WorkingTree, H: CodeHost>(
         };
         match f
             .profile
-            .check_push(&branch, &refs, Some((&title, &args.body)), expected)
+            .check_push(&branch, &refs, Some((&title, &body)), expected)
         {
             Verdict::Block(v) => {
                 let list: Vec<String> = v.iter().map(ToString::to_string).collect();
@@ -130,7 +149,7 @@ pub(crate) async fn run<W: WorkingTree, H: CodeHost>(
                 head: branch.clone(),
                 base: base.clone(),
                 title: title.clone(),
-                body: args.body.clone(),
+                body: body.clone(),
                 draft: args.draft,
             };
             (remote.host.open_pull_request(&repo, &new).await?, false)
@@ -160,6 +179,9 @@ pub(crate) async fn run<W: WorkingTree, H: CodeHost>(
     );
     for w in &warnings {
         text.push_str(&format!("\naviso: {w}"));
+    }
+    if unverified {
+        text.push_str("\nlos criterios no se verificaron: pide una revisión con Melba");
     }
     Ok(output(text, false))
 }
@@ -267,6 +289,127 @@ mod tests {
             kinds,
             ["Pushed", "PullRequestOpened", "Pushed", "PullRequestOpened"]
         );
+    }
+
+    fn with_criteria(f: &Fx) {
+        use merlin_domain::criteria::Criterion;
+        f.flow.lock().expect("lock").set_criteria(vec![
+            Criterion {
+                n: 1,
+                text: "C1. Abre el PR.".into(),
+            },
+            Criterion {
+                n: 2,
+                text: "C2. Con la fixture.".into(),
+            },
+        ]);
+    }
+
+    fn review(f: &Fx, hash: &str) {
+        use merlin_domain::Location;
+        use merlin_protocol::{CriterionResult, CriterionStatus};
+        f.flow.lock().expect("lock").note_review(
+            Some(hash.into()),
+            vec![
+                CriterionResult {
+                    evidence: Some(Location::new("src/pr.rs", 40).expect("loc")),
+                    why: "abre".into(),
+                    ..CriterionResult::new(1, CriterionStatus::Met)
+                },
+                CriterionResult {
+                    why: "arma el error a mano".into(),
+                    ..CriterionResult::new(2, CriterionStatus::Unmet)
+                },
+            ],
+        );
+    }
+
+    const MARKED: &str = "Closes #167\n\n## Qué cambia\nAlgo.\n\n## Criterios de aceptación → tests\n- [x] C1 hecho\n- [x] C2 hecho\n\n## Validación\n- [x] check.sh\n";
+
+    fn published(f: &Fx) -> String {
+        f.host.host.opened().pop().expect("PR abierto").body
+    }
+
+    #[test]
+    fn con_la_revision_al_dia_el_harness_escribe_las_casillas() {
+        let f = fx();
+        with_criteria(&f);
+        review(&f, "h0");
+        let o = f.open(MARKED);
+        assert!(!o.is_error, "{}", o.head);
+        assert!(!o.head.contains("no se verificaron"), "{}", o.head);
+        let body = published(&f);
+        assert!(
+            body.contains(
+                "## Criterios de aceptación → tests\n- [x] C1. Abre el PR. (src/pr.rs:40)\n- [ ] C2. Con la fixture. · no se cumple: arma el error a mano\n\n## Validación\n- [x] check.sh"
+            ),
+            "{body}"
+        );
+        assert!(!body.contains("C1 hecho"), "{body}");
+    }
+
+    #[test]
+    fn sin_revision_o_de_otro_cambio_desmarca_y_lo_dice() {
+        for hash in [None, Some("otro")] {
+            let f = fx();
+            with_criteria(&f);
+            if let Some(h) = hash {
+                review(&f, h);
+            }
+            let o = f.open(MARKED);
+            assert!(
+                !o.is_error,
+                "un unmet o la falta de revisión no frenan: {}",
+                o.head
+            );
+            assert!(
+                o.head
+                    .contains("los criterios no se verificaron: pide una revisión con Melba"),
+                "{}",
+                o.head
+            );
+            let body = published(&f);
+            assert!(
+                body.contains("- [ ] C1 hecho (sin verificar)\n- [ ] C2 hecho (sin verificar)"),
+                "{body}"
+            );
+            assert!(
+                body.contains("- [x] check.sh"),
+                "otra sección no cambia: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn la_revision_de_antes_del_commit_vale_si_el_contenido_es_el_mismo() {
+        // La huella es del contenido: el commit no la cambia (lo prueba
+        // `GitTree::change_hash` en merlin-git); aquí, que se compare la
+        // huella y no `HEAD`.
+        let f = fx();
+        with_criteria(&f);
+        review(&f, "h0");
+        f.tree.commits.lock().expect("lock").push((
+            vec!["b.rs".into()],
+            "feat(flow): otro (#167)".into(),
+            String::new(),
+        ));
+        let o = f.open(MARKED);
+        assert!(!o.head.contains("no se verificaron"), "{}", o.head);
+        assert!(published(&f).contains("- [x] C1. Abre el PR."));
+        // Si el contenido cambió después de la revisión, ya no vale.
+        let g = fx();
+        with_criteria(&g);
+        review(&g, "h0");
+        *g.tree.change_hash.lock().expect("lock") = "h1".into();
+        assert!(g.open(MARKED).head.contains("no se verificaron"));
+    }
+
+    #[test]
+    fn sin_criterios_la_seccion_queda_como_la_escribio_el_modelo() {
+        let f = fx();
+        let o = f.open(MARKED);
+        assert!(!o.head.contains("no se verificaron"), "{}", o.head);
+        assert_eq!(published(&f), MARKED);
     }
 
     #[test]

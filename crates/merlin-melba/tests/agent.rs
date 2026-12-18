@@ -12,7 +12,7 @@ use merlin_ports::{
     Content, ModelEvent, ModelResponse, ModelSink, PortError, StopReason, ToolContext, ToolOutput,
     ToolPort, ToolSpec,
 };
-use merlin_protocol::{CriterionResult, CriterionStatus, Event, Verdict};
+use merlin_protocol::{CriterionStatus, Event, Verdict};
 use merlin_sandbox::{NativeSandbox, SandboxConfig};
 use merlin_tools::{Builtin, BuiltinTool};
 use pollster::block_on;
@@ -398,11 +398,11 @@ fn criterio_229_el_harness_acepta_evidencia_que_existe_aunque_no_cumpla() {
     let fin = review.lock().expect("lock").finish().expect("fin");
     assert!(
         matches!(&fin, Event::ReviewFinished { verdict: Verdict::WithObservations, criteria, .. }
-        if *criteria == [
-            CriterionResult { n: 1, status: CriterionStatus::Met },
-            CriterionResult { n: 2, status: CriterionStatus::Unclear },
-            CriterionResult { n: 3, status: CriterionStatus::Met },
-        ]),
+        if criteria.iter().map(|c| (c.n, c.status)).eq([
+            (1, CriterionStatus::Met),
+            (2, CriterionStatus::Unclear),
+            (3, CriterionStatus::Met),
+        ])),
         "{fin:?}"
     );
 }

@@ -103,4 +103,9 @@ pub trait WorkingTree: Send + Sync {
 
     /// El repo del remoto `origin`, si es de un host conocido.
     fn origin(&self) -> impl Future<Output = Result<Option<RepoRef>, PortError>> + Send;
+
+    /// La huella del cambio de la rama contra su base, la misma que mide
+    /// Melba ([`crate::ChangeSnapshot::diff_hash`]): depende del contenido,
+    /// no de los commits.
+    fn change_hash(&self) -> impl Future<Output = Result<String, PortError>> + Send;
 }
