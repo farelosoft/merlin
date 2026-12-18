@@ -129,4 +129,4 @@ El daemon es la única fuente de verdad. Los frontends son suscriptores sin esta
 
 - Orden de conectores después de GitHub.
 - Licencia: abierta, a elegir antes de hacer público el repo.
-- Repo de prueba e issue para el criterio final.
+- Repo de prueba e issue para el criterio final: [farelosoft/merlin-prueba](https://github.com/farelosoft/merlin-prueba) (CLI `conteo` en Rust, privado), issue #1 «contar líneas con `--lineas`» → PR #2 con checks verdes (2026-12-18, #169).
