@@ -68,7 +68,17 @@ pub struct Pricing {
     pub cache_write: MicroUsd,
 }
 
+/// Las palabras que ponen un precio en 0.
+pub const FREE: &[&str] = &["gratis", "free", "0"];
+
 impl Pricing {
+    pub const FREE: Pricing = Pricing {
+        input: MicroUsd(0),
+        output: MicroUsd(0),
+        cache_read: MicroUsd(0),
+        cache_write: MicroUsd(0),
+    };
+
     /// Costo redondeado al micro-USD más cercano.
     pub fn cost(&self, u: &Usage) -> MicroUsd {
         let part = |tokens: u64, price: MicroUsd| u128::from(tokens) * u128::from(price.0);
@@ -152,6 +162,10 @@ pub fn price_key(key: &str) -> Option<(&str, &str)> {
 /// escrita]`, en US$ por millón de tokens, separados por espacios o `;`.
 /// Sin caché leída, 0; sin caché escrita, la de entrada.
 pub fn parse_price_value(text: &str) -> Result<Pricing, PriceError> {
+    // Un plan gratis (Groq, Cerebras, OpenRouter `:free`): todo en 0 (#213).
+    if FREE.contains(&text.trim().to_lowercase().as_str()) {
+        return Ok(Pricing::FREE);
+    }
     let parts: Vec<&str> = text
         .split([' ', ';', '\t'])
         .filter(|p| !p.is_empty())
@@ -210,6 +224,17 @@ impl PriceBook {
 
     pub fn entries(&self) -> &[PriceEntry] {
         &self.entries
+    }
+
+    /// Desde cuándo vale un precio nuevo de `provider/model` puesto en `now`
+    /// sin fecha: si es el primero, también para lo ya usado (si no, el
+    /// consumo de antes queda «sin precio» para siempre, #213).
+    pub fn first_valid_from(&self, provider: &str, model: &str, now: u64) -> u64 {
+        let known = self
+            .entries
+            .iter()
+            .any(|e| e.provider == provider && e.model == model);
+        if known { now } else { 0 }
     }
 
     /// El precio de una llamada a `provider/model` en `ts` con `input`
@@ -361,5 +386,32 @@ mod tests {
         assert_eq!(e.validate(0), Err(PriceError::Missing("modelo")));
         assert_eq!(format_usd(MicroUsd(12_300)), "US$ 0,0123");
         assert_eq!(format_usd(MicroUsd(2_500_000)), "US$ 2,50");
+    }
+
+    #[test]
+    fn gratis_es_precio_cero_y_el_primero_cubre_lo_ya_usado() {
+        // #213: Groq y Cerebras en plan gratis no quedan en «US$ ?».
+        for t in ["gratis", " Free ", "0"] {
+            assert_eq!(parse_price_value(t), Ok(Pricing::FREE), "{t}");
+        }
+        let book = PriceBook::new(vec![PriceEntry {
+            provider: "gemini".into(),
+            model: "m".into(),
+            valid_from: 10,
+            above_input_tokens: 0,
+            pricing: Pricing::FREE,
+            source: None,
+        }]);
+        assert_eq!(book.first_valid_from("groq", "gpt-oss", 500), 0);
+        assert_eq!(book.first_valid_from("gemini", "m", 500), 500);
+        let free = PriceBook::new(vec![PriceEntry {
+            provider: "groq".into(),
+            model: "gpt-oss".into(),
+            valid_from: 0,
+            above_input_tokens: 0,
+            pricing: Pricing::FREE,
+            source: None,
+        }]);
+        assert_eq!(free.price("groq", "gpt-oss", 1, 9_000), Some(Pricing::FREE));
     }
 }

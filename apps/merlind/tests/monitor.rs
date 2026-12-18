@@ -133,3 +133,36 @@ fn sin_umbral_no_hay_aviso_y_sin_precio_no_suma_cero() {
         .expect("steps");
     assert!(steps.iter().all(|x| x.cost.is_none()));
 }
+
+#[test]
+fn marcar_gratis_desde_el_panel_pone_en_cero_tambien_lo_ya_usado() {
+    // #213: con Groq o Cerebras gratis, la barra decía «US$ ? (26 sin precio)».
+    let d = Daemon::start(0, Limits::default());
+    let mut c = d.client();
+    let s = d.new_session(&mut c, None, None);
+    let mut w = d.client();
+    subscribe(&mut w, s, 1);
+    turn(&mut w, s);
+    let db = d.home.path().join("merlin.db");
+    let unpriced = || {
+        UsageDb::open(&db)
+            .expect("usage")
+            .unpriced_models()
+            .expect("sin precio")
+    };
+    assert_eq!(unpriced(), [("gated".to_owned(), "falso".to_owned())]);
+    let reply = c
+        .request(&ClientMsg::SetConfig {
+            key: "price:gated/falso".into(),
+            value: "gratis".into(),
+        })
+        .expect("config");
+    assert!(matches!(reply, ServerMsg::Config { .. }), "{reply:?}");
+    assert!(unpriced().is_empty(), "el primer precio cubre lo ya usado");
+    let steps = UsageDb::open(&db)
+        .expect("usage")
+        .session_steps(s)
+        .expect("steps");
+    assert!(!steps.is_empty());
+    assert!(steps.iter().all(|x| x.cost == Some(MicroUsd(0))));
+}

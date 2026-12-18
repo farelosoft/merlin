@@ -205,7 +205,11 @@ pub fn prices(set: Option<PriceSet>) -> Result<()> {
             "precio agregado: {}/{} desde {}{}",
             entry.provider,
             entry.model,
-            p.from.as_deref().unwrap_or("hoy"),
+            match (&p.from, entry.valid_from) {
+                (Some(d), _) => d.as_str(),
+                (None, 0) => "siempre (es su primer precio)",
+                (None, _) => "hoy",
+            },
             entry
                 .above_input_tokens
                 .checked_sub(1)
@@ -259,7 +263,7 @@ pub fn prices(set: Option<PriceSet>) -> Result<()> {
         for (p, m) in missing {
             writeln!(
                 out,
-                "  {p}/{m}  →  merlin prices set {p} {m} --input … --output …"
+                "  {p}/{m}  →  merlin prices set {p} {m} --input … --output …  (o, si es gratis, merlin prices free {p} {m})"
             )?;
         }
     }
@@ -274,7 +278,9 @@ fn entry(db: &UsageDb, p: &PriceSet) -> Result<PriceEntry> {
         model: p.model.trim().to_owned(),
         valid_from: match &p.from {
             Some(d) => db.local_day_start(Some(d), 0)?,
-            None => now_ms(),
+            None => db
+                .price_book()?
+                .first_valid_from(p.provider.trim(), p.model.trim(), now_ms()),
         },
         above_input_tokens: p.above.unwrap_or(0),
         pricing: Pricing {

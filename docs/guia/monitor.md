@@ -28,13 +28,16 @@ informó los tokens de una llamada, su costo no se suma y la columna lo dice:
 ```sh
 merlin prices                # los vigentes y los modelos usados sin precio
 merlin prices set gemini gemini-4-hydrogen --input 1,5 --output 7,5 --cache-read 0,075
+merlin prices free groq openai/gpt-oss-120b   # plan gratis: precio 0
 merlin prices set gemini m --input 2 --output 10 --from 2027-01-01
 merlin prices set gemini m --input 3 --output 12 --above 200000   # tramo: entradas grandes
 ```
 
 Los montos van en **US$ por millón de tokens**. `set` agrega una versión desde
 `--from` (por defecto, ahora): lo anterior se sigue costeando con su precio
-viejo. merlin trae como base el precio de Gemini 4 Hydrogen (tarifa pagada
+viejo. El **primer** precio de un modelo vale también para lo ya usado, así no
+queda consumo «sin precio». `free` (o escribir «gratis» en el panel) pone todo
+en 0, para planes gratis como los de Groq o Cerebras. merlin trae como base el precio de Gemini 4 Hydrogen (tarifa pagada
 estándar, de la página de precios de Google, 2026-12-08). Si usas la capa
 gratuita, el costo real es 0: el número sirve para comparar.
 

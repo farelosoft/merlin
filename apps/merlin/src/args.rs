@@ -17,6 +17,8 @@ pub const USAGE: &str = "uso:
   merlin prices                    precios vigentes y modelos usados sin precio
   merlin prices set <proveedor> <modelo> --input <US$> --output <US$> [opciones]
                                    agrega una versión de precio (US$ por millón de tokens)
+  merlin prices free <proveedor> <modelo>
+                                   marca un modelo como gratis (precio 0)
   merlin github connect            conecta tu cuenta de GitHub (token en el llavero)
   merlin github status             dice con qué cuenta y en qué repo
   merlin github forget             borra el token del llavero
@@ -63,7 +65,8 @@ opciones de usage:
 
 opciones de prices set:
   --cache-read <US$>  --cache-write <US$>   (por defecto, 0 y el de entrada)
-  --from <AAAA-MM-DD> vale desde esa fecha (por defecto, hoy)
+  --from <AAAA-MM-DD> vale desde esa fecha (por defecto, hoy; el primer precio
+                      de un modelo vale también para lo ya usado)
   --above <tokens>    tramo: para entradas de al menos esos tokens
 ";
 
@@ -261,6 +264,18 @@ fn parse_prices<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Option<P
     match it.next().map(String::as_str) {
         None => return Ok(None),
         Some("set") => {}
+        Some("free") => {
+            let (Some(provider), Some(model), None) = (it.next(), it.next(), it.next()) else {
+                return Err("uso: merlin prices free <proveedor> <modelo>".into());
+            };
+            return Ok(Some(PriceSet {
+                provider: provider.clone(),
+                model: model.clone(),
+                input: "0".into(),
+                output: "0".into(),
+                ..PriceSet::default()
+            }));
+        }
         Some(other) => return Err(format!("prices: subcomando desconocido: {other}")),
     }
     let (Some(provider), Some(model)) = (it.next(), it.next()) else {
@@ -647,6 +662,13 @@ mod tests {
             })))
         ));
         assert!(p(&["prices", "set", "gemini", "m", "--input", "1"]).is_err());
+        // #213: un modelo gratis en una línea.
+        assert!(matches!(
+            p(&["prices", "free", "groq", "openai/gpt-oss-120b"]),
+            Ok(Command::Prices(Some(PriceSet { ref input, ref output, .. })))
+                if input == "0" && output == "0"
+        ));
+        assert!(p(&["prices", "free", "groq"]).is_err());
     }
 
     #[test]

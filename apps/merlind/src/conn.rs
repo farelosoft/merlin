@@ -605,10 +605,18 @@ async fn set_price<B>(state: &State<B>, provider: &str, model: &str, value: &str
         Err(e) => return error(&format!("precio de {provider}/{model}: {e}")),
     };
     let now = merlin_ports::Clock::now(&merlin_core::SystemClock).0;
+    let valid_from = match state
+        .store
+        .spend(None, merlin_ports::UnixMillis(u64::MAX))
+        .await
+    {
+        Ok(m) => m.book.first_valid_from(provider, model, now),
+        Err(_) => now,
+    };
     let entry = merlin_domain::PriceEntry {
         provider: provider.to_owned(),
         model: model.to_owned(),
-        valid_from: now,
+        valid_from,
         above_input_tokens: 0,
         pricing,
         source: Some("panel de configuración".into()),
@@ -669,7 +677,7 @@ fn price_entry(provider: &str, model: &str, value: String, missing: bool) -> Con
         about: "US$ por millón de tokens: entrada salida [caché leída] [caché escrita]. Guardar agrega una versión desde ahora; lo anterior se sigue costeando con su precio.".into(),
         label: Some(label),
         kind: Some(merlin_protocol::wire::ConfigKind::Text {
-            hint: "p. ej. 1,5 7,5 0,075".into(),
+            hint: "p. ej. 1,5 7,5 0,075, o «gratis»".into(),
         }),
     }
 }
