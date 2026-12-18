@@ -26,6 +26,13 @@ pub(crate) fn from_http(
         401 | 403 => PortError::Unauthorized(msg),
         402 => PortError::Unauthorized(format!("{msg} (sin crédito en {provider})")),
         400 | 413 | 422 => PortError::Invalid(msg),
+        404 if provider == "openrouter"
+            && err.message.to_ascii_lowercase().contains("data policy") =>
+        {
+            PortError::NotFound(format!(
+                "{msg}. Causa: ningún proveedor cumple data_collection: deny. Elige otro modelo con ⌃O m o `merlin model`."
+            ))
+        }
         404 => PortError::NotFound(msg),
         408 | 504 => PortError::Timeout(0),
         500..=599 => PortError::Unavailable(msg),
@@ -105,6 +112,40 @@ mod tests {
             message: "m".into(),
             kind: kind.into(),
             code: None,
+        }
+    }
+
+    #[test]
+    fn openrouter_404_politica_de_datos() {
+        let err = ApiError {
+            message: "No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy".into(),
+            kind: "".into(),
+            code: Some(404),
+        };
+        let res = from_http("openrouter", 404, &err, None);
+        let m = match res {
+            PortError::NotFound(m) => m,
+            other => {
+                let msg = format!("esperaba NotFound con detalle, llegó {other:?}");
+                assert_eq!(msg, "");
+                String::new()
+            }
+        };
+        assert!(m.contains("data policy"));
+        assert!(m.contains("ningún proveedor cumple data_collection: deny"));
+        assert!(m.contains("⌃O m"));
+        assert!(m.contains("merlin model"));
+
+        // Cualquier otro 404 se comporta igual que hoy
+        let err_otro = ApiError {
+            message: "Not found".into(),
+            kind: "".into(),
+            code: Some(404),
+        };
+        let res_otro = from_http("openrouter", 404, &err_otro, None);
+        assert!(matches!(res_otro, PortError::NotFound(_)));
+        if let PortError::NotFound(m) = res_otro {
+            assert!(!m.contains("data_collection"));
         }
     }
 
