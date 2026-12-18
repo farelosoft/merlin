@@ -176,6 +176,29 @@ impl Editor {
         (rows, cursor)
     }
 
+    /// alt-←: al principio de la palabra anterior.
+    pub fn word_left(&mut self) {
+        let trimmed = self.before().trim_end_matches(char::is_whitespace);
+        self.cur = trimmed.rfind(char::is_whitespace).map_or(0, |i| {
+            i + trimmed[i..].chars().next().map_or(1, char::len_utf8)
+        });
+    }
+
+    /// alt-→: al final de la palabra siguiente.
+    pub fn word_right(&mut self) {
+        let after = self.after();
+        let lead = after.len() - after.trim_start_matches(char::is_whitespace).len();
+        let word = after[lead..]
+            .find(char::is_whitespace)
+            .unwrap_or(after.len() - lead);
+        self.cur += lead + word;
+    }
+
+    /// El texto antes y después del cursor.
+    pub fn parts(&self) -> (&str, &str) {
+        (self.before(), self.after())
+    }
+
     fn before(&self) -> &str {
         &self.text[..self.cur]
     }
@@ -304,5 +327,22 @@ mod tests {
         assert_eq!(e.rows(4), (vec!["abcd".into(), String::new()], (1, 0)));
         let e = ed("ab", 1);
         assert_eq!(e.rows(4).1, (0, 1));
+    }
+
+    #[test]
+    fn alt_flechas_saltan_palabras() {
+        let mut e = Editor::default();
+        e.set("uno  dos tres");
+        e.word_left();
+        assert_eq!(e.parts(), ("uno  dos ", "tres"));
+        e.word_left();
+        e.word_left();
+        assert_eq!(e.parts(), ("", "uno  dos tres"));
+        e.word_left();
+        assert_eq!(e.parts().0, "");
+        e.word_right();
+        assert_eq!(e.parts(), ("uno", "  dos tres"));
+        e.word_right();
+        assert_eq!(e.parts(), ("uno  dos", " tres"));
     }
 }
