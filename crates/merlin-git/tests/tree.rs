@@ -368,3 +368,34 @@ fn titulos_con_la_base_local_atrasada() {
         ["feat: propio (#204)"]
     );
 }
+
+#[test]
+fn la_huella_es_del_contenido_y_un_commit_no_la_cambia() {
+    if dentro_del_sandbox() {
+        return;
+    }
+    // #247: la revisión de Melba de antes del commit vale para `pr.open`
+    // si el contenido es el mismo.
+    let d = repo();
+    let p = d.path();
+    identity(p);
+    let t = tree(p);
+    git(p, &["checkout", "-q", "-b", "feat"]);
+    std::fs::write(p.join("a.txt"), "dos\n").expect("write");
+    std::fs::write(p.join("nuevo.txt"), "x\n").expect("write");
+    let before = block_on(t.change_hash()).expect("huella");
+    // La misma que mide Melba con `GitChangeSource`.
+    let snap = block_on(merlin_ports::ChangeSource::snapshot(
+        &merlin_git::GitChangeSource::new(Arc::new(
+            NativeSandbox::new(SandboxConfig::new(p, None), None).expect("sandbox"),
+        )),
+        &merlin_ports::ChangeRequest::new(None, None),
+    ))
+    .expect("snapshot");
+    assert_eq!(before, snap.diff_hash());
+    block_on(t.commit(&["a.txt".into(), "nuevo.txt".into()], "feat: dos (#1)", ""))
+        .expect("commit");
+    assert_eq!(block_on(t.change_hash()).expect("huella"), before);
+    std::fs::write(p.join("a.txt"), "tres\n").expect("write");
+    assert_ne!(block_on(t.change_hash()).expect("huella"), before);
+}

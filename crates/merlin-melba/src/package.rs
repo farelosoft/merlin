@@ -270,7 +270,7 @@ pub fn build(snap: &ChangeSnapshot, opts: PackageOptions) -> Prepared {
 
     let fingerprint = Fingerprint {
         head: snap.head.clone(),
-        diff_hash: hash_snapshot(snap),
+        diff_hash: snap.diff_hash(),
     };
     if files.is_empty() {
         return Prepared::NoChanges { omitted };
@@ -344,40 +344,6 @@ fn untracked_section(
             hunks,
         },
     ))
-}
-
-/// FNV-1a de 64 bits sobre el diff y los archivos sin rastrear. No es
-/// criptográfico: solo detecta que el cambio es otro.
-fn hash_snapshot(snap: &ChangeSnapshot) -> String {
-    let mut h = Fnv::default();
-    h.write(snap.diff.as_bytes());
-    for f in &snap.untracked {
-        h.write(&[0]);
-        h.write(f.path.as_bytes());
-        h.write(&[0]);
-        h.write(&f.size.to_le_bytes());
-        if let Some(b) = &f.bytes {
-            h.write(b);
-        }
-    }
-    format!("{:016x}", h.0)
-}
-
-struct Fnv(u64);
-
-impl Default for Fnv {
-    fn default() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
-    }
-}
-
-impl Fnv {
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 ^= u64::from(b);
-            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
-        }
-    }
 }
 
 #[cfg(test)]

@@ -68,6 +68,8 @@ type PauseAnswer = Arc<Mutex<Option<oneshot::Receiver<bool>>>>;
 #[derive(Debug)]
 struct Handle {
     messages: mpsc::Sender<String>,
+    /// El flujo de git: ahí llega la revisión de Melba que pide `pr.open`.
+    flow: Option<SharedFlow>,
     approval: Waiting,
     cancel: CancelSlot,
     queued: Queue,
@@ -116,6 +118,11 @@ impl Sessions {
                 .unwrap_or_else(PoisonError::into_inner)
                 .is_some(),
         })
+    }
+
+    /// El flujo de git de la sesión viva, si tiene.
+    pub fn flow(&self, s: SessionId) -> Option<SharedFlow> {
+        self.lock().get(&s)?.flow.clone()
     }
 
     /// Responde la pausa del turno: la primera respuesta cuenta.
@@ -514,6 +521,7 @@ pub async fn open<B: Backend>(
         id,
         Handle {
             messages,
+            flow: obs.flow.clone(),
             approval,
             cancel: Arc::clone(&cancel),
             queued: Arc::clone(&queued),
@@ -662,8 +670,21 @@ async fn finish_review<B: Backend>(
     let (Some(parent), Some(mut ev)) = (parent, finished) else {
         return Ok(());
     };
-    if let Event::ReviewFinished { review_session, .. } = &mut ev {
+    if let Event::ReviewFinished {
+        review_session,
+        diff_hash,
+        criteria,
+        ..
+    } = &mut ev
+    {
         *review_session = Some(agent.session_id().to_string());
+        // `pr.open` de la sesión de origen escribe las casillas con esto
+        // (ADR-0023 §5).
+        if let Some(f) = state.sessions.flow(parent) {
+            f.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .note_review(diff_hash.clone(), criteria.clone());
+        }
     }
     crate::review::notify_parent(state, parent, &ev).await
 }
@@ -844,6 +865,9 @@ impl Observer for HubObserver {
                 }
                 _ => {}
             }
+        }
+        if let Some(f) = &self.flow {
+            f.lock().unwrap_or_else(PoisonError::into_inner).observe(ev);
         }
         match ev {
             Event::Pushed { sha, .. } => {

@@ -144,6 +144,15 @@ fn status_paths(stdout: &[u8]) -> Vec<String> {
 }
 
 impl<S: Sandbox> WorkingTree for GitTree<S> {
+    async fn change_hash(&self) -> Result<String, PortError> {
+        use merlin_ports::{ChangeRequest, ChangeSource};
+        // La misma foto y la misma base que toma Melba (`merlind::review`).
+        let snap = crate::GitChangeSource::new(Arc::clone(&self.sandbox))
+            .snapshot(&ChangeRequest::new(None, None))
+            .await?;
+        Ok(snap.diff_hash())
+    }
+
     async fn dirty(&self) -> Result<Vec<String>, PortError> {
         let out = self
             .git_ok(

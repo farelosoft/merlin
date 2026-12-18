@@ -15,6 +15,7 @@
 
 pub mod ci;
 mod commit;
+pub mod criteria;
 mod pr;
 
 use merlin_domain::PermissionClass;
@@ -53,6 +54,14 @@ pub struct Flow {
     pub(crate) published: bool,
     /// Repo y sha del último push: el CI que mira `ci.status`.
     pub(crate) last_push: Option<(merlin_ports::RepoRef, String)>,
+    /// Los criterios de aceptación de la sesión (ADR-0023).
+    pub(crate) criteria: Vec<merlin_domain::criteria::Criterion>,
+    /// Los criterios salen de un acuerdo (`CriteriaAgreed`): el issue ya
+    /// no manda.
+    agreed: bool,
+    /// La última revisión de Melba que llegó: su huella y cómo quedó cada
+    /// criterio. `pr.open` la usa si la huella es la del cambio de ahora.
+    pub(crate) review: Option<(Option<String>, Vec<merlin_protocol::CriterionResult>)>,
 }
 
 pub type SharedFlow = Arc<Mutex<Flow>>;
@@ -73,7 +82,40 @@ impl Flow {
             events: Vec::new(),
             published: false,
             last_push: None,
+            criteria: Vec::new(),
+            agreed: false,
+            review: None,
         }
+    }
+
+    /// Lo que un evento de la sesión dice de sus criterios (las reglas de
+    /// [`merlin_protocol::criteria_of`]): el último acuerdo manda sobre el
+    /// cuerpo del issue.
+    pub fn observe(&mut self, ev: &Event) {
+        match ev {
+            Event::CriteriaAgreed { .. } => {
+                self.criteria = merlin_protocol::criteria_of([ev]);
+                self.agreed = true;
+            }
+            Event::IssueLoaded { body: Some(_), .. } if !self.agreed => {
+                self.criteria = merlin_protocol::criteria_of([ev]);
+            }
+            _ => {}
+        }
+    }
+
+    /// Los criterios acordados de la sesión; reemplaza los anteriores.
+    pub fn set_criteria(&mut self, criteria: Vec<merlin_domain::criteria::Criterion>) {
+        self.criteria = criteria;
+    }
+
+    /// Guarda la revisión que terminó; reemplaza a la anterior.
+    pub fn note_review(
+        &mut self,
+        diff_hash: Option<String>,
+        criteria: Vec<merlin_protocol::CriterionResult>,
+    ) {
+        self.review = Some((diff_hash, criteria));
     }
 
     pub fn shared(self) -> SharedFlow {

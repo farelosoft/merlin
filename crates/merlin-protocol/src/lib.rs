@@ -77,11 +77,28 @@ pub enum CriterionStatus {
     Unclear,
 }
 
-/// Un criterio en el resumen de `ReviewFinished`.
+/// Un criterio en el resumen de `ReviewFinished`. `evidence` y `why` los
+/// usa `pr.open` para escribir las casillas del PR (ADR-0023 §5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CriterionResult {
     pub n: u32,
     pub status: CriterionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<merlin_domain::Location>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+impl CriterionResult {
+    /// Sin evidencia ni motivo.
+    pub fn new(n: u32, status: CriterionStatus) -> Self {
+        Self {
+            n,
+            status,
+            evidence: None,
+            why: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

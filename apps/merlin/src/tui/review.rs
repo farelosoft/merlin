@@ -590,14 +590,8 @@ mod tests {
         let mut fin = finished(Verdict::WithObservations, 0, 0, true);
         if let Event::ReviewFinished { criteria, .. } = &mut fin {
             *criteria = vec![
-                CriterionResult {
-                    n: 1,
-                    status: CriterionStatus::Met,
-                },
-                CriterionResult {
-                    n: 2,
-                    status: CriterionStatus::Unclear,
-                },
+                CriterionResult::new(1, CriterionStatus::Met),
+                CriterionResult::new(2, CriterionStatus::Unclear),
             ];
         }
         let mut app = origin(vec![fin]);

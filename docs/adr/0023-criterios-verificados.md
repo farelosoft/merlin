@@ -114,6 +114,8 @@ Al publicar, el harness busca en la sesión el último `ReviewFinished` con la h
   Lo que el modelo haya escrito en esa sección se reemplaza. El resto del cuerpo queda como lo escribió.
 - **No hay revisión, o es de otra huella:** el PR sale, pero toda casilla marcada `[x]` en esa sección pasa a `[ ]` con «sin verificar», y el resultado de `pr.open` dice «los criterios no se verificaron: pide una revisión con Melba».
 
+La huella es la de Melba (`ChangeSnapshot::diff_hash`), medida por archivo y por contenido: un archivo nuevo cuenta igual sin rastrear que ya en un commit, así que hacer el commit de lo revisado no invalida la revisión (#247). Si el PR ya existía, `pr.open` suma el push pero no cambia su cuerpo: las casillas se escriben al abrirlo.
+
 `pr.open` no se niega por esto (la opción 3 quedó descartada): bloquear el PR por una revisión ausente frena el flujo y en v0.1 Melba no siempre se lanza sola.
 
 ### 6. Dónde vive cada cosa

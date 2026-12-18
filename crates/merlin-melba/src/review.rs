@@ -483,8 +483,20 @@ impl Review {
             }
         }
         let criteria: Vec<CriterionResult> = self
-            .statuses()
-            .map(|(n, status)| CriterionResult { n, status })
+            .criteria
+            .iter()
+            .map(|c| match self.answers.get(&c.n) {
+                Some(a) => CriterionResult {
+                    n: c.n,
+                    status: a.status,
+                    evidence: a.evidence.clone(),
+                    why: a.why.clone(),
+                },
+                None => CriterionResult {
+                    why: UNANSWERED.into(),
+                    ..CriterionResult::new(c.n, CriterionStatus::Unclear)
+                },
+            })
             .collect();
         let outside = self.accepted.iter().filter(|a| a.outside_diff).count() as u32;
         let ev = Event::ReviewFinished {
@@ -916,8 +928,15 @@ diff --git a/Cargo.lock b/Cargo.lock
         );
         assert!(matches!(ev, Event::ReviewFinished { ref criteria, .. }
         if *criteria == [
-            CriterionResult { n: 1, status: CriterionStatus::Met },
-            CriterionResult { n: 2, status: CriterionStatus::Unclear },
+            CriterionResult {
+                evidence: Some(Location::new("src/a.rs", 50).expect("loc")),
+                why: "porque sí".into(),
+                ..CriterionResult::new(1, CriterionStatus::Met)
+            },
+            CriterionResult {
+                why: UNANSWERED.into(),
+                ..CriterionResult::new(2, CriterionStatus::Unclear)
+            },
         ]));
         assert!(
             r.criterion(
