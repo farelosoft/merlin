@@ -9,10 +9,10 @@ use crate::args::MelbaOpts;
 use crate::config;
 use anyhow::{Context, Result, bail};
 use merlin_domain::melba::{RiskAssessment, Routed};
-use merlin_domain::{Finding, Severity};
+use merlin_domain::{Finding, Location, Severity};
 use merlin_ports::Offset;
 use merlin_protocol::wire::{ClientMsg, ServerMsg};
-use merlin_protocol::{Event, FindingFlag, Verdict};
+use merlin_protocol::{CriterionStatus, Event, FindingFlag, Verdict};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::ExitCode;
@@ -25,7 +25,18 @@ pub const EXIT_ERROR: u8 = 3;
 pub struct Outcome {
     /// Por id; un `merged` reemplaza al anterior.
     pub findings: BTreeMap<u32, (Finding, bool)>,
+    /// Por número; repetir un criterio reemplaza la respuesta anterior.
+    pub criteria: BTreeMap<u32, Criterion>,
     pub finished: Option<Event>,
+}
+
+/// La respuesta de Melba a un criterio de aceptación (ADR-0023 §2).
+#[derive(Debug, Clone)]
+pub struct Criterion {
+    pub text: String,
+    pub status: CriterionStatus,
+    pub evidence: Option<Location>,
+    pub why: String,
 }
 
 impl Outcome {
@@ -35,6 +46,24 @@ impl Outcome {
             Event::MelbaFinding { id, finding, flags } => {
                 let outside = flags.contains(&FindingFlag::OutsideDiff);
                 self.findings.insert(id, (finding, outside));
+                false
+            }
+            Event::CriterionChecked {
+                n,
+                text,
+                status,
+                evidence,
+                why,
+            } => {
+                self.criteria.insert(
+                    n,
+                    Criterion {
+                        text,
+                        status,
+                        evidence,
+                        why,
+                    },
+                );
                 false
             }
             ev @ Event::ReviewFinished { .. } => {
@@ -78,6 +107,41 @@ fn verdict_text(v: Verdict) -> &'static str {
         Verdict::Superficial => "revisión superficial: no leyó ningún archivo cambiado",
         _ => "desconocido",
     }
+}
+
+pub fn status_text(s: CriterionStatus) -> &'static str {
+    match s {
+        CriterionStatus::Met => "cumple",
+        CriterionStatus::Unmet => "no cumple",
+        CriterionStatus::Unclear => "sin aclarar",
+        _ => "desconocido",
+    }
+}
+
+fn status_key(s: CriterionStatus) -> &'static str {
+    match s {
+        CriterionStatus::Met => "met",
+        CriterionStatus::Unmet => "unmet",
+        CriterionStatus::Unclear => "unclear",
+        _ => "unknown",
+    }
+}
+
+/// Una línea por criterio: `C3  no cumple  archivo:línea · por qué`.
+pub fn criteria_lines(o: &Outcome) -> Vec<String> {
+    o.criteria
+        .iter()
+        .map(|(n, c)| {
+            let mut l = format!("C{n}  {}", status_text(c.status));
+            if let Some(e) = &c.evidence {
+                l.push_str(&format!("  {e}"));
+            }
+            if !c.why.is_empty() {
+                l.push_str(&format!("  · {}", c.why));
+            }
+            l
+        })
+        .collect()
 }
 
 /// Una línea por hallazgo, de más a menos grave; las sugerencias (fuera del
@@ -163,10 +227,24 @@ pub fn json(session: &str, o: &Outcome) -> serde_json::Value {
             })
         })
         .collect();
+    let criteria: Vec<_> = o
+        .criteria
+        .iter()
+        .map(|(n, c)| {
+            serde_json::json!({
+                "n": n,
+                "text": c.text,
+                "status": status_key(c.status),
+                "evidence": c.evidence.as_ref().map(ToString::to_string),
+                "why": c.why,
+            })
+        })
+        .collect();
     serde_json::json!({
         "session": session,
         "review": o.finished,
         "findings": findings,
+        "criteria": criteria,
     })
 }
 
@@ -246,7 +324,7 @@ pub fn melba(opts: MelbaOpts) -> Result<ExitCode> {
     if opts.json {
         writeln!(stdout, "{}", json(&session.to_string(), &out))?;
     } else {
-        for l in lines(&out) {
+        for l in criteria_lines(&out).into_iter().chain(lines(&out)) {
             writeln!(stdout, "{l}")?;
         }
     }
@@ -259,7 +337,6 @@ pub fn melba(opts: MelbaOpts) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use merlin_domain::Location;
 
     fn finding(line: u32, sev: Severity) -> Finding {
         Finding::new(
@@ -286,6 +363,7 @@ mod tests {
             review_session: None,
             diff_hash: None,
             usage: None,
+            criteria: Vec::new(),
         }
     }
 
@@ -330,6 +408,37 @@ mod tests {
         let j = json("S", &o);
         assert_eq!(j["findings"].as_array().map(Vec::len), Some(3));
         assert_eq!(j["review"]["verdict"], "rejected");
+    }
+
+    #[test]
+    fn criterios_en_orden_y_repetir_reemplaza() {
+        let mut o = Outcome::default();
+        let checked = |n, status, evidence: Option<u32>, why: &str| Event::CriterionChecked {
+            n,
+            text: format!("criterio {n}"),
+            status,
+            evidence: evidence.map(|l| Location::new("src/a.rs", l).expect("loc")),
+            why: why.into(),
+        };
+        o.apply(checked(
+            3,
+            CriterionStatus::Unmet,
+            None,
+            "falta el caso 413",
+        ));
+        o.apply(checked(1, CriterionStatus::Unclear, None, "no lo vi"));
+        o.apply(checked(1, CriterionStatus::Met, Some(30), "mapea el 413"));
+        assert_eq!(
+            criteria_lines(&o),
+            [
+                "C1  cumple  src/a.rs:30  · mapea el 413",
+                "C3  no cumple  · falta el caso 413",
+            ]
+        );
+        let j = json("S", &o);
+        assert_eq!(j["criteria"][0]["status"], "met");
+        assert_eq!(j["criteria"][0]["evidence"], "src/a.rs:30");
+        assert_eq!(j["criteria"][1]["evidence"], serde_json::Value::Null);
     }
 
     #[test]

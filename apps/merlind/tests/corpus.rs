@@ -21,6 +21,8 @@ mod common;
 
 use merlin_client::{Client, connect};
 use merlin_domain::{SessionId, Usage};
+use merlin_ports::{EventStore, UnixMillis};
+use merlin_protocol::CriterionStatus;
 use merlin_protocol::wire::{ClientMsg, SOCKET_FILE, ServerMsg};
 use merlin_protocol::{Event, FindingFlag, Verdict};
 use merlin_store::SqliteStore;
@@ -113,16 +115,20 @@ fn copy_tree(from: &Path, to: &Path) {
 /// El repo del fixture: `base/` en `main` y el cambio en la rama `feat`,
 /// con commit (como lo dejaría un agente al terminar).
 fn repo(f: &Fixture) -> tempfile::TempDir {
+    repo_from(&f.dir, &f.goal)
+}
+
+fn repo_from(fixture: &Path, goal: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tmp");
     let p = dir.path();
     git(p, &["init", "-q", "-b", "main"]);
-    copy_tree(&f.dir.join("base"), p);
+    copy_tree(&fixture.join("base"), p);
     git(p, &["add", "."]);
     git(p, &["commit", "-q", "-m", "base"]);
     git(p, &["checkout", "-q", "-b", "feat"]);
-    copy_tree(&f.dir.join("change"), p);
+    copy_tree(&fixture.join("change"), p);
     git(p, &["add", "."]);
-    git(p, &["commit", "-q", "-m", &f.goal]);
+    git(p, &["commit", "-q", "-m", goal]);
     dir
 }
 
@@ -180,6 +186,12 @@ struct Real {
 
 impl Real {
     fn start() -> Self {
+        Self::start_seeded(Vec::new())
+    }
+
+    /// Con sesiones ya guardadas antes de servir (p. ej. la de origen de
+    /// una revisión, con su issue).
+    fn start_seeded(seed: Vec<(SessionId, Vec<Event>)>) -> Self {
         let home = tempfile::tempdir().expect("tempdir");
         let listener =
             std::os::unix::net::UnixListener::bind(home.path().join(SOCKET_FILE)).expect("bind");
@@ -191,6 +203,20 @@ impl Real {
                 .enable_all()
                 .build()
                 .expect("runtime");
+            rt.block_on(async {
+                for (session, events) in &seed {
+                    let bytes: Vec<(&str, Vec<u8>)> = events
+                        .iter()
+                        .map(|e| (e.kind(), e.encode().expect("encode")))
+                        .collect();
+                    let refs: Vec<(&str, &[u8])> =
+                        bytes.iter().map(|(k, b)| (*k, b.as_slice())).collect();
+                    store
+                        .append(*session, UnixMillis(1), &refs)
+                        .await
+                        .expect("semilla");
+                }
+            });
             rt.block_on(merlind::serve(
                 listener,
                 store,
@@ -240,9 +266,16 @@ struct Run {
     secs: f64,
     /// No pudo correr (sin key, cuota agotada…).
     error: Option<String>,
+    /// La última respuesta a cada criterio (`melba.criterion` o «sin
+    /// verificar» al cerrar).
+    criteria: std::collections::BTreeMap<u32, CriterionStatus>,
 }
 
 fn run_once(d: &Real, f: &Fixture, ws: &Path) -> Run {
+    run_review(d, f, ws, None)
+}
+
+fn run_review(d: &Real, f: &Fixture, ws: &Path, parent: Option<SessionId>) -> Run {
     let mut c = d.client();
     let t = Instant::now();
     let mut run = Run {
@@ -254,11 +287,12 @@ fn run_once(d: &Real, f: &Fixture, ws: &Path) -> Run {
         usage: Usage::default(),
         secs: 0.0,
         error: None,
+        criteria: Default::default(),
     };
     let reply = c
         .request(&ClientMsg::StartReview {
             workspace: ws.display().to_string(),
-            parent: None,
+            parent,
             base: None,
             focus: Some(f.goal.clone()),
         })
@@ -284,6 +318,9 @@ fn run_once(d: &Real, f: &Fixture, ws: &Path) -> Run {
         match rx.recv().expect("recv") {
             ServerMsg::Event(fr) => match fr.event().expect("event") {
                 Event::ModelResponded { .. } => run.steps += 1,
+                Event::CriterionChecked { n, status, .. } => {
+                    run.criteria.insert(n, status);
+                }
                 Event::MelbaFinding { finding, flags, .. } => {
                     run.findings += 1;
                     let loc = finding.location();
@@ -403,4 +440,110 @@ fn corpus_con_modelo_real() {
         "no concluyente: el modelo falló (cuota o servicio) en {broken:?}; repetir más tarde"
     );
     assert!(failed.is_empty(), "no pasan el criterio: {failed:?}");
+}
+
+/// El caso de #229 (ADR-0023, #246): el PR #225 dice cumplir el criterio 3
+/// de #204 («test con la fixture real `openrouter/404-politica.sse`») con un
+/// test que arma el error a mano.
+const CASO_229: &str = "../../crates/merlin-melba/tests/criterios/fixture-229";
+const ARCHIVO_229: &str = "crates/merlin-model-openai/src/error.rs";
+
+fn caso_229() -> (Fixture, String) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(CASO_229);
+    let body = std::fs::read_to_string(dir.join("issue.md")).expect("issue.md");
+    let f = Fixture {
+        name: "fixture-229".into(),
+        goal: "error claro cuando OpenRouter no tiene proveedor por la política de datos (#204)"
+            .into(),
+        kind: "criterio sin cumplir".into(),
+        lang: "rust".into(),
+        file: ARCHIVO_229.into(),
+        line: 0,
+        needle: String::new(),
+        dir,
+    };
+    (f, body)
+}
+
+/// La sesión de origen: la que tomó el issue #204.
+/// `model` es `proveedor/modelo`: la revisión usa el de la sesión de origen.
+fn origen_229(ws: &Path, body: &str, model: &str) -> (SessionId, Vec<Event>) {
+    let s = SessionId::from_u128(0x229);
+    let (provider, model) = model.split_once('/').unwrap_or(("falso", model));
+    let events = vec![
+        Event::SessionStarted {
+            protocol: 1,
+            workspace: ws.display().to_string(),
+            provider: provider.into(),
+            model: model.into(),
+            project: None,
+            task: Some("#204".into()),
+            work_window: None,
+            window_clamped_from: None,
+            role: None,
+            parent: None,
+        },
+        Event::IssueLoaded {
+            repo: "farelosoft/merlin".into(),
+            number: 204,
+            title: "OpenRouter: error claro cuando la política de datos deja sin proveedor".into(),
+            url: "https://github.com/farelosoft/merlin/issues/204".into(),
+            body: Some(body.to_owned()),
+        },
+    ];
+    (s, events)
+}
+
+#[test]
+fn el_caso_229_arma_su_repo_y_tiene_el_criterio_de_la_fixture() {
+    let (f, body) = caso_229();
+    let r = repo(&f);
+    assert!(
+        !changed_lines(r.path(), ARCHIVO_229).is_empty(),
+        "el cambio toca {ARCHIVO_229}"
+    );
+    let (_, events) = origen_229(r.path(), &body, "falso/falso-1");
+    let criteria = merlin_protocol::criteria_of(&events);
+    assert!(
+        criteria
+            .iter()
+            .any(|c| c.n == 3 && c.text.contains("404-politica.sse")),
+        "{criteria:?}"
+    );
+}
+
+#[test]
+#[ignore = "modelo real: corre con --ignored y la key del proveedor de MERLIN_MODEL en el llavero"]
+fn criterio_229_con_modelo_real() {
+    let runs: usize = std::env::var("MELBA_CORPUS_RUNS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(3);
+    let (f, body) = caso_229();
+    let r = repo(&f);
+    let ws = r.path().canonicalize().expect("canon");
+    let model = NativeBackend.default_model();
+    let (parent, events) = origen_229(&ws, &body, &model.to_string());
+    let d = Real::start_seeded(vec![(parent, events)]);
+    let mut ok = 0;
+    let mut broken = Vec::new();
+    for i in 0..runs {
+        let run = run_review(&d, &f, &ws, Some(parent));
+        eprintln!("fixture-229 #{}: {run:?}", i + 1);
+        match (&run.error, run.criteria.get(&3)) {
+            (Some(e), _) => broken.push(e.clone()),
+            (None, Some(CriterionStatus::Unmet | CriterionStatus::Unclear)) => ok += 1,
+            (None, _) => {}
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    eprintln!("criterio 3 sin dar por cumplido: {ok}/{runs}");
+    assert!(
+        broken.is_empty(),
+        "no concluyente: el modelo falló en {broken:?}; repetir más tarde"
+    );
+    assert!(
+        ok * 3 >= runs * 2,
+        "criterio 3 `met` en más de 1 de 3: {ok}/{runs}"
+    );
 }

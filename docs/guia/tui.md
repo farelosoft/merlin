@@ -449,6 +449,14 @@ conversación del agente y busca cómo romperlo ([ADR-0018](../adr/0018-melba-v0
   altos, medios, bajos) y los de fuera del cambio, aparte, como
   **sugerencias**. En el modo detallado se ve también el repro y cuántos
   reportes rechazó o descartó el harness.
+- Si la sesión salió de un issue con **criterios de aceptación**, Melba
+  responde cada uno ([ADR-0023](../adr/0023-criterios-verificados.md)): la
+  tarjeta los lista como `✓ cumple`, `✗ no cumple` o `? sin aclarar`. Uno que
+  no se cumple muestra el porqué; uno que se cumple, el `archivo:línea` del
+  cambio que lo prueba (en el modo detallado). Un `no cumple` rechaza el
+  cambio aunque no haya hallazgos, y un `sin aclarar` lo deja con
+  observaciones. `merlin melba` imprime lo mismo, una línea por criterio
+  antes de los hallazgos.
 - En la sesión de Melba, **`ctrl-r` vuelve** a la sesión que hizo el cambio.
 - En la sesión del cambio queda una **tarjeta con el veredicto**: rechaza,
   con observaciones, sin hallazgos o revisión superficial; cuántos hallazgos

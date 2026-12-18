@@ -7,11 +7,12 @@
 
 use crate::diff::FileStatus;
 use crate::package::{OmitReason, ReviewPackage};
+use merlin_domain::criteria::Criterion;
 use merlin_domain::melba::{RiskAssessment, Routed};
 use merlin_domain::{Finding, Location, Severity, Usage};
 use merlin_ports::ChangeBase;
-use merlin_protocol::{Event, FindingFlag, OmittedFile, Verdict};
-use std::collections::BTreeSet;
+use merlin_protocol::{CriterionResult, CriterionStatus, Event, FindingFlag, OmittedFile, Verdict};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Margen de relevancia alrededor de cada hunk, en líneas.
 pub const RELEVANCE_MARGIN: u32 = 20;
@@ -71,6 +72,26 @@ impl Outcome {
     }
 }
 
+/// Lo que llega en un `melba.criterion` (ADR-0023 §2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CriterionAnswer<'a> {
+    pub n: u32,
+    pub status: CriterionStatus,
+    /// `archivo:línea`; obligatoria para `met`.
+    pub evidence: Option<(&'a str, u32)>,
+    pub why: &'a str,
+}
+
+/// Motivo de un criterio que nadie respondió.
+pub const UNANSWERED: &str = "sin verificar";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Answer {
+    status: CriterionStatus,
+    evidence: Option<Location>,
+    why: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Accepted {
     id: u32,
@@ -91,6 +112,10 @@ pub struct Review {
     finished: bool,
     /// Ya emitió `ReviewFinished`.
     closed: bool,
+    /// Los criterios de la sesión de origen (ADR-0023 §1).
+    criteria: Vec<Criterion>,
+    /// La última respuesta válida de cada criterio, por `n`.
+    answers: BTreeMap<u32, Answer>,
     /// Tokens que gastó el modelo en la revisión.
     usage: Usage,
     /// Su costo en micro-USD, si lo calculó el monitor.
@@ -142,6 +167,8 @@ impl Review {
             summary: None,
             finished: false,
             closed: false,
+            criteria: Vec::new(),
+            answers: BTreeMap::new(),
             usage: Usage::default(),
             cost: None,
             events: vec![started],
@@ -150,6 +177,16 @@ impl Review {
 
     pub fn package(&self) -> &ReviewPackage {
         &self.package
+    }
+
+    /// Los criterios que Melba tiene que responder.
+    pub fn with_criteria(mut self, criteria: Vec<Criterion>) -> Self {
+        self.criteria = criteria;
+        self
+    }
+
+    pub fn criteria(&self) -> &[Criterion] {
+        &self.criteria
     }
 
     /// Eventos pendientes de guardar, en orden.
@@ -213,38 +250,14 @@ impl Review {
             .to_owned();
         let line = finding.location().line();
 
-        // 2. El archivo existe y no está omitido ni borrado.
-        if let Some(o) = self.package.omitted.iter().find(|o| o.path == path) {
-            return Outcome::Rejected(format!(
-                "`{path}` está fuera de la revisión ({})",
-                omit_reason(o.reason)
-            ));
-        }
-        let changed = self.package.file(&path);
-        if changed.is_some_and(|f| f.status == FileStatus::Deleted) {
-            return Outcome::Rejected(format!(
-                "`{path}` fue borrado en este cambio; reporta el hallazgo donde se usaba lo borrado"
-            ));
-        }
-        let Some(total) = lines else {
-            return Outcome::Rejected(format!("`{path}` no existe en el workspace"));
-        };
-
-        // 3. La línea existe.
-        if line > total {
-            return Outcome::Rejected(format!(
-                "`{path}` tiene {total} líneas; la línea {line} no existe"
-            ));
+        // 2 y 3. El archivo existe, no está omitido ni borrado, y la línea
+        // existe.
+        if let Err(why) = self.exists(&path, line, lines) {
+            return Outcome::Rejected(why);
         }
 
         // 4. Relevancia.
-        let in_diff = changed.is_some_and(|f| {
-            f.hunks.iter().any(|h| {
-                let first = h.start.saturating_sub(RELEVANCE_MARGIN);
-                let last = h.start + h.lines.max(1) - 1 + RELEVANCE_MARGIN;
-                (first..=last).contains(&line)
-            })
-        });
+        let in_diff = self.in_change(&path, line);
         if !in_diff && finding.severity() != Severity::Critical {
             return Outcome::Discarded("fuera del cambio; repórtalo solo si es crítico".into());
         }
@@ -295,6 +308,125 @@ impl Review {
         Outcome::Accepted { id, outside_diff }
     }
 
+    /// 2 y 3 de la validación, comunes a hallazgos y evidencias.
+    fn exists(&self, path: &str, line: u32, lines: Option<u32>) -> Result<(), String> {
+        if let Some(o) = self.package.omitted.iter().find(|o| o.path == path) {
+            return Err(format!(
+                "`{path}` está fuera de la revisión ({})",
+                omit_reason(o.reason)
+            ));
+        }
+        if self
+            .package
+            .file(path)
+            .is_some_and(|f| f.status == FileStatus::Deleted)
+        {
+            return Err(format!(
+                "`{path}` fue borrado en este cambio; reporta el hallazgo donde se usaba lo borrado"
+            ));
+        }
+        let Some(total) = lines else {
+            return Err(format!("`{path}` no existe en el workspace"));
+        };
+        if line > total {
+            return Err(format!(
+                "`{path}` tiene {total} líneas; la línea {line} no existe"
+            ));
+        }
+        Ok(())
+    }
+
+    /// La línea cae dentro de un hunk del cambio, con [`RELEVANCE_MARGIN`].
+    fn in_change(&self, path: &str, line: u32) -> bool {
+        self.package.file(path).is_some_and(|f| {
+            f.hunks.iter().any(|h| {
+                let first = h.start.saturating_sub(RELEVANCE_MARGIN);
+                let last = h.start + h.lines.max(1) - 1 + RELEVANCE_MARGIN;
+                (first..=last).contains(&line)
+            })
+        })
+    }
+
+    /// Valida un `melba.criterion`. `lines`: las líneas del archivo de la
+    /// evidencia en el workspace (`None` si no existe o no hay evidencia).
+    /// `Ok` con el texto para el modelo; `Err` con el motivo del rechazo.
+    pub fn criterion(
+        &mut self,
+        a: &CriterionAnswer<'_>,
+        lines: Option<u32>,
+    ) -> Result<String, String> {
+        if self.finished {
+            return Err("la revisión ya terminó (melba.done)".into());
+        }
+        let Some(c) = self.criteria.iter().find(|c| c.n == a.n) else {
+            return Err(format!(
+                "no hay criterio {}: son del 1 al {}",
+                a.n,
+                self.criteria.len()
+            ));
+        };
+        let text = c.text.clone();
+        let why = a.why.trim();
+        if why.is_empty() {
+            return Err("falta `why`: por qué se cumple o qué falta".into());
+        }
+        let evidence = match a.evidence {
+            Some((file, line)) => {
+                let loc =
+                    Location::new(file, line).map_err(|e| format!("evidencia inválida: {e}"))?;
+                let path = loc.file().trim_start_matches("./").to_owned();
+                self.exists(&path, line, lines)?;
+                if a.status == CriterionStatus::Met && !self.in_change(&path, line) {
+                    return Err(format!(
+                        "`{path}:{line}` está fuera del cambio: un criterio se cumple con lo que trae el cambio. Márcalo `unclear` o di dónde se cumple"
+                    ));
+                }
+                Some(loc)
+            }
+            None if a.status == CriterionStatus::Met => {
+                return Err(
+                    "sin evidencia en el cambio: márcalo `unclear` o di dónde se cumple (`evidence`: archivo:línea)"
+                        .into(),
+                );
+            }
+            None => None,
+        };
+        self.events.push(Event::CriterionChecked {
+            n: a.n,
+            text,
+            status: a.status,
+            evidence: evidence.clone(),
+            why: why.to_owned(),
+        });
+        let replaced = self
+            .answers
+            .insert(
+                a.n,
+                Answer {
+                    status: a.status,
+                    evidence,
+                    why: why.to_owned(),
+                },
+            )
+            .is_some();
+        Ok(if replaced {
+            format!("criterio {} actualizado", a.n)
+        } else {
+            format!("criterio {} registrado", a.n)
+        })
+    }
+
+    /// El estado de cada criterio, con los no respondidos como `unclear`.
+    fn statuses(&self) -> impl Iterator<Item = (u32, CriterionStatus)> + '_ {
+        self.criteria.iter().map(|c| {
+            let status = self
+                .answers
+                .get(&c.n)
+                .map_or(CriterionStatus::Unclear, |a| a.status);
+            (c.n, status)
+        })
+    }
+
     /// `melba.done`: guarda el resumen y no acepta más reportes. Devuelve
     /// el veredicto.
     pub fn done(&mut self, summary: &str) -> Verdict {
@@ -303,11 +435,20 @@ impl Review {
         self.verdict()
     }
 
-    /// Veredicto por regla, con lo aceptado hasta ahora.
+    /// Veredicto por regla, con lo aceptado hasta ahora (ADR-0018 §5 y
+    /// ADR-0023 §3): un criterio `unmet` rechaza; uno `unclear` (o sin
+    /// responder) deja al menos observaciones.
     pub fn verdict(&self) -> Verdict {
+        let unmet = self.statuses().any(|(_, s)| s == CriterionStatus::Unmet);
+        let unclear = self.statuses().any(|(_, s)| s == CriterionStatus::Unclear);
         let mut counted = self.accepted.iter().filter(|a| !a.outside_diff).peekable();
+        if unmet {
+            return Verdict::Rejected;
+        }
         if counted.peek().is_none() {
-            return if self.files_read.is_empty() {
+            return if unclear {
+                Verdict::WithObservations
+            } else if self.files_read.is_empty() {
                 Verdict::Superficial
             } else {
                 Verdict::NoFindings
@@ -329,6 +470,22 @@ impl Review {
         }
         self.closed = true;
         self.finished = true;
+        // Los no respondidos quedan `unclear` y se dicen como tales.
+        for c in &self.criteria {
+            if !self.answers.contains_key(&c.n) {
+                self.events.push(Event::CriterionChecked {
+                    n: c.n,
+                    text: c.text.clone(),
+                    status: CriterionStatus::Unclear,
+                    evidence: None,
+                    why: UNANSWERED.into(),
+                });
+            }
+        }
+        let criteria: Vec<CriterionResult> = self
+            .statuses()
+            .map(|(n, status)| CriterionResult { n, status })
+            .collect();
         let outside = self.accepted.iter().filter(|a| a.outside_diff).count() as u32;
         let ev = Event::ReviewFinished {
             verdict: self.verdict(),
@@ -343,6 +500,7 @@ impl Review {
             review_session: None,
             diff_hash: Some(self.package.fingerprint.diff_hash.clone()),
             usage: Some(self.usage),
+            criteria,
         };
         self.events.push(ev.clone());
         Some(ev)
@@ -631,6 +789,7 @@ diff --git a/Cargo.lock b/Cargo.lock
                 review_session: None,
                 diff_hash: Some(r.package().fingerprint.diff_hash.clone()),
                 usage: Some(Usage::default()),
+                criteria: Vec::new(),
             }
         );
         assert_eq!(r.finish(), None);
@@ -647,5 +806,157 @@ diff --git a/Cargo.lock b/Cargo.lock
                 ..
             })
         ));
+    }
+
+    // ── Criterios (ADR-0023 §2 y §3) ─────────────────────────────────────
+
+    fn with_criteria() -> Review {
+        let crit = |n: u32, t: &str| Criterion { n, text: t.into() };
+        let mut r = review().with_criteria(vec![crit(1, "uno"), crit(2, "dos")]);
+        r.note_read("src/a.rs");
+        r
+    }
+
+    fn ans(n: u32, status: CriterionStatus, evidence: Option<(&str, u32)>) -> CriterionAnswer<'_> {
+        CriterionAnswer {
+            n,
+            status,
+            evidence,
+            why: "porque sí",
+        }
+    }
+
+    #[test]
+    fn un_met_necesita_evidencia_dentro_del_cambio() {
+        let mut r = with_criteria();
+        let err = |r: &mut Review, a: &CriterionAnswer<'_>, lines| {
+            r.criterion(a, lines).expect_err("rechazo")
+        };
+        assert!(
+            err(
+                &mut r,
+                &ans(3, CriterionStatus::Met, Some(("src/a.rs", 50))),
+                Some(100)
+            )
+            .contains("del 1 al 2")
+        );
+        assert!(err(&mut r, &ans(1, CriterionStatus::Met, None), None).contains("sin evidencia"));
+        assert!(
+            err(
+                &mut r,
+                &ans(1, CriterionStatus::Met, Some(("src/a.rs", 90))),
+                Some(100)
+            )
+            .contains("fuera del cambio")
+        );
+        assert!(
+            err(
+                &mut r,
+                &ans(1, CriterionStatus::Met, Some(("src/inventado.rs", 1))),
+                None
+            )
+            .contains("no existe")
+        );
+        assert!(
+            err(
+                &mut r,
+                &ans(1, CriterionStatus::Met, Some(("src/a.rs", 500))),
+                Some(100)
+            )
+            .contains("tiene 100 líneas")
+        );
+        let mut blank = ans(1, CriterionStatus::Unmet, None);
+        blank.why = " ";
+        assert!(err(&mut r, &blank, None).contains("why"));
+        assert!(r.take_events().is_empty(), "nada rechazado se emite");
+        // Dentro del hunk (50..=52, ±20), sí.
+        assert_eq!(
+            r.criterion(
+                &ans(1, CriterionStatus::Met, Some(("src/a.rs", 51))),
+                Some(100)
+            ),
+            Ok("criterio 1 registrado".into())
+        );
+        // Un unmet o unclear no necesita evidencia, y la de fuera del cambio vale.
+        assert!(
+            r.criterion(
+                &ans(2, CriterionStatus::Unclear, Some(("src/a.rs", 90))),
+                Some(100)
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn repetir_reemplaza_y_los_no_respondidos_quedan_unclear() {
+        let mut r = with_criteria();
+        r.criterion(&ans(1, CriterionStatus::Unmet, None), None)
+            .expect("unmet");
+        assert_eq!(
+            r.criterion(
+                &ans(1, CriterionStatus::Met, Some(("src/a.rs", 50))),
+                Some(100)
+            ),
+            Ok("criterio 1 actualizado".into())
+        );
+        r.done("listo");
+        let ev = r.finish().expect("fin");
+        let checked: Vec<(u32, CriterionStatus, String)> = r
+            .take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::CriterionChecked { n, status, why, .. } => Some((n, status, why)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checked.len(), 3);
+        assert_eq!(
+            checked[2],
+            (2, CriterionStatus::Unclear, UNANSWERED.to_owned())
+        );
+        assert!(matches!(ev, Event::ReviewFinished { ref criteria, .. }
+        if *criteria == [
+            CriterionResult { n: 1, status: CriterionStatus::Met },
+            CriterionResult { n: 2, status: CriterionStatus::Unclear },
+        ]));
+        assert!(
+            r.criterion(
+                &ans(2, CriterionStatus::Met, Some(("src/a.rs", 50))),
+                Some(100)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn veredicto_con_criterios() {
+        let met = |r: &mut Review, n| {
+            r.criterion(
+                &ans(n, CriterionStatus::Met, Some(("src/a.rs", 50))),
+                Some(100),
+            )
+            .expect("met");
+        };
+        // Un unmet rechaza aunque no haya hallazgos.
+        let mut r = with_criteria();
+        met(&mut r, 1);
+        r.criterion(&ans(2, CriterionStatus::Unmet, None), None)
+            .expect("unmet");
+        assert_eq!(r.verdict(), Verdict::Rejected);
+        // Un unclear (o sin responder) sin hallazgos graves: observaciones.
+        let mut r = with_criteria();
+        met(&mut r, 1);
+        assert_eq!(r.verdict(), Verdict::WithObservations);
+        r.report(&rep("src/a.rs", 50, Severity::High), Some(100));
+        assert_eq!(r.verdict(), Verdict::Rejected, "un high sigue rechazando");
+        // Sin hallazgos solo con todos met.
+        let mut r = with_criteria();
+        met(&mut r, 1);
+        met(&mut r, 2);
+        assert_eq!(r.verdict(), Verdict::NoFindings);
+        // Sin criterios, como antes.
+        let mut r = review();
+        r.note_read("src/a.rs");
+        assert_eq!(r.verdict(), Verdict::NoFindings);
     }
 }

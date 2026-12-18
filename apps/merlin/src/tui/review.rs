@@ -5,10 +5,10 @@
 use super::keys;
 use super::render::{Card, usage, wrap};
 use super::theme::{Role, Theme};
-use super::transcript::{Found, ReviewCard, ReviewDone, ReviewReport};
+use super::transcript::{Checked, Found, ReviewCard, ReviewDone, ReviewReport};
 use merlin_domain::Severity;
 use merlin_domain::settings::Detail;
-use merlin_protocol::Verdict;
+use merlin_protocol::{CriterionStatus, Verdict};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -52,6 +52,13 @@ pub fn lines(
             let (head, role) = verdict_head(done);
             let mut body = figures(done, th);
             body.extend(cost(done, th));
+            body.extend(done.criteria.iter().map(|c| {
+                let (mark, text, role) = status(c.status);
+                Line::from(vec![
+                    Span::styled(format!("C{} ", c.n), th.muted()),
+                    Span::styled(format!("{mark} {text}"), th.text(role)),
+                ])
+            }));
             if detail == Detail::Detailed {
                 body.extend(counts(done, inner, th));
                 if let Some(s) = review {
@@ -141,6 +148,16 @@ fn report(
             verdict_head(done)
         }
     };
+    if !r.criteria.is_empty() {
+        body.push(Line::default());
+        body.push(Line::styled(
+            format!("Criterios de aceptación ({})", r.criteria.len()),
+            th.text(Role::Merlin).add_modifier(Modifier::BOLD),
+        ));
+        for c in &r.criteria {
+            body.extend(criterion(c, inner, detail, th));
+        }
+    }
     // Por severidad, de la más grave; las sugerencias, aparte y al final.
     for sev in [
         Severity::Critical,
@@ -186,6 +203,41 @@ fn report(
         body.push(keys_line(&k, card, th));
     }
     (head, role, body)
+}
+
+/// Marca, palabra y color de un estado de criterio.
+fn status(s: CriterionStatus) -> (&'static str, &'static str, Role) {
+    match s {
+        CriterionStatus::Met => ("✓", "cumple", Role::Done),
+        CriterionStatus::Unmet => ("✗", "no cumple", Role::Danger),
+        _ => ("?", "sin aclarar", Role::Paused),
+    }
+}
+
+/// Un criterio: estado; debajo, su texto y, si no se cumple (o en el modo
+/// detallado), la evidencia y el porqué.
+fn criterion(c: &Checked, inner: usize, detail: Detail, th: &Theme) -> Vec<Line<'static>> {
+    let (mark, word, role) = status(c.status);
+    let mut out = vec![Line::from(vec![
+        Span::styled(format!("{mark} "), th.text(role)),
+        Span::styled(format!("C{} {word}", c.n), th.strong()),
+    ])];
+    let w = inner.saturating_sub(4);
+    let pad = |ls: Vec<Line<'static>>| {
+        ls.into_iter().map(|mut l| {
+            l.spans.insert(0, Span::raw("    "));
+            l
+        })
+    };
+    out.extend(pad(wrap(&c.text, w, Style::new())));
+    if detail == Detail::Detailed || c.status != CriterionStatus::Met {
+        let why = match &c.evidence {
+            Some(e) => format!("{e} · {}", c.why),
+            None => c.why.clone(),
+        };
+        out.extend(pad(wrap(&why, w, th.muted())));
+    }
+    out
 }
 
 /// Un hallazgo: dónde, qué lo dispara y qué falla.
@@ -352,7 +404,9 @@ mod tests {
     use merlin_domain::settings::Detail;
     use merlin_domain::{Finding, Location, SessionId, Severity, Usage};
     use merlin_protocol::wire::{ClientMsg, ServerMsg};
-    use merlin_protocol::{Event, FindingFlag, SessionRole, Verdict};
+    use merlin_protocol::{
+        CriterionResult, CriterionStatus, Event, FindingFlag, SessionRole, Verdict,
+    };
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     const ORIGIN: u128 = 1;
@@ -415,6 +469,7 @@ mod tests {
                 cache_read: 0,
                 cache_write: 0,
             }),
+            criteria: Vec::new(),
         }
     }
 
@@ -492,6 +547,63 @@ mod tests {
                 "{s}"
             );
         }
+    }
+
+    fn checked(n: u32, status: CriterionStatus, evidence: Option<u32>, why: &str) -> Event {
+        Event::CriterionChecked {
+            n,
+            text: format!("texto del criterio {n}"),
+            status,
+            evidence: evidence.map(|l| Location::new("src/a.rs", l).expect("loc")),
+            why: why.into(),
+        }
+    }
+
+    #[test]
+    fn una_linea_por_criterio_con_evidencia_si_no_se_cumple() {
+        for detail in [Detail::Simple, Detail::Detailed] {
+            let mut evs = review_events(0);
+            evs.extend([
+                checked(2, CriterionStatus::Unmet, None, "falta el caso 413"),
+                checked(1, CriterionStatus::Unclear, None, "no lo vi"),
+                // Repetir reemplaza.
+                checked(1, CriterionStatus::Met, Some(30), "mapea el 413"),
+                finished(Verdict::Rejected, 0, 0, false),
+            ]);
+            let mut app = app(MELBA, evs, detail);
+            let s = text_of(&screen(&mut app, 100, 50));
+            let pos = |t: &str| s.find(t).unwrap_or_else(|| panic!("{t} en\n{s}"));
+            assert!(s.contains("Criterios de aceptación (2)"), "{s}");
+            assert!(pos("✓ C1 cumple") < pos("✗ C2 no cumple"));
+            assert!(pos("texto del criterio 2") < pos("falta el caso 413"));
+            assert!(!s.contains("no lo vi"), "repetir reemplaza: {s}");
+            assert_eq!(
+                detail == Detail::Detailed,
+                s.contains("src/a.rs:30 · mapea el 413"),
+                "{s}"
+            );
+        }
+    }
+
+    #[test]
+    fn en_el_origen_el_estado_de_cada_criterio() {
+        let mut fin = finished(Verdict::WithObservations, 0, 0, true);
+        if let Event::ReviewFinished { criteria, .. } = &mut fin {
+            *criteria = vec![
+                CriterionResult {
+                    n: 1,
+                    status: CriterionStatus::Met,
+                },
+                CriterionResult {
+                    n: 2,
+                    status: CriterionStatus::Unclear,
+                },
+            ];
+        }
+        let mut app = origin(vec![fin]);
+        let s = text_of(&screen(&mut app, 100, 30));
+        assert!(s.contains("C1 ✓ cumple"), "{s}");
+        assert!(s.contains("C2 ? sin aclarar"), "{s}");
     }
 
     #[test]

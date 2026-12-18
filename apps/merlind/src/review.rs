@@ -246,13 +246,10 @@ async fn launch<B: Backend>(
     );
     let model = routed.used.clone();
     let port = state.backend.model(&model)?;
-    let prompt = merlin_melba::prompt(&package, spec.as_deref());
-    let review = Arc::new(Mutex::new(Review::with(
-        package,
-        Some(risk),
-        Some(routed),
-        auto,
-    )));
+    let prompt = merlin_melba::prompt(&package, spec.as_deref(), &origin.criteria);
+    let review = Arc::new(Mutex::new(
+        Review::with(package, Some(risk), Some(routed), auto).with_criteria(origin.criteria),
+    ));
     let project = crate::project::register(state, &workspace).await;
     let agent = AgentConfig {
         work_window: window,
@@ -342,10 +339,15 @@ struct Origin {
     spec: Option<String>,
     /// Su modelo: el último respaldo del ruteo.
     model: Option<String>,
+    /// Sus criterios (ADR-0023 §1): el último acuerdo o los del issue.
+    criteria: Vec<merlin_domain::criteria::Criterion>,
 }
 
 async fn origin<B>(state: &State<B>, parent: SessionId) -> Origin {
-    let mut out = Origin::default();
+    let mut out = Origin {
+        criteria: criteria(state, parent).await,
+        ..Origin::default()
+    };
     let Ok(events) = state.store.read(parent, Offset(0), SPEC_SCAN).await else {
         return out;
     };
@@ -373,6 +375,24 @@ async fn origin<B>(state: &State<B>, parent: SessionId) -> Origin {
     }
     out.spec = task.map(|t| format!("Tarea {t}."));
     out
+}
+
+/// Los criterios de la sesión `parent`. Un acuerdo puede llegar en
+/// cualquier momento: se recorre la sesión entera, pero solo se decodifican
+/// los dos tipos que importan.
+async fn criteria<B>(
+    state: &State<B>,
+    parent: SessionId,
+) -> Vec<merlin_domain::criteria::Criterion> {
+    let Ok(stored) = state.store.read(parent, Offset(0), usize::MAX).await else {
+        return Vec::new();
+    };
+    let events: Vec<Event> = stored
+        .iter()
+        .filter(|e| e.kind == "IssueLoaded" || e.kind == "CriteriaAgreed")
+        .filter_map(|e| Event::decode(&e.payload).ok())
+        .collect();
+    merlin_protocol::criteria_of(&events)
 }
 
 /// Deja `ev` en la sesión de origen y lo publica a quien la mire.
