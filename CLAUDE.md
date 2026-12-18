@@ -43,7 +43,7 @@ Toda decisión difícil de revertir pasa por un ADR antes de implementarse; si c
 - Rust estable, edición 2024. `async fn` en traits nativo; `enum_dispatch` para conjuntos cerrados; `dyn` solo en el registro de módulos.
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings` y `cargo test --workspace` deben pasar antes de cada commit.
 - Validación local: `scripts/check.sh` (lo mismo que el job de Linux). Hook pre-push, una vez por clon: `git config core.hooksPath .githooks`.
-- CI por riesgo: un PR corre solo lo que su diff puede romper (solo docs → nada; macOS si toca sandbox, tools, cliente, daemon o dependencias). Todo corre en `main`, cada lunes o con la etiqueta `ci:full`.
+- CI por riesgo: un PR corre solo lo que su diff puede romper (solo docs → nada). macOS no corre en los PR ni en `main`: solo cada lunes, a mano (`workflow_dispatch`) o con la etiqueta `ci:full`; en el día a día lo cubre el hook pre-push en el Mac. Todo lo demás corre en `main`, cada lunes o con `ci:full`.
 - Sin `unwrap()`/`expect()` fuera de tests. Errores con `thiserror` en librerías y `anyhow` solo en `apps/`.
 - Nada de secretos en DB ni en logs: punteros al keychain y redactor en salidas.
 - Presupuestos de rendimiento (el CI falla si se pasan): arranque CLI < 50 ms, daemon idle < 50 MB RSS, binario < 40 MB, overhead por turno < 5 ms.
