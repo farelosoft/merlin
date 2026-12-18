@@ -64,6 +64,26 @@ pub enum SessionRole {
 }
 
 /// Marcas de un hallazgo aceptado.
+/// Cómo quedó un criterio en la revisión de Melba (ADR-0023 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CriterionStatus {
+    /// Se cumple, con evidencia (`archivo:línea`) dentro del cambio.
+    Met,
+    /// No se cumple: la revisión rechaza.
+    Unmet,
+    /// No se puede saber desde el cambio, o quedó sin responder.
+    Unclear,
+}
+
+/// Un criterio en el resumen de `ReviewFinished`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CriterionResult {
+    pub n: u32,
+    pub status: CriterionStatus,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -263,6 +283,18 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         flags: Vec<FindingFlag>,
     },
+    /// Melba respondió un criterio y el harness lo validó (ADR-0023 §2).
+    /// Al cerrar la revisión, los que quedaron sin responder llegan como
+    /// `unclear` con «sin verificar». Una respuesta nueva del mismo `n`
+    /// reemplaza a la anterior.
+    CriterionChecked {
+        n: u32,
+        text: String,
+        status: CriterionStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<merlin_domain::Location>,
+        why: String,
+    },
     /// Fin de la revisión, en la sesión de Melba y, si hay, en la de origen.
     ReviewFinished {
         verdict: Verdict,
@@ -299,6 +331,9 @@ pub enum Event {
         /// US$ (v1, opcional).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<Usage>,
+        /// Cómo quedó cada criterio de la sesión de origen (ADR-0023 §4).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        criteria: Vec<CriterionResult>,
     },
     /// Huella del cambio de la rama, medida al terminar un turno que
     /// escribió archivos (ADR-0018 §6). `None`: ya no hay cambios que
@@ -417,6 +452,7 @@ impl Event {
             Event::PauseResolved { .. } => "PauseResolved",
             Event::ReviewStarted { .. } => "ReviewStarted",
             Event::MelbaFinding { .. } => "MelbaFinding",
+            Event::CriterionChecked { .. } => "CriterionChecked",
             Event::ReviewFinished { .. } => "ReviewFinished",
             Event::ReviewSuggested { .. } => "ReviewSuggested",
             Event::ChangeMeasured { .. } => "ChangeMeasured",
@@ -583,6 +619,7 @@ mod tests {
                 review_session: None,
                 diff_hash: Some("0123456789abcdef".into()),
                 usage: Some(Usage::default()),
+                criteria: Vec::new(),
             },
             Event::ChangeMeasured {
                 diff_hash: Some("fedcba9876543210".into()),

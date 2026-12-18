@@ -22,7 +22,7 @@ pub use package::{
 };
 
 pub use context::{INSTRUCTIONS, handoff, prompt, severity_name};
-pub use review::{Outcome, Report, Review};
+pub use review::{CriterionAnswer, Outcome, Report, Review, UNANSWERED};
 pub use tools::{MelbaTool, MelbaToolKind, SessionTool, review_tools};
 
 use merlin_domain::melba::{Changed, RiskAssessment, RiskRules, classify};

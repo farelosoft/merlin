@@ -9,12 +9,15 @@
 use crate::ui::summary;
 use merlin_domain::melba::RiskAssessment;
 use merlin_domain::{
-    Decision, Finding, MicroUsd, PermissionClass, SessionId, ToolCallId, TurnState, Usage,
-    format_usd,
+    Decision, Finding, Location, MicroUsd, PermissionClass, SessionId, ToolCallId, TurnState,
+    Usage, format_usd,
 };
 use merlin_ports::Content;
 use merlin_protocol::wire::{EventFrame, Waiting};
-use merlin_protocol::{ContextParts, Event, FindingFlag, SessionRole, SpendScope, Verdict};
+use merlin_protocol::{
+    ContextParts, CriterionResult, CriterionStatus, Event, FindingFlag, SessionRole, SpendScope,
+    Verdict,
+};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +266,18 @@ pub struct ReviewDone {
     pub incomplete: bool,
     pub cost_micro_usd: Option<u64>,
     pub usage: Option<Usage>,
+    /// Cómo quedó cada criterio de aceptación (ADR-0023 §3).
+    pub criteria: Vec<CriterionResult>,
+}
+
+/// La respuesta de Melba a un criterio, con su evidencia.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    pub n: u32,
+    pub text: String,
+    pub status: CriterionStatus,
+    pub evidence: Option<Location>,
+    pub why: String,
 }
 
 /// La revisión en su sesión: qué revisa, con qué y lo que va encontrando.
@@ -277,6 +292,8 @@ pub struct ReviewReport {
     pub auto: bool,
     /// Por id; un hallazgo fusionado reemplaza al anterior.
     pub findings: Vec<Found>,
+    /// Por número; repetir un criterio reemplaza la respuesta.
+    pub criteria: Vec<Checked>,
     pub done: Option<ReviewDone>,
 }
 
@@ -964,9 +981,29 @@ impl Transcript {
                     model: model.map(|m| (m.used, m.note)),
                     auto,
                     findings: Vec::new(),
+                    criteria: Vec::new(),
                     done: None,
                 };
                 self.push_review(ReviewCard::Report(report));
+            }
+            Event::CriterionChecked {
+                n,
+                text,
+                status,
+                evidence,
+                why,
+            } => {
+                let c = Checked {
+                    n,
+                    text,
+                    status,
+                    evidence,
+                    why,
+                };
+                self.update_report(|r| match r.criteria.binary_search_by_key(&n, |c| c.n) {
+                    Ok(i) => r.criteria[i] = c,
+                    Err(i) => r.criteria.insert(i, c),
+                });
             }
             Event::MelbaFinding { id, finding, flags } => {
                 let found = Found {
@@ -992,6 +1029,7 @@ impl Transcript {
                 review_session,
                 diff_hash,
                 usage,
+                criteria,
             } => {
                 let done = ReviewDone {
                     verdict,
@@ -1004,6 +1042,7 @@ impl Transcript {
                     incomplete,
                     cost_micro_usd,
                     usage,
+                    criteria,
                 };
                 if self.header.melba {
                     self.update_report(|r| r.done = Some(done));

@@ -474,6 +474,7 @@ mod tests {
             review_session: None,
             diff_hash: None,
             usage: None,
+            criteria: Vec::new(),
         }
     }
 
