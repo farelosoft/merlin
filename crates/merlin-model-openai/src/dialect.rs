@@ -76,6 +76,8 @@ pub struct Dialect {
     pub deny_data_collection: bool,
     /// Solo los ids del catálogo con este final (`:free`); `None`, todos.
     pub catalog_suffix: Option<&'static str>,
+    /// Ruta del catálogo bajo `base_url`.
+    pub catalog_path: &'static str,
     /// Capacidades por familia de modelo.
     pub families: &'static [Family],
 }
@@ -133,6 +135,7 @@ pub const GENERIC: Dialect = Dialect {
     quota_resets_at_utc_midnight: false,
     deny_data_collection: false,
     catalog_suffix: None,
+    catalog_path: "/models",
     families: &[],
 };
 
@@ -176,6 +179,7 @@ pub const GROQ: Dialect = Dialect {
     quota_resets_at_utc_midnight: false,
     deny_data_collection: false,
     catalog_suffix: None,
+    catalog_path: "/models",
     families: &[
         // gpt-oss razona siempre y manda `reasoning` sin pedirlo; no admite
         // `reasoning_format`.
@@ -227,6 +231,7 @@ pub const CEREBRAS: Dialect = Dialect {
     quota_resets_at_utc_midnight: false,
     deny_data_collection: false,
     catalog_suffix: None,
+    catalog_path: "/models",
     families: &[
         Family {
             prefix: "gpt-oss",
@@ -267,6 +272,10 @@ pub const OPENROUTER: Dialect = Dialect {
     quota_resets_at_utc_midnight: true,
     deny_data_collection: true,
     catalog_suffix: Some(":free"),
+    // Filtrado por la privacidad de la cuenta (#200): sin los modelos cuyo
+    // único proveedor entrena con los prompts, que responden 404 «data
+    // policy». El general (`/models`) los lista igual.
+    catalog_path: "/models/user?limit=1000",
     families: &[
         Family {
             prefix: "google/gemma-4",
