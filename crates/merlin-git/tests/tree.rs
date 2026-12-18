@@ -332,3 +332,38 @@ fn dentro_del_sandbox() -> bool {
     }
     dentro
 }
+
+#[test]
+fn titulos_con_la_base_local_atrasada() {
+    if dentro_del_sandbox() {
+        return;
+    }
+    // #226: `main` local quedó atrás de `origin/main`; el rango del PR no
+    // debe incluir los commits ajenos que ya están en el remoto.
+    let d = repo();
+    let p = d.path();
+    identity(p);
+    std::fs::write(p.join("z.txt"), "z\n").expect("write");
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-q", "-m", "fix: ajeno (#224)"]);
+    git(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(p, &["reset", "-q", "--hard", "HEAD~1"]);
+    git(p, &["switch", "-q", "-c", "yo/feat/204-x", "origin/main"]);
+    let t = tree(p);
+    std::fs::write(p.join("b.txt"), "x\n").expect("write");
+    block_on(t.commit(&["b.txt".into()], "feat: propio (#204)", "")).expect("commit");
+    assert_eq!(
+        block_on(t.commit_titles("main")).expect("titulos"),
+        ["feat: propio (#204)"]
+    );
+    // Y al revés: `origin/main` sin traer y la local al día.
+    git(
+        p,
+        &["update-ref", "refs/heads/main", "refs/remotes/origin/main"],
+    );
+    git(p, &["update-ref", "refs/remotes/origin/main", "HEAD~2"]);
+    assert_eq!(
+        block_on(t.commit_titles("main")).expect("titulos"),
+        ["feat: propio (#204)"]
+    );
+}
