@@ -65,13 +65,16 @@ fn dos_clientes_ven_los_mismos_eventos_en_el_mismo_orden() {
 
 #[test]
 fn un_cliente_que_no_lee_recibe_lagged_y_no_frena_a_nadie() {
-    // Deltas de sobra para desbordar el socket y las colas del lento.
+    // Deltas de sobra para desbordar el socket y las colas del lento. La cola
+    // en vivo es holgada (#218): con 256, un runner cargado dejaba atrás
+    // también al rápido. El lento se desborda igual: 2.048 en la cola más lo
+    // que cabe en el socket (~2.600 en Linux) es menos que 12.000.
     let limits = Limits {
-        live_queue: 256,
+        live_queue: 2_048,
         out_queue: 8,
         ..Limits::default()
     };
-    let d = Daemon::start(6_000, limits);
+    let d = Daemon::start(12_000, limits);
     let mut rapido = d.client();
     let session = d.new_session(&mut rapido, None, None);
     let mut lento = d.client();

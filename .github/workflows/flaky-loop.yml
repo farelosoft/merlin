@@ -1,0 +1,25 @@
+name: flaky-loop (temporal, #203 #218)
+on:
+  push:
+    branches: [victorfrl/test/218-203-flaky-linux]
+permissions:
+  contents: read
+jobs:
+  loop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q bubblewrap
+      - run: |
+          # Ubuntu 24.04 restringe los user namespaces sin privilegios (AppArmor).
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: cargo test --release -p merlind --test fan_out --no-run && cargo test --release -p merlin-sandbox --test native --no-run
+      - name: 200 corridas de cada uno, con la suite entera en paralelo (carga real)
+        run: |
+          f=0; s=0
+          for i in $(seq 1 200); do
+            cargo test -q --release -p merlind --test fan_out >/tmp/fo.log 2>&1 || { f=$((f+1)); echo "fan_out falló en $i"; tail -30 /tmp/fo.log; }
+            cargo test -q --release -p merlin-sandbox --test native >/tmp/sb.log 2>&1 || { s=$((s+1)); echo "native falló en $i"; tail -40 /tmp/sb.log; }
+          done
+          echo "fan_out: $f fallos / 200 · native: $s fallos / 200"
+          [ $f -eq 0 ] && [ $s -eq 0 ]

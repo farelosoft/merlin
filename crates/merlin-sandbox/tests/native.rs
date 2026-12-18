@@ -295,9 +295,28 @@ fn descartar_el_futuro_mata_el_proceso() {
     drop(fut);
     let deadline = Instant::now() + Duration::from_secs(5);
     while alive(pid) {
-        assert!(Instant::now() < deadline, "el proceso sigue vivo");
+        assert!(
+            Instant::now() < deadline,
+            "el proceso sigue vivo:\n{}",
+            procesos()
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Para el mensaje del fallo (#203): quién queda y en qué estado.
+fn procesos() -> String {
+    std::process::Command::new("ps")
+        .args(["-eo", "pid,ppid,pgid,sid,stat,args"])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| l.contains("sleep") || l.contains("bwrap") || l.contains("PID"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
 
 fn wait_for_pid(path: &Path) -> i32 {
