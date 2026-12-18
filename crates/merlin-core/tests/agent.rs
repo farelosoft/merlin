@@ -1309,3 +1309,198 @@ fn un_cierre_respaldado_no_marca_nada() {
     block_on(agent.run_turn("x", &mut approver(true), &mut rec)).expect("turno");
     assert!(!kinds(&rec).contains(&"ClaimsUnbacked"));
 }
+
+// ── Fallos pasajeros del modelo (#258) ─────────────────────────────────
+
+fn unavailable() -> Result<ModelResponse, PortError> {
+    Err(PortError::Unavailable(
+        "gemini: This model is currently experiencing high demand".into(),
+    ))
+}
+
+fn retries(rec: &Recorder) -> Vec<String> {
+    rec.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ModelRetry { error, .. } => Some(error.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn switch_reason(rec: &Recorder) -> Option<String> {
+    rec.events.iter().find_map(|e| match e {
+        Event::ModelSwitched { reason, .. } => Some(reason.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn un_503_que_se_repite_pasa_al_respaldo_en_el_mismo_turno() {
+    let (h, agent, mut rec) = harness(
+        vec![unavailable(), unavailable(), unavailable()],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (_b, shared) = backup(vec![Ok(text("hecho"))]);
+    let mut agent = agent.with_fallback(vec![("gemini/flash-b".into(), shared)]);
+    let out = block_on(agent.run_turn("hola", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert_eq!(out.text, "hecho");
+    // Dos reintentos y al tercer 503 cambia: no gasta los cuatro.
+    assert_eq!(retries(&rec).len(), 2, "{:?}", retries(&rec));
+    assert_eq!(h.model.requests().len(), 3);
+    assert_eq!(
+        switches(&rec),
+        [("scripted/m".into(), "gemini/flash-b".into())]
+    );
+    let reason = switch_reason(&rec).unwrap_or_default();
+    assert!(
+        reason.contains("no responde") && reason.contains("high demand"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn sin_respaldo_el_503_usa_todos_los_reintentos() {
+    let (_h, mut agent, mut rec) = harness(
+        vec![
+            unavailable(),
+            unavailable(),
+            unavailable(),
+            unavailable(),
+            unavailable(),
+        ],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("hola", &mut approver(true), &mut rec)).expect("turno");
+    assert!(matches!(out.state, TurnState::Failed(_)), "{:?}", out.state);
+    assert_eq!(retries(&rec).len(), 4);
+    assert!(switches(&rec).is_empty());
+}
+
+#[test]
+fn una_llamada_sin_respuesta_se_corta_y_se_reintenta() {
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(text("ok"))],
+        PermissionPolicy::default(),
+        AgentConfig {
+            stall_ms: 90_000,
+            ..AgentConfig::default()
+        },
+        |_| vec![],
+    );
+    h.model.hang.store(1, Ordering::Relaxed);
+    let out = block_on(agent.run_turn("hola", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert_eq!(out.text, "ok");
+    assert_eq!(
+        retries(&rec),
+        ["scripted/m: sin respuesta del modelo en 90 s"]
+    );
+    assert!(h.clock.slept().contains(&90_000), "{:?}", h.clock.slept());
+}
+
+#[test]
+fn un_modelo_trabado_pasa_al_respaldo_y_el_turno_siguiente_sigue_con_el() {
+    let (h, agent, mut rec) = harness(
+        vec![],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    h.model.hang.store(3, Ordering::Relaxed);
+    let (b, shared) = backup(vec![Ok(text("hecho")), Ok(text("otra vez"))]);
+    let mut agent = agent.with_fallback(vec![("gemini/flash-b".into(), shared)]);
+    let out = block_on(agent.run_turn("hola", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    let reason = switch_reason(&rec).unwrap_or_default();
+    assert!(
+        reason.contains("sin respuesta del modelo en 90 s"),
+        "{reason}"
+    );
+    // Reintentar en la misma sesión: el trabado queda de lado unos minutos.
+    let out = block_on(agent.run_turn("sigue", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.text, "otra vez");
+    assert_eq!(agent.active_model(), "gemini/flash-b");
+    assert_eq!(b.requests().len(), 2);
+}
+
+/// Da un evento, se queda un rato sin terminar y después responde: un
+/// modelo lento pero vivo.
+struct Slow(AtomicUsize);
+
+impl merlin_ports::ModelPort for Slow {
+    fn provider(&self) -> &str {
+        "lento"
+    }
+    fn capabilities(&self, _: &str) -> merlin_ports::Capabilities {
+        ScriptedModel::default().capabilities("m")
+    }
+    async fn complete<S: ModelSink>(
+        &self,
+        _: &merlin_ports::ModelRequest,
+        sink: &mut S,
+    ) -> Result<ModelResponse, PortError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        sink.on_event(merlin_ports::ModelEvent::ThinkingDelta("pensando"));
+        // Varias vueltas pendientes: el corte ya tuvo ocasión de saltar.
+        let mut polls = 0;
+        std::future::poll_fn(|cx| {
+            polls += 1;
+            if polls > 5 {
+                return std::task::Poll::Ready(());
+            }
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        })
+        .await;
+        Ok(text("al fin"))
+    }
+}
+
+#[test]
+fn un_modelo_lento_que_ya_respondio_algo_no_se_corta() {
+    let calls = Arc::new(Slow(AtomicUsize::new(0)));
+    struct Shared(Arc<Slow>);
+    impl merlin_ports::ModelPort for Shared {
+        fn provider(&self) -> &str {
+            self.0.provider()
+        }
+        fn capabilities(&self, m: &str) -> merlin_ports::Capabilities {
+            self.0.capabilities(m)
+        }
+        async fn complete<S: ModelSink>(
+            &self,
+            req: &merlin_ports::ModelRequest,
+            sink: &mut S,
+        ) -> Result<ModelResponse, PortError> {
+            self.0.complete(req, sink).await
+        }
+    }
+    let mut rec = Recorder::default();
+    let mut agent = block_on(Agent::start(
+        AgentDeps {
+            model: Shared(Arc::clone(&calls)),
+            tools: Vec::<FakeTool>::new(),
+            store: Arc::new(MemEventStore::default()),
+            clock: SharedClock(Arc::new(StepClock::new(1_000, 1))),
+        },
+        SessionId::from_u128(9),
+        std::env::temp_dir(),
+        PermissionPolicy::default(),
+        AgentConfig {
+            model: "m".into(),
+            ..AgentConfig::default()
+        },
+        &mut rec,
+    ))
+    .expect("start");
+    let out = block_on(agent.run_turn("hola", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.text, "al fin");
+    assert_eq!(calls.0.load(Ordering::Relaxed), 1);
+    assert!(retries(&rec).is_empty());
+}

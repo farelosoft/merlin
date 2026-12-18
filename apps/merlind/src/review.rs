@@ -253,6 +253,7 @@ async fn launch<B: Backend>(
     let project = crate::project::register(state, &workspace).await;
     let agent = AgentConfig {
         work_window: window,
+        stall_ms: crate::session::stall_ms(state).await,
         model: merlin_models::bare(&model).to_owned(),
         project,
         instructions: Some(INSTRUCTIONS.to_owned()),

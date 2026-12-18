@@ -65,6 +65,9 @@ pub struct ScriptedModel {
     script: Mutex<VecDeque<Result<ModelResponse, PortError>>>,
     requests: Mutex<Vec<ModelRequest>>,
     pub caps: Option<Capabilities>,
+    /// Las primeras `hang` llamadas no responden nunca (un proveedor
+    /// trabado): sirven para probar el corte por falta de respuesta.
+    pub hang: std::sync::atomic::AtomicU32,
 }
 
 impl ScriptedModel {
@@ -102,6 +105,17 @@ impl ModelPort for ScriptedModel {
         sink: &mut S,
     ) -> Result<ModelResponse, PortError> {
         lock(&self.requests)?.push(req.clone());
+        let hung = self
+            .hang
+            .try_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |n| n.checked_sub(1),
+            )
+            .is_ok();
+        if hung {
+            std::future::pending::<()>().await;
+        }
         let next = lock(&self.script)?
             .pop_front()
             .ok_or_else(|| PortError::Other("guion agotado".into()))?;
