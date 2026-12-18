@@ -34,7 +34,9 @@ pub use error::DomainError;
 pub use finding::{Finding, FindingError, Location, Severity};
 pub use git_template::{Enforce, GitProfile, slugify};
 pub use ids::{SessionId, ToolCallId, TurnId};
-pub use permission::{Decision, PathPattern, PermissionClass, PermissionPolicy, Rule, ToolRequest};
+pub use permission::{
+    Decision, HUMAN_ONLY, PathPattern, PermissionClass, PermissionPolicy, Rule, ToolRequest,
+};
 pub use project::{Project, project_name};
 pub use redact::redact;
 pub use session::Session;

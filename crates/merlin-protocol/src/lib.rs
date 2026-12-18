@@ -394,6 +394,11 @@ pub enum Event {
         /// ms Unix.
         at: u64,
     },
+    /// El humano saltó el refinamiento de la HU (ADR-0023 §0): valen los
+    /// criterios del issue tal como están.
+    CriteriaSkipped {
+        reason: String,
+    },
     /// El harness dejó la carpeta en la rama del issue: la creó desde
     /// `base` o, con `existed`, cambió a la que ya había.
     BranchCreated {
@@ -479,6 +484,7 @@ impl Event {
             Event::SpendWarning { .. } => "SpendWarning",
             Event::IssueLoaded { .. } => "IssueLoaded",
             Event::CriteriaAgreed { .. } => "CriteriaAgreed",
+            Event::CriteriaSkipped { .. } => "CriteriaSkipped",
             Event::BranchCreated { .. } => "BranchCreated",
             Event::Committed { .. } => "Committed",
             Event::Pushed { .. } => "Pushed",

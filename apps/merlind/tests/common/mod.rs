@@ -115,12 +115,30 @@ pub struct GatedBackend {
     host: Arc<FakeCodeHost>,
 }
 
-/// El cuerpo del issue #7: con un criterio de aceptación (ADR-0023).
-pub const ISSUE_BODY: &str =
-    "Como persona quiero exportar.\n\n## Criterios de aceptación\n- [ ] Exporta a CSV.\n";
+/// El cuerpo del issue #7: una HU refinada con un criterio (ADR-0023), así
+/// la sesión entra directo a construir.
+pub fn issue_body() -> String {
+    let crit = vec!["Exporta a CSV.".to_owned()];
+    merlin_domain::refine::body(
+        "Como persona quiero exportar.",
+        &merlin_domain::refine::Agreement {
+            criteria: &crit,
+            scope: "",
+            decisions: &[],
+            by: "fabio",
+            date: "2026-12-18",
+        },
+    )
+    .0
+}
+
+/// Issue sin refinar: la sesión empieza en Definir.
+pub const SIN_REFINAR: u64 = 8;
 
 /// Con este mensaje, el modelo falso publica con `pr.open`.
 pub const PUBLICA: &str = "PUBLICA";
+/// Con este mensaje, el modelo falso propone criterios (`criteria.propose`).
+pub const PROPONE: &str = "PROPONE";
 
 /// Cuerpo de PR que cumple la plantilla por defecto para el issue #7.
 const PR_BODY: &str = "Closes #7\n\n## Qué cambia\nExporta.\n\n## Criterios de aceptación → tests\n- x\n\n## Validación\n- check\n";
@@ -200,6 +218,23 @@ impl CodeHost for SharedHost {
     }
 }
 
+impl merlin_ports::IssueTracker for SharedHost {
+    async fn issue(&self, repo: &RepoRef, number: u64) -> Result<Issue, PortError> {
+        self.0.issue(repo, number).await
+    }
+    async fn update_issue(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        update: &merlin_ports::IssueUpdate,
+    ) -> Result<(), PortError> {
+        self.0.update_issue(repo, number, update).await
+    }
+    async fn set_status(&self, repo: &RepoRef, number: u64, status: &str) -> Result<(), PortError> {
+        self.0.set_status(repo, number, status).await
+    }
+}
+
 impl CiProvider for SharedHost {
     async fn checks(&self, repo: &RepoRef, sha: &str) -> Result<Vec<CheckRun>, PortError> {
         self.0.checks(repo, sha).await
@@ -251,10 +286,21 @@ impl Backend for GatedBackend {
             Issue {
                 number: ISSUE,
                 title: "HU: exportar a CSV".into(),
-                body: ISSUE_BODY.into(),
-                labels: Vec::new(),
+                body: issue_body(),
+                labels: vec![merlin_domain::refine::LABEL.into()],
                 open: true,
                 url: "https://github.com/farelosoft/merlin/issues/7".into(),
+            },
+        );
+        issues.issues.lock().expect("lock").insert(
+            SIN_REFINAR,
+            Issue {
+                number: SIN_REFINAR,
+                title: "HU: importar".into(),
+                body: "Como persona quiero importar.\n\n## Criterios\n- [ ] Importa.\n".into(),
+                labels: Vec::new(),
+                open: true,
+                url: "https://github.com/farelosoft/merlin/issues/8".into(),
             },
         );
         *self.tree.dirty.lock().expect("lock") = if workspace.join("sucio.txt").exists() {
@@ -580,6 +626,15 @@ fn tool_step(req: &ModelRequest) -> Option<ModelResponse> {
                     "type": "feat", "scope": "csv", "summary": "exportar a CSV", "body": PR_BODY
                 })
                 .to_string(),
+                signature: None,
+            },
+            StopReason::ToolUse,
+        )),
+        Content::Text { text, .. } if text == PROPONE => Some((
+            Content::ToolUse {
+                id: "c1".into(),
+                name: "criteria.propose".into(),
+                input_json: r#"{"criteria":["Importa un CSV."],"scope":"solo CSV"}"#.into(),
                 signature: None,
             },
             StopReason::ToolUse,

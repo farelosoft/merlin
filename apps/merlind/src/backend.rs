@@ -35,7 +35,7 @@ pub trait Backend: Send + Sync + 'static {
     type Issues: IssueTracker + 'static;
     type Tree: WorkingTree + 'static;
     /// Dónde se publica (`pr.open`).
-    type Host: CodeHost + CiProvider + 'static;
+    type Host: CodeHost + CiProvider + IssueTracker + 'static;
 
     /// Modelo cuando `NewSession` no trae uno.
     fn default_model(&self) -> String;

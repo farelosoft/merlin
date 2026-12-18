@@ -103,6 +103,15 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
         None => opts.prompt.clone(),
     };
 
+    // Una HU sin refinar empieza en Definir (ADR-0023 §0).
+    if let (Some(s), Some(f)) = (&start, &flow)
+        && s.defining()
+    {
+        f.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .define();
+    }
+    let mut approver = TerminalApprover::new(opts.yes, flow.clone());
     let mut term = Terminal::with_flow(flow);
     let mut agent = pollster::block_on(Agent::start(
         AgentDeps {
@@ -126,11 +135,7 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
     for ev in start.iter().flat_map(merlin_core::IssueStart::events) {
         pollster::block_on(agent.record(ev, &mut term))?;
     }
-    let outcome = pollster::block_on(agent.run_turn(
-        &prompt,
-        &mut TerminalApprover { yes: opts.yes },
-        &mut term,
-    ))?;
+    let outcome = pollster::block_on(agent.run_turn(&prompt, &mut approver, &mut term))?;
     let _ = writeln!(
         std::io::stderr().lock(),
         "  sesión {} guardada en {}",

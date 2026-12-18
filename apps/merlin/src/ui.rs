@@ -68,6 +68,11 @@ impl Observer for Terminal {
     }
 
     fn on_stored(&mut self, ev: &Event, _: merlin_core::Stored<'_>) {
+        if let Some(f) = &self.flow {
+            f.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .observe(ev);
+        }
         match ev {
             Event::ModelResponded { .. } => {
                 self.end_line();
@@ -189,10 +194,115 @@ fn clip(s: &str) -> String {
 #[derive(Debug)]
 pub struct TerminalApprover {
     pub yes: bool,
+    /// El flujo de la sesión: saltar el refinamiento lo cambia.
+    pub flow: Option<merlin_flow::SharedFlow>,
+    /// La nota de la última respuesta, para el modelo.
+    pub note: Option<String>,
+}
+
+impl TerminalApprover {
+    pub fn new(yes: bool, flow: Option<merlin_flow::SharedFlow>) -> Self {
+        Self {
+            yes,
+            flow,
+            note: None,
+        }
+    }
+
+    /// `criteria.propose` (ADR-0023 §0): la propuesta y aprobar, corregir o
+    /// saltar. `--yes` no cuenta: los criterios los aprueba alguien.
+    fn criteria(&mut self, args_json: &str) -> bool {
+        let mut err = std::io::stderr().lock();
+        let _ = writeln!(err, "{}", proposal(args_json));
+        if !std::io::stdin().is_terminal() {
+            let _ = writeln!(
+                err,
+                "  ✗ sin terminal para aprobar los criterios: quedan sin aprobar"
+            );
+            self.note = Some(
+                "no hay nadie para aprobar los criterios: termina el turno y espera a la persona"
+                    .into(),
+            );
+            return false;
+        }
+        loop {
+            let _ = write!(err, "¿[a]probar, [c]orregir o [s]altar el refinamiento? ");
+            let _ = err.flush();
+            let answer = read_line().unwrap_or_default().to_lowercase();
+            match answer.as_str() {
+                "a" | "aprobar" => return true,
+                "c" | "corregir" => {
+                    let _ = write!(err, "Qué cambiar (le llega al agente): ");
+                    let _ = err.flush();
+                    self.note = read_line().filter(|t| !t.is_empty());
+                    return false;
+                }
+                "s" | "saltar" => {
+                    let _ = write!(err, "Motivo para saltarlo: ");
+                    let _ = err.flush();
+                    let reason = read_line()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| "sin motivo".into());
+                    if let Some(f) = &self.flow {
+                        f.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .skip(reason.clone());
+                    }
+                    self.note = Some(format!(
+                        "la persona saltó el refinamiento ({reason}): valen los criterios del issue tal como están y ya puedes construir"
+                    ));
+                    return false;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn read_line() -> Option<String> {
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).ok()?;
+    Some(line.trim().to_owned())
+}
+
+/// La propuesta de criterios, para leerla en la terminal.
+pub fn proposal(args_json: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(args_json).unwrap_or_default();
+    let list = |k: &str| -> Vec<String> {
+        v[k].as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut out = String::from("  ◇ El agente propone estos criterios de aceptación:");
+    for (i, c) in list("criteria").iter().enumerate() {
+        out.push_str(&format!("\n    C{}. {c}", i + 1));
+    }
+    if let Some(s) = v["scope"].as_str().filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!("\n    Alcance: {s}"));
+    }
+    for d in list("decisions") {
+        out.push_str(&format!("\n    Decisión: {d}"));
+    }
+    for q in list("questions") {
+        out.push_str(&format!("\n    Pregunta: {q}"));
+    }
+    out
 }
 
 impl Approver for TerminalApprover {
+    fn note(&mut self) -> Option<String> {
+        self.note.take()
+    }
+
     async fn approve(&mut self, req: &ApprovalRequest<'_>) -> bool {
+        self.note = None;
+        if merlin_domain::HUMAN_ONLY.contains(&req.tool) {
+            return self.criteria(req.args_json);
+        }
         if self.yes && req.class == PermissionClass::Write {
             return true;
         }
@@ -267,6 +377,17 @@ impl Approver for TerminalApprover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_propuesta_en_la_terminal() {
+        let p = proposal(
+            r#"{"criteria":["Exporta.","Con encabezados."],"scope":"solo CSV","decisions":["UTF-8"],"questions":["¿Coma?"]}"#,
+        );
+        assert_eq!(
+            p,
+            "  ◇ El agente propone estos criterios de aceptación:\n    C1. Exporta.\n    C2. Con encabezados.\n    Alcance: solo CSV\n    Decisión: UTF-8\n    Pregunta: ¿Coma?"
+        );
+    }
 
     #[test]
     fn resumen_muestra_el_comando_de_shell_o_las_rutas() {

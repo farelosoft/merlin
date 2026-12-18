@@ -51,10 +51,32 @@ pub struct IssueStart {
     pub untracked: Vec<String>,
 }
 
+/// Lo que pide el primer mensaje de una HU sin refinar (ADR-0023 §0).
+pub const DEFINE: &str = "Antes de construir, acordemos los criterios (fase Definir: por ahora solo puedes leer). Lee la HU, su padre y el ADR/HLD que enlaza; contrasta lo que pide con el código. Después hazle a la persona preguntas concretas, cada una con tu propuesta, y llama a criteria.propose con criterios medibles (verificables con evidencia en el cambio), el alcance y las decisiones. Si la persona corrige, ajusta y vuelve a proponer. Cuando apruebe, se habilita escribir.";
+
 impl IssueStart {
-    /// `IssueLoaded` y `BranchCreated`, en ese orden.
-    pub fn events(&self) -> [Event; 2] {
-        [
+    /// La marca de la HU si ya está refinada: marca válida y etiqueta
+    /// `refinada` (ADR-0023 §0). Entonces no pasa por Definir.
+    pub fn refined(&self) -> Option<merlin_domain::refine::Mark> {
+        let labeled = self
+            .issue
+            .labels
+            .iter()
+            .any(|l| l == merlin_domain::refine::LABEL);
+        labeled
+            .then(|| merlin_domain::refine::agreed(&self.issue.body))
+            .flatten()
+    }
+
+    /// Empieza en Definir: la HU no está refinada.
+    pub fn defining(&self) -> bool {
+        self.refined().is_none()
+    }
+
+    /// `IssueLoaded`, `BranchCreated` y, si la HU ya está refinada,
+    /// `CriteriaAgreed` con quién y cuándo aprobó (de su marca).
+    pub fn events(&self) -> Vec<Event> {
+        let mut out = vec![
             Event::IssueLoaded {
                 repo: format!("{}/{}", self.repo.owner, self.repo.name),
                 number: self.issue.number,
@@ -67,7 +89,17 @@ impl IssueStart {
                 base: self.branch.base.clone(),
                 existed: self.branch.existed,
             },
-        ]
+        ];
+        if let Some(mark) = self.refined() {
+            out.push(Event::CriteriaAgreed {
+                criteria: merlin_domain::refine::agreed_texts(&self.issue.body),
+                scope: String::new(),
+                decisions: Vec::new(),
+                approved_by: mark.by,
+                at: merlin_domain::refine::ms_of(&mark.date).unwrap_or(0),
+            });
+        }
+        out
     }
 
     /// El primer mensaje: el issue tal cual, con dónde se trabaja.
@@ -107,6 +139,10 @@ impl IssueStart {
                 "\n\nAviso: hay archivos sin seguimiento que no son del issue: {}{more}. No los incluyas en los commits.",
                 shown.join(", ")
             ));
+        }
+        if self.defining() {
+            out.push_str("\n\n");
+            out.push_str(DEFINE);
         }
         out
     }
@@ -260,6 +296,53 @@ mod tests {
         // El cuerpo va como dato (ADR-0023 §1): de ahí salen los criterios.
         let evs = s.events();
         assert_eq!(merlin_protocol::criteria_of(&evs).len(), 1);
+        // Sin refinar: empieza en Definir y el mensaje lo pide (ADR-0023 §0).
+        assert!(s.defining());
+        assert!(p.ends_with(DEFINE), "{p}");
+    }
+
+    #[test]
+    fn una_hu_refinada_entra_directo_con_quien_y_cuando_aprobo() {
+        use merlin_domain::refine::{Agreement, body};
+        let crit = vec!["Exporta a CSV.".to_owned(), "Con encabezados.".to_owned()];
+        let (refined, _) = body(
+            "Como persona…",
+            &Agreement {
+                criteria: &crit,
+                scope: "",
+                decisions: &[],
+                by: "fabio",
+                date: "2026-12-18",
+            },
+        );
+        let mut i = issue(243, "HU: refinar", &["refinada"]);
+        i.body = refined;
+        let start = |i: &Issue| {
+            block_on(start_from_issue(
+                &FakeTree::default(),
+                &issues(std::slice::from_ref(i)),
+                &GitProfile::default(),
+                "yo",
+                None,
+                243,
+            ))
+            .expect("start")
+        };
+        let s = start(&i);
+        assert!(!s.defining());
+        assert!(!s.prompt().contains(DEFINE));
+        let evs = s.events();
+        assert!(
+            matches!(evs.last(), Some(Event::CriteriaAgreed { criteria, approved_by, at, .. })
+            if *criteria == crit && approved_by == "fabio" && *at == 1_797_552_000_000)
+        );
+        // Sin la etiqueta, o con los criterios editados a mano, no cuenta.
+        let mut sin_etiqueta = i.clone();
+        sin_etiqueta.labels.clear();
+        assert!(start(&sin_etiqueta).defining());
+        let mut editada = i.clone();
+        editada.body = editada.body.replace("Exporta a CSV.", "Exporta a TSV.");
+        assert!(start(&editada).defining());
     }
 
     #[test]

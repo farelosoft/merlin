@@ -193,6 +193,15 @@ async fn command<B: Backend>(
             .resolve(session, call, false, note)
             .err()
             .map(|e| error(&e)),
+        ClientMsg::SkipCriteria {
+            session,
+            call,
+            reason,
+        } => state
+            .sessions
+            .skip_criteria(session, call, &reason)
+            .err()
+            .map(|e| error(&e)),
         ClientMsg::Cancel { session } => state.sessions.cancel(session).err().map(|e| error(&e)),
         ClientMsg::ResolvePause { session, extend } => state
             .sessions
