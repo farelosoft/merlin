@@ -64,7 +64,11 @@ pub fn session_ids(rows: &[Row<'_>]) -> Vec<SessionId> {
 pub fn tag(s: &SessionInfo, th: &Theme) -> (&'static str, &'static str, Style) {
     let soft = |r: Role| th.tint(r).patch(th.text(r));
     if !s.live {
-        return ("quieta", "sin agente: escribe para seguir", th.muted());
+        return (
+            "quieta",
+            "solo lectura: para seguir, abre una nueva",
+            th.muted(),
+        );
     }
     if s.paused {
         return ("pausada", "decide si amplía o termina", th.fill(Role::You));
@@ -342,7 +346,7 @@ mod tests {
         s.paused = true;
         assert_eq!(tag(&s, &th).0, "pausada");
         s.live = false;
-        assert_eq!(tag(&s, &th).1, "sin agente: escribe para seguir");
+        assert_eq!(tag(&s, &th).1, "solo lectura: para seguir, abre una nueva");
     }
 
     #[test]

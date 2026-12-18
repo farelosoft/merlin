@@ -348,7 +348,7 @@ menos 100×30, Manolo acompaña arriba a la derecha:
 - **Cada proyecto** con su carpeta y su rama de git, y sus sesiones (la más
   reciente arriba) con una etiqueta: `trabajando`, `te espera`, `pausada`,
   `en fila` o `quieta`. Una sesión de antes de reiniciar el daemon queda
-  `quieta` y atenuada: se puede ver, no continuar.
+  `quieta` y atenuada, con «solo lectura»: se puede ver, no continuar.
 - `›` marca la sesión que estás viendo.
 - `↑` / `↓` eligen y `Enter` abre esa sesión: ves su historia y lo que llega
   en vivo, y puedes aprobar, cancelar o escribirle. Lo que tenías escrito en

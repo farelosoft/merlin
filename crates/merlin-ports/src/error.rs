@@ -14,7 +14,7 @@ pub enum PortError {
     /// prueba): reintentar en el mismo proveedor no sirve. `until_ms` es el
     /// instante (ms desde la época Unix) en que vuelve, si se sabe. Es la
     /// señal del respaldo entre proveedores (ADR-0020 §3).
-    #[error("cuota agotada{}", quota_until(*until_ms))]
+    #[error("cuota agotada")]
     QuotaExhausted { until_ms: Option<u64> },
     /// Credenciales ausentes, vencidas o sin permiso. No se reintenta.
     #[error("sin autorización: {0}")]
@@ -36,13 +36,6 @@ pub enum PortError {
     Cancelled,
     #[error("{0}")]
     Other(String),
-}
-
-fn quota_until(until_ms: Option<u64>) -> String {
-    match until_ms {
-        Some(ms) => format!(" hasta {} s (Unix)", ms / 1000),
-        None => String::new(),
-    }
 }
 
 impl PortError {
