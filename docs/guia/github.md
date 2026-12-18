@@ -25,7 +25,8 @@ merlin github forget       # borra el token del llavero
    | --- | --- | --- |
    | Contents | lectura y escritura | Push de la rama |
    | Pull requests | lectura y escritura | Abrir y buscar el PR |
-   | Issues | lectura | Empezar una sesión desde un issue |
+   | Issues | lectura y escritura | Empezar una sesión desde un issue; dejar una HU refinada |
+   | Projects | lectura y escritura | Pasar una HU refinada a *Lista* (opcional) |
    | Actions | lectura y escritura | Leer el log de un check fallido y volver a correrlo |
    | Metadata | lectura | Obligatorio en GitHub |
 
@@ -89,6 +90,37 @@ El `{type}` de la rama sale de las etiquetas del issue (`bug` → `fix`,
 
 En la sesión quedan dos eventos: `IssueLoaded` (qué issue) y `BranchCreated`
 (qué rama y desde dónde).
+
+## Dejar HU refinadas: `merlin github refine`
+
+Una HU **refinada** (ADR-0023) tiene los criterios que aprobaste escritos en
+el issue, una marca con quién y cuándo los aprobó, la etiqueta `refinada` y
+el estado *Lista* en el Project. Un agente autónomo solo toma HU así.
+
+Con los criterios de un lote ya acordados, `merlin github refine lote.json`
+deja cada HU refinada sin que el modelo vea ni escriba el cuerpo:
+
+```json
+{
+  "por": "fabio",
+  "hu": {
+    "244": {
+      "criterios": ["IssueTracker gana update_issue…", "…"],
+      "decisiones": ["El hash se calcula sobre la sección normalizada."],
+      "alcance": "solo el harness; la tool es de #243"
+    }
+  }
+}
+```
+
+- Cada criterio queda como `- [ ] C1. …` bajo `## Criterios de aceptación`;
+  el texto que había queda al final en un `<details>`. Refinar otra vez no
+  lo anida.
+- Si editas a mano la sección de criterios, la marca deja de valer y la HU
+  vuelve a contar como sin refinar; editar el resto del cuerpo no la toca.
+- `--dry-run` muestra los cuerpos y no sube nada.
+- Si falta un permiso o la HU no está en el Project, lo dice por HU y sale
+  con error; lo que sí se pudo hacer queda hecho.
 
 ## Publicar: `pr.open`
 

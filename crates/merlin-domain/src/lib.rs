@@ -22,6 +22,7 @@ pub mod melba;
 mod permission;
 mod project;
 pub mod redact;
+pub mod refine;
 mod session;
 pub mod settings;
 mod tool_call;

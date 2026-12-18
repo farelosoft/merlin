@@ -166,3 +166,71 @@ impl ApiError {
         }
     }
 }
+
+/// Respuesta de GraphQL.
+#[derive(Debug, Deserialize)]
+pub struct GraphQl<T> {
+    pub data: Option<T>,
+    #[serde(default)]
+    pub errors: Vec<GraphQlError>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GraphQlError {
+    pub message: String,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+}
+
+/// Los tableros donde está el issue, con su campo «Status».
+pub const ITEMS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){projectItems(first:20){nodes{id project{id field(name:\"Status\"){... on ProjectV2SingleSelectField{id options{id name}}}}}}}}}";
+
+/// Cambia el estado de un item de un tablero.
+pub const SET_STATUS: &str = "mutation($project:ID!,$item:ID!,$field:ID!,$option:String!){updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){projectV2Item{id}}}";
+
+#[derive(Debug, Deserialize)]
+pub struct ItemsData {
+    pub repository: Option<ItemsRepo>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ItemsRepo {
+    pub issue: Option<ItemsIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ItemsIssue {
+    #[serde(rename = "projectItems")]
+    pub project_items: Nodes<ProjectItem>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Nodes<T> {
+    #[serde(default = "Vec::new")]
+    pub nodes: Vec<Option<T>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProjectItem {
+    pub id: String,
+    pub project: ItemProject,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ItemProject {
+    pub id: String,
+    /// `None` si el tablero no tiene un campo «Status» de opciones.
+    pub field: Option<StatusField>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StatusField {
+    pub id: String,
+    pub options: Vec<StatusOption>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StatusOption {
+    pub id: String,
+    pub name: String,
+}

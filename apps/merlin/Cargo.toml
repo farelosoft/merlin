@@ -31,6 +31,7 @@ merlin-git.workspace = true
 merlin-flow.workspace = true
 anyhow.workspace = true
 pollster.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 ratatui.workspace = true
 unicode-width.workspace = true

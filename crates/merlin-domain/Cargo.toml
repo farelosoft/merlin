@@ -8,6 +8,7 @@ description = "Núcleo de dominio de merlin: tipos y reglas puras, sin I/O."
 
 [dependencies]
 serde.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 ulid.workspace = true
 

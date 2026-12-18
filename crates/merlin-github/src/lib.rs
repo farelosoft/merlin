@@ -1,5 +1,6 @@
 //! `merlin-github`: el adaptador de GitHub (ADR-0021). Implementa
-//! [`CodeHost`], [`CiProvider`] e [`IssueTracker`] sobre la API REST v3.
+//! [`CodeHost`], [`CiProvider`] e [`IssueTracker`] sobre la API REST v3; el
+//! estado en un Project (v2) solo existe en GraphQL ([`IssueTracker::set_status`]).
 //!
 //! - El token solo lo lee el harness ([`token`]); el modelo nunca lo ve.
 //! - El push no va por la API: lo hace `git` con el token solo en su entorno
@@ -16,8 +17,8 @@ pub mod token;
 
 use http::{Http, Overflow, Request, Response, UreqHttp};
 use merlin_ports::{
-    CheckRun, CiProvider, CodeHost, Issue, IssueTracker, NewPullRequest, PortError, PullRequest,
-    RepoRef,
+    CheckRun, CiProvider, CodeHost, Issue, IssueTracker, IssueUpdate, NewPullRequest, PortError,
+    PullRequest, RepoRef,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -94,6 +95,34 @@ impl<H: Http> GitHub<H> {
         let resp = self.send(Request::get(path.clone())).await?;
         ok(&path, &resp)?;
         decode(&path, &resp.body)
+    }
+
+    /// Una consulta GraphQL. Los errores vienen con `200` y una lista
+    /// `errors`: se pasan al puerto por su `type`.
+    async fn graphql<T: serde::de::DeserializeOwned>(
+        &self,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> Result<T, PortError> {
+        const PATH: &str = "/graphql";
+        let json =
+            serde_json::to_vec(&serde_json::json!({ "query": query, "variables": variables }))
+                .map_err(|e| PortError::Other(format!("github: {e}")))?;
+        let resp = self.send(Request::post(PATH, json)).await?;
+        ok(PATH, &resp)?;
+        let r: api::GraphQl<T> = decode(PATH, &resp.body)?;
+        if let Some(e) = r.errors.into_iter().next() {
+            let msg = merlin_domain::redact(&e.message).into_owned();
+            return Err(match e.kind.as_deref() {
+                Some("NOT_FOUND") => PortError::NotFound(format!("github: {msg}")),
+                Some("FORBIDDEN" | "INSUFFICIENT_SCOPES") => {
+                    PortError::Unauthorized(format!("github: {msg}"))
+                }
+                _ => PortError::Invalid(format!("github: {msg}")),
+            });
+        }
+        r.data
+            .ok_or_else(|| PortError::Other("github: GraphQL sin datos ni errores".into()))
     }
 
     /// A quién pertenece el token.
@@ -255,6 +284,71 @@ impl<H: Http> IssueTracker for GitHub<H> {
             )));
         }
         Ok(issue.into())
+    }
+
+    async fn update_issue(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        update: &IssueUpdate,
+    ) -> Result<(), PortError> {
+        let path = format!("{}/issues/{number}", repo_path(repo));
+        if let Some(body) = &update.body {
+            let json = serde_json::to_vec(&serde_json::json!({ "body": body }))
+                .map_err(|e| PortError::Other(format!("github: {e}")))?;
+            let resp = self.send(Request::patch(path.clone(), json)).await?;
+            ok(&path, &resp)?;
+        }
+        if !update.add_labels.is_empty() {
+            // `POST …/labels` suma; no reemplaza las que tiene.
+            let path = format!("{path}/labels");
+            let json = serde_json::to_vec(&serde_json::json!({ "labels": update.add_labels }))
+                .map_err(|e| PortError::Other(format!("github: {e}")))?;
+            let resp = self.send(Request::post(path.clone(), json)).await?;
+            ok(&path, &resp)?;
+        }
+        Ok(())
+    }
+
+    async fn set_status(&self, repo: &RepoRef, number: u64, status: &str) -> Result<(), PortError> {
+        let found: api::ItemsData = self
+            .graphql(
+                api::ITEMS_QUERY,
+                serde_json::json!({
+                    "owner": repo.owner, "name": repo.name,
+                    "number": number,
+                }),
+            )
+            .await?;
+        let issue = found
+            .repository
+            .and_then(|r| r.issue)
+            .ok_or_else(|| PortError::NotFound(format!("issue #{number}")))?;
+        let mut moved = 0;
+        for item in issue.project_items.nodes.into_iter().flatten() {
+            let Some(field) = item.project.field else {
+                continue;
+            };
+            let Some(option) = field.options.iter().find(|o| o.name == status) else {
+                continue;
+            };
+            let _: serde_json::Value = self
+                .graphql(
+                    api::SET_STATUS,
+                    serde_json::json!({
+                        "project": item.project.id, "item": item.id,
+                        "field": field.id, "option": option.id,
+                    }),
+                )
+                .await?;
+            moved += 1;
+        }
+        if moved == 0 {
+            return Err(PortError::NotFound(format!(
+                "el issue #{number} no está en un Project con el estado «{status}»"
+            )));
+        }
+        Ok(())
     }
 }
 

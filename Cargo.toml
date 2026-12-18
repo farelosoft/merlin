@@ -14,6 +14,8 @@ serde_json = "1.0.157"
 rmp-serde = "1.3"
 serde_bytes = "0.11"
 thiserror = "2"
+# Hash de la marca de una HU refinada (ADR-0023 §0): SHA-256 (las marcas ya escritas validan).
+sha2 = { version = "0.10", default-features = false }
 pollster = "0.4"
 merlin-domain = { path = "crates/merlin-domain" }
 merlin-ports = { path = "crates/merlin-ports" }

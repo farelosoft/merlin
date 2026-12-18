@@ -10,12 +10,20 @@
 //! Variables (por defecto, el repo de merlin):
 //! `REPO` (owner/name), `ISSUE`, `PR`, `PR_HEAD`, `SHA` (commit con un check
 //! fallido) y `JOB` (id de ese check).
+//!
+//! Con `WRITES=1` graba solo las escrituras de `IssueTracker` corriendo
+//! su contrato contra `ISSUE_W` (por defecto #244, una HU refinada): le
+//! reescribe el mismo cuerpo, le suma la etiqueta que ya tiene y la deja
+//! en el estado que ya tiene (`STATUS`, por defecto «Lista»). No cambia
+//! nada del issue.
 #![allow(clippy::print_stdout, clippy::expect_used)]
 
-use merlin_github::Token;
 use merlin_github::http::{Http, Overflow, Request, Response, UreqHttp};
+use merlin_github::{GitHub, Token};
+use merlin_ports::{PortError, RepoRef};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 fn var(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_owned())
@@ -62,6 +70,10 @@ fn main() {
     let job = var("JOB", "147192897759");
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     std::fs::create_dir_all(&dir).expect("dir");
+    if std::env::var("WRITES").is_ok_and(|v| v == "1") {
+        writes(&dir, &repo, &raw);
+        return;
+    }
     let r = format!("/repos/{repo}");
     let live = "respuesta real grabada";
 
@@ -158,6 +170,54 @@ fn main() {
         e["expect_if_none_match"] = json!(true);
     }
     write(&dir, "checks", &ex);
+}
+
+/// Transporte que deja cada intercambio, tal como lo pidió el adaptador.
+#[derive(Clone)]
+struct Recorder {
+    http: Arc<UreqHttp>,
+    seen: Arc<Mutex<Vec<(String, String, Response)>>>,
+}
+
+impl Http for Recorder {
+    fn send(&self, req: &Request) -> Result<Response, PortError> {
+        let resp = self.http.send(req)?;
+        println!("{} {} → {}", req.method.as_str(), req.path, resp.status);
+        self.seen.lock().expect("lock").push((
+            req.method.as_str().to_owned(),
+            req.path.clone(),
+            resp.clone(),
+        ));
+        Ok(resp)
+    }
+}
+
+fn writes(dir: &std::path::Path, repo: &str, raw: &str) {
+    let (token, _) = Token::load().expect("token");
+    let rec = Recorder {
+        http: Arc::new(UreqHttp::new(token)),
+        seen: Arc::default(),
+    };
+    let gh = GitHub::new(rec.clone());
+    let (owner, name) = repo.split_once('/').expect("owner/name");
+    let r = RepoRef {
+        owner: owner.into(),
+        name: name.into(),
+    };
+    let n: u64 = var("ISSUE_W", "244").parse().expect("ISSUE_W");
+    let status = var("STATUS", "Lista");
+    pollster::block_on(merlin_ports::contract::issue_tracker_writes(
+        &gh, &r, n, &status, 999_999,
+    ))
+    .expect("contrato de escrituras");
+    let ex: Vec<Value> = rec
+        .seen
+        .lock()
+        .expect("lock")
+        .iter()
+        .map(|(m, p, resp)| exchange(m, p, resp, raw, "respuesta real grabada"))
+        .collect();
+    write(dir, "issues-write", &ex);
 }
 
 fn write(dir: &std::path::Path, name: &str, exchanges: &[Value]) {

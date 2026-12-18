@@ -22,6 +22,9 @@ pub const USAGE: &str = "uso:
   merlin github connect            conecta tu cuenta de GitHub (token en el llavero)
   merlin github status             dice con qué cuenta y en qué repo
   merlin github forget             borra el token del llavero
+  merlin github refine <lote.json> [--dry-run]
+                                   deja refinadas las HU del lote (ADR-0023): criterios,
+                                   marca, etiqueta `refinada` y estado *Lista*
   merlin manolo [modo]             Manolo en tu terminal, sin modelo: cada tecla le manda una señal
                                    (modo: auto, graficos, bloques o apagado)
   merlin init [opciones]           elige la convención de ramas, commits y PR del repo
@@ -48,6 +51,11 @@ opciones de run:
 opciones de github connect:
   --from-gh           importa el token de `gh auth token` sin preguntar
   --stdin             lee el token de la entrada estándar (scripts)
+
+lote de github refine (JSON; el repo es el `origin` del directorio actual):
+  {\"por\": \"fabio\", \"fecha\": \"AAAA-MM-DD\" (opcional, hoy),
+   \"hu\": {\"244\": {\"criterios\": [\"…\"], \"decisiones\": [\"…\"], \"alcance\": \"…\"}}}
+  --dry-run           muestra los cuerpos y no sube nada
 
 opciones de melba:
   --base <ref>        compara contra <ref> (por defecto la rama base: main o master)
@@ -126,9 +134,17 @@ pub struct MelbaOpts {
 /// `merlin github …` (ADR-0021).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GithubCmd {
-    Connect { from_gh: bool, stdin: bool },
+    Connect {
+        from_gh: bool,
+        stdin: bool,
+    },
     Status,
     Forget,
+    /// Dejar refinadas las HU de un lote (ADR-0023 §0).
+    Refine {
+        lote: PathBuf,
+        dry_run: bool,
+    },
 }
 
 /// `merlin project …`.
@@ -332,7 +348,25 @@ fn parse_github<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<GithubCm
         }
         Some("status") => GithubCmd::Status,
         Some("forget") => GithubCmd::Forget,
-        None => return Err("github necesita un subcomando: connect, status o forget".into()),
+        Some("refine") => {
+            let (mut lote, mut dry_run) = (None, false);
+            for a in it.by_ref() {
+                match a.as_str() {
+                    "--dry-run" => dry_run = true,
+                    o if o.starts_with('-') => {
+                        return Err(format!("github refine: opción desconocida: {o}"));
+                    }
+                    path if lote.is_none() => lote = Some(PathBuf::from(path)),
+                    extra => return Err(format!("argumento de más: {extra}")),
+                }
+            }
+            let lote =
+                lote.ok_or("github refine necesita el lote: merlin github refine <lote.json>")?;
+            GithubCmd::Refine { lote, dry_run }
+        }
+        None => {
+            return Err("github necesita un subcomando: connect, status, forget o refine".into());
+        }
         Some(other) => return Err(format!("github: subcomando desconocido: {other}")),
     };
     match it.next() {
@@ -696,6 +730,15 @@ mod tests {
             v(&["github", "forget"]),
             Ok(Command::Github(GithubCmd::Forget))
         );
+        assert_eq!(
+            p(&["github", "refine", "lote.json", "--dry-run"]),
+            Ok(Command::Github(GithubCmd::Refine {
+                lote: "lote.json".into(),
+                dry_run: true
+            }))
+        );
+        assert!(p(&["github", "refine"]).is_err());
+        assert!(p(&["github", "refine", "a.json", "b.json"]).is_err());
         assert!(v(&["github"]).is_err());
         assert!(v(&["github", "connect", "--from-gh", "--stdin"]).is_err());
         assert!(v(&["github", "status", "x"]).is_err());
