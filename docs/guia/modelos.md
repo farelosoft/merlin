@@ -8,7 +8,7 @@ merlin habla con varios proveedores de modelos. Un modelo se nombra siempre
 | `gemini` | `gemini/gemini-4-hydrogen` | `merlin-gemini` | Adaptador nativo. Un id sin prefijo es de Gemini. |
 | `groq` | `groq/openai/gpt-oss-120b` | `merlin-groq` | Plan gratis: 8K tokens por minuto y 200K por día por modelo. |
 | `cerebras` | `cerebras/gpt-oss-120b` | `merlin-cerebras` | El más rápido (~0,3 s por paso) y con más cuota diaria. Plan gratis: 5 peticiones por minuto y 1M tokens por día. |
-| `openrouter` | `openrouter/google/gemma-4-31b-it:free` | `merlin-openrouter` | Solo se listan los modelos `:free` con tools. Nunca se usan proveedores que guarden los prompts. |
+| `openrouter` | `openrouter/google/gemma-4-31b-it:free` | `merlin-openrouter` | Solo se listan los modelos `:free` con tools que tu configuración de privacidad de OpenRouter permite (los que entrenan con los prompts no aparecen). Nunca se usan proveedores que guarden los prompts. |
 | `openai` | `openai/gpt-5` | `merlin-openai` | API de OpenAI o cualquier servidor compatible. |
 
 ## Cargar una key

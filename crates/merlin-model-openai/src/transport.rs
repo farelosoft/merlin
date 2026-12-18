@@ -83,7 +83,7 @@ impl ModelPort for OpenAiModel {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, PortError> {
         let (tx, rx) = oneshot::channel();
-        let job = self.job(format!("{}/models", self.base));
+        let job = self.job(format!("{}{}", self.base, self.dialect.catalog_path));
         std::thread::Builder::new()
             .name(format!("merlin-{}-models", self.dialect.id))
             .spawn(move || {

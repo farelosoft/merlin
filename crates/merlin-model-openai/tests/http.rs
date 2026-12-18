@@ -2,7 +2,7 @@
 //! El adaptador contra un servidor HTTP local que imita a la API.
 
 use merlin_domain::{PermissionClass, Usage};
-use merlin_model_openai::{ApiKey, GENERIC, GROQ, OpenAiModel};
+use merlin_model_openai::{ApiKey, GENERIC, GROQ, OPENROUTER, OpenAiModel};
 use merlin_ports::{
     Content, Message, ModelPort, ModelRequest, PortError, Role, StopReason, ToolSpec,
 };
@@ -388,6 +388,26 @@ fn catalogo_filtra_y_ordena() {
         seen.header("authorization"),
         Some(format!("Bearer {KEY}").as_str())
     );
+}
+
+#[test]
+fn el_catalogo_de_openrouter_respeta_la_privacidad_de_la_cuenta() {
+    // #200: `/models/user` deja fuera los `:free` cuyo único proveedor
+    // entrena con los prompts (los que dan 404 «data policy»).
+    if dentro_del_sandbox() {
+        return;
+    }
+    let body = r#"{"data":[
+        {"id":"google/gemma-4-31b-it:free","context_length":262144,"supported_parameters":["tools"]},
+        {"id":"openai/gpt-oss-120b","context_length":131072,"supported_parameters":["tools"]}
+    ],"total_count":2}"#;
+    let (base, seen) = serve("200 OK", JSON, body.into());
+    let m = OpenAiModel::with_base_url(&OPENROUTER, Some(ApiKey::new(KEY).expect("key")), &base);
+    let models = block_on(m.list_models()).expect("catálogo");
+    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["google/gemma-4-31b-it:free"]);
+    let seen = seen.recv_timeout(Duration::from_secs(5)).expect("petición");
+    assert_eq!(seen.request_line, "GET /v1/models/user?limit=1000 HTTP/1.1");
 }
 
 #[test]
