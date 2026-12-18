@@ -65,16 +65,17 @@ fn dos_clientes_ven_los_mismos_eventos_en_el_mismo_orden() {
 
 #[test]
 fn un_cliente_que_no_lee_recibe_lagged_y_no_frena_a_nadie() {
-    // Deltas de sobra para desbordar el socket y las colas del lento. La cola
-    // en vivo es holgada (#218): con 256, un runner cargado dejaba atrás
-    // también al rápido. El lento se desborda igual: 2.048 en la cola más lo
-    // que cabe en el socket (~2.600 en Linux) es menos que 12.000.
+    // Deltas de sobra para desbordar el socket y las colas del lento. El
+    // modelo los manda de a tandas de 128 y el rápido pide la siguiente al
+    // leer la anterior (#218): nunca queda más de 128 atrás (la cola es de
+    // 256), por lenta que esté la máquina. El lento no lee y se desborda.
     let limits = Limits {
-        live_queue: 2_048,
+        live_queue: 256,
         out_queue: 8,
         ..Limits::default()
     };
-    let d = Daemon::start(12_000, limits);
+    const BATCH: usize = 128;
+    let d = Daemon::start_paced(6_000, BATCH, limits);
     let mut rapido = d.client();
     let session = d.new_session(&mut rapido, None, None);
     let mut lento = d.client();
@@ -91,9 +92,26 @@ fn un_cliente_que_no_lee_recibe_lagged_y_no_frena_a_nadie() {
     // El turno termina y el rápido lo ve completo, sin que el lento lea nada.
     let t = Instant::now();
     let mut seen = Seen::default();
-    read_turn(&mut rapido, &mut seen);
+    while !seen.finished() && seen.lagged.is_none() {
+        match rapido.recv().expect("recv") {
+            ServerMsg::Event(f) => {
+                seen.events.push((f.offset.0, f.kind.clone()));
+                seen.decoded.push(f.event().expect("evento"));
+            }
+            ServerMsg::Delta { .. } => {
+                seen.deltas += 1;
+                if seen.deltas % BATCH == 0 {
+                    d.pace();
+                }
+            }
+            ServerMsg::Spend { .. } => {}
+            ServerMsg::Lagged { last, .. } => seen.lagged = Some(last),
+            other => panic!("mensaje inesperado: {other:?}"),
+        }
+    }
     assert!(seen.finished(), "el rápido no debe atrasarse: {seen:?}");
     assert_eq!(seen.lagged, None);
+    assert_eq!(seen.deltas, 6_000);
     assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
 
     // El lento descubre que se atrasó…
