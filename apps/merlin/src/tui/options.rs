@@ -5,8 +5,10 @@
 //! Lo que acepta cada opción viene en `ConfigEntry::kind`: una opción nueva
 //! en el daemon aparece sola. Sin `kind` (daemon viejo) solo se escribe.
 
+use super::editor::Editor;
 use super::github::{self, Github};
 use super::models::{self, Models};
+use super::picker::clip;
 use super::profile::{self, Profile};
 use super::render::wrap;
 use super::theme::{Role, Theme};
@@ -15,9 +17,12 @@ use merlin_protocol::wire::{ConfigEntry, ConfigKind};
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
 
-/// Ancho de la ventana.
+/// Ancho mínimo de la ventana; si la pantalla da, crece hasta [`MAX_WIDTH`].
 pub const WIDTH: u16 = 60;
+/// Ancho máximo: valores como `groq/openai/gpt-oss-120b` caben enteros.
+pub const MAX_WIDTH: u16 = 100;
 
 /// Lo que pide una tecla del panel.
 #[derive(Debug, PartialEq, Eq)]
@@ -45,7 +50,7 @@ pub struct Options {
     cursor: usize,
     /// Escribiendo un número a mano (`Enter` en una opción numérica) o un
     /// texto (`Enter` en una de texto, que empieza con el valor actual).
-    typing: Option<String>,
+    typing: Option<Editor>,
     /// Lo que se escribe es texto libre, no un número.
     text: bool,
     /// El último rechazo del daemon.
@@ -105,6 +110,12 @@ impl Options {
     /// Como [`Self::on_key`], sabiendo si se tiene `⌃` (la lista de modelos
     /// usa `⌃R`).
     pub fn on_key_mod(&mut self, code: KeyCode, ctrl: bool) -> Out {
+        self.on_key_full(code, ctrl, false)
+    }
+
+    /// Como [`Options::on_key_mod`], con alt: el campo de texto acepta las
+    /// teclas de la caja de mensaje (#212).
+    pub fn on_key_full(&mut self, code: KeyCode, ctrl: bool, alt: bool) -> Out {
         if let Some(p) = &mut self.profile {
             return match p.on_key(code) {
                 profile::Out::Nothing => Out::Nothing,
@@ -156,16 +167,28 @@ impl Options {
             };
         }
         if let Some(t) = &mut self.typing {
+            let len = t.text().chars().count();
             match code {
-                KeyCode::Char(c) if c.is_ascii_digit() && t.len() < 9 => t.push(c),
-                KeyCode::Char(c) if self.text && !c.is_control() && t.len() < MAX_TEXT => {
-                    t.push(c);
+                KeyCode::Char('u') if ctrl => t.kill_line(),
+                KeyCode::Char('w') if ctrl => t.kill_word(),
+                KeyCode::Char('a') if ctrl => t.home(),
+                KeyCode::Char('e') if ctrl => t.end(),
+                KeyCode::Backspace if alt => t.kill_word(),
+                KeyCode::Left | KeyCode::Char('b') if alt => t.word_left(),
+                KeyCode::Right | KeyCode::Char('f') if alt => t.word_right(),
+                KeyCode::Char(_) if ctrl => {}
+                KeyCode::Char(c) if !self.text && c.is_ascii_digit() && len < 9 => t.insert(c),
+                KeyCode::Char(c) if self.text && !c.is_control() && len < MAX_TEXT => {
+                    t.insert(c);
                 }
-                KeyCode::Backspace => {
-                    t.pop();
-                }
+                KeyCode::Backspace => t.backspace(),
+                KeyCode::Delete => t.delete(),
+                KeyCode::Left => t.left(),
+                KeyCode::Right => t.right(),
+                KeyCode::Home => t.home(),
+                KeyCode::End => t.end(),
                 KeyCode::Enter => {
-                    let typed = self.typing.take().unwrap_or_default();
+                    let typed = self.typing.take().map(|mut e| e.take()).unwrap_or_default();
                     // Un texto vacío vale: deja la opción sin elegir.
                     if !typed.is_empty() || self.text {
                         return self.set(typed.trim().to_owned());
@@ -202,11 +225,15 @@ impl Options {
                 Some(Some(ConfigKind::Choice { .. })) => return self.on_key(KeyCode::Right),
                 Some(Some(ConfigKind::Text { .. })) => {
                     self.text = true;
-                    self.typing = self.entries.get(self.cursor).map(|e| e.value.clone());
+                    self.typing = self.entries.get(self.cursor).map(|e| {
+                        let mut ed = Editor::default();
+                        ed.set(&e.value);
+                        ed
+                    });
                 }
                 Some(_) => {
                     self.text = false;
-                    self.typing = Some(String::new());
+                    self.typing = Some(Editor::default());
                 }
                 None => {}
             },
@@ -276,15 +303,36 @@ impl Options {
                 .collect();
         }
         let names: Vec<String> = self.entries.iter().map(name).collect();
-        let name_w = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
+        // Marca, separación y flechas: `▸ ` + `   ` + `◂ ` … ` ▸`.
+        let room = inner.saturating_sub(2 + 3 + 4);
+        // Los nombres no se comen el valor (#212): los valores toman lo que
+        // necesitan y los nombres, el resto (al menos 2/5 del ancho).
+        let max_name = names.iter().map(|n| n.width()).max().unwrap_or(0);
+        let max_value = self
+            .entries
+            .iter()
+            .map(|e| shown(e).width())
+            .max()
+            .unwrap_or(0);
+        let name_w = max_name
+            .min(room.saturating_sub(max_value))
+            .max(max_name.min(room * 2 / 5));
+        let value_w = room.saturating_sub(name_w).max(4);
         let mut rows: Vec<Line<'static>> = Vec::new();
         for (i, (e, n)) in self.entries.iter().zip(&names).enumerate() {
             let here = i == self.cursor;
             let value = match (&self.typing, here) {
-                (Some(t), true) => format!("[ {t}▏]"),
-                (_, true) if e.kind.is_some() => format!("◂ {} ▸", shown(e)),
-                _ => format!("  {}", shown(e)),
+                (Some(t), true) => {
+                    let (before, after) = t.parts();
+                    let before = tail(before, value_w.saturating_sub(1));
+                    let after = clip(after, value_w.saturating_sub(before.width() + 1).max(1));
+                    format!("[ {before}▏{after}]")
+                }
+                (_, true) if e.kind.is_some() => format!("◂ {} ▸", clip(&shown(e), value_w)),
+                _ => format!("  {}", clip(&shown(e), value_w)),
             };
+            let n = clip(n, name_w);
+            let pad = " ".repeat(name_w.saturating_sub(n.width()));
             let style = if here {
                 th.text(Role::You).add_modifier(Modifier::BOLD)
             } else {
@@ -292,7 +340,7 @@ impl Options {
             };
             rows.push(Line::from(vec![
                 Span::styled(if here { "▸ " } else { "  " }, th.text(Role::You)),
-                Span::styled(format!("{n:<name_w$}   "), style),
+                Span::styled(format!("{n}{pad}   "), style),
                 Span::styled(value, style),
             ]));
         }
@@ -428,6 +476,24 @@ fn step(e: &ConfigEntry, forward: bool) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// El final de `s` que cabe en `room`: lo que se está escribiendo.
+fn tail(s: &str, room: usize) -> String {
+    if s.width() <= room {
+        return s.to_owned();
+    }
+    let mut out: Vec<char> = Vec::new();
+    let mut w = 1;
+    for c in s.chars().rev() {
+        let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if w + cw > room {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    std::iter::once('…').chain(out.into_iter().rev()).collect()
 }
 
 fn name(e: &ConfigEntry) -> String {
@@ -661,7 +727,7 @@ mod tests {
         o.update(vec![base, missing]);
         let th = Theme::default();
         let all: String = o
-            .lines(WIDTH, 30, &th)
+            .lines(MAX_WIDTH, 30, &th)
             .iter()
             .map(|l| l.to_string() + "\n")
             .collect();
@@ -679,6 +745,64 @@ mod tests {
             Out::Set {
                 key: "price:gemini/nuevo".into(),
                 value: "2 8".into()
+            }
+        );
+    }
+
+    #[test]
+    fn los_valores_se_ven_enteros_aunque_las_etiquetas_sean_largas() {
+        // #212: con etiquetas de precio largas, el modelo salía como «gro».
+        let text = Some(ConfigKind::Text {
+            hint: "proveedor/modelo".into(),
+        });
+        let mut model = entry(
+            settings::MODEL_DEFAULT,
+            "groq/openai/gpt-oss-120b",
+            text.clone(),
+        );
+        model.label = Some("Modelo por defecto".into());
+        let mut price = entry("price:x", "", text);
+        price.label = Some("Precio · openrouter/nvidia/nemotron-3.5-lightning:free".into());
+        let mut o = Options::new(None);
+        o.update(vec![model, price]);
+        let th = Theme::default();
+        let all: String = o
+            .lines(WIDTH, 30, &th)
+            .iter()
+            .map(|l| l.to_string() + "\n")
+            .collect();
+        assert!(all.contains("groq/openai/gpt-oss-120b"), "{all}");
+        // La etiqueta larga se recorta al final, con «…».
+        assert!(all.contains("Precio · openrouter/"), "{all}");
+        assert!(all.contains('…'), "{all}");
+        for l in o.lines(WIDTH, 30, &th) {
+            assert!(l.width() <= usize::from(WIDTH - 4), "{l}");
+        }
+    }
+
+    #[test]
+    fn el_campo_de_texto_acepta_las_teclas_de_la_caja() {
+        // #212: ⌃U escribía una «u».
+        let text = Some(ConfigKind::Text {
+            hint: "proveedor/modelo".into(),
+        });
+        let mut o = Options::new(None);
+        o.update(vec![entry("price:x", "groq/openai/gpt-oss-120b", text)]);
+        o.on_key(KeyCode::Enter);
+        o.on_key_full(KeyCode::Char('u'), true, false);
+        for c in "uno dos".chars() {
+            o.on_key(KeyCode::Char(c));
+        }
+        // alt-← al principio de «dos», ⌃W borra «uno ».
+        o.on_key_full(KeyCode::Left, false, true);
+        o.on_key_full(KeyCode::Char('w'), true, false);
+        o.on_key_full(KeyCode::Right, false, true);
+        o.on_key(KeyCode::Char('!'));
+        assert_eq!(
+            o.on_key(KeyCode::Enter),
+            Out::Set {
+                key: "price:x".into(),
+                value: "dos!".into()
             }
         );
     }

@@ -250,7 +250,7 @@ fn short(s: SessionId) -> String {
     )
 }
 
-fn clip(s: &str, room: usize) -> String {
+pub(super) fn clip(s: &str, room: usize) -> String {
     if s.width() <= room {
         return s.to_owned();
     }

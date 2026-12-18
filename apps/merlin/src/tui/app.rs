@@ -323,9 +323,9 @@ impl App {
         Some(Action::Send(ClientMsg::GetConfig))
     }
 
-    fn on_options_key(&mut self, code: KeyCode, ctrl: bool) -> Option<Action> {
+    fn on_options_key(&mut self, code: KeyCode, ctrl: bool, alt: bool) -> Option<Action> {
         let o = self.options.as_mut()?;
-        match o.on_key_mod(code, ctrl) {
+        match o.on_key_full(code, ctrl, alt) {
             options::Out::Nothing => None,
             options::Out::Close => {
                 self.options = None;
@@ -380,7 +380,7 @@ impl App {
                 self.options = None;
                 return None;
             }
-            return self.on_options_key(k.code, ctrl);
+            return self.on_options_key(k.code, ctrl, alt);
         }
         let empty = self.input.is_empty();
         if self.picker.is_some()
@@ -501,6 +501,9 @@ impl App {
             KeyCode::Char('u') if ctrl => self.edit(Editor::kill_line),
             KeyCode::Char('w') if ctrl => self.edit(Editor::kill_word),
             KeyCode::Backspace if alt => self.edit(Editor::kill_word),
+            // macOS manda alt-←/→ como alt-b / alt-f.
+            KeyCode::Left | KeyCode::Char('b') if alt => self.input.word_left(),
+            KeyCode::Right | KeyCode::Char('f') if alt => self.input.word_right(),
             KeyCode::Char('a') if ctrl => self.input.home(),
             KeyCode::Char('e') if ctrl => self.input.end(),
             KeyCode::Char(c) if !ctrl => {
@@ -1150,7 +1153,11 @@ impl App {
             );
         }
         if let Some(o) = &self.options {
-            let w = options::WIDTH.min(body.width);
+            let w = body
+                .width
+                .saturating_sub(8)
+                .clamp(options::WIDTH, options::MAX_WIDTH)
+                .min(body.width);
             let lines = o.lines(w, body.height.saturating_sub(2), &th);
             let h = u16::try_from(lines.len() + 2)
                 .unwrap_or(u16::MAX)
