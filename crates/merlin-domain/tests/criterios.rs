@@ -1,4 +1,4 @@
-#![allow(clippy::expect_used)] // tests de integración
+#![allow(clippy::expect_used, clippy::panic)] // tests de integración
 //! `criteria::parse` sobre cuerpos reales de issues del repo (#245, ADR-0023 §1).
 
 use merlin_domain::criteria::{Criterion, parse};
@@ -54,4 +54,27 @@ fn sin_casillas_y_casillas_en_codigo() {
     assert!(parse("Como Fabio quiero algo.\n\n## Notas\nnada").is_empty());
     let body = "## Criterios\n```\n- [ ] ejemplo de formato\n```\n- [ ] el de verdad";
     assert_eq!(parse(body).len(), 1);
+}
+
+/// Las marcas que escribió el script de Python (la sesión de
+/// refinamiento del 2026-12-18) validan con el hash de Rust (#244).
+#[test]
+fn las_marcas_del_script_validan() {
+    for n in [243, 244, 249] {
+        let body = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/criterios/issue-{n}.md",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("fixture");
+        let m = merlin_domain::refine::agreed(&body)
+            .unwrap_or_else(|| panic!("#{n}: la marca no valida"));
+        assert_eq!(
+            (m.by.as_str(), m.date.as_str()),
+            ("fabio", "2026-12-18"),
+            "#{n}"
+        );
+        // Tocar un criterio la invalida.
+        let edited = body.replacen("- [ ] C1. ", "- [ ] C1. (editado) ", 1);
+        assert!(merlin_domain::refine::agreed(&edited).is_none(), "#{n}");
+    }
 }

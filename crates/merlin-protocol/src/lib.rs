@@ -387,6 +387,9 @@ pub enum Event {
         criteria: Vec<String>,
         #[serde(default)]
         scope: String,
+        /// Lo que se decidió al refinar; va al cuerpo del issue (#244).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        decisions: Vec<String>,
         approved_by: String,
         /// ms Unix.
         at: u64,
@@ -721,6 +724,7 @@ mod tests {
         let agreed = |c: &[&str]| Event::CriteriaAgreed {
             criteria: c.iter().map(|s| (*s).to_owned()).collect(),
             scope: String::new(),
+            decisions: Vec::new(),
             approved_by: "fabio".into(),
             at: 1,
         };

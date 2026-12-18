@@ -117,6 +117,40 @@ fn issue_tracker_cumple_el_contrato() {
 }
 
 #[test]
+fn las_escrituras_de_issue_tracker_cumplen_el_contrato() {
+    // Grabado con `WRITES=1` sobre #244 (ADR-0023 §0): cuerpo, etiqueta y
+    // estado en el Project, sin cambiar el issue.
+    let (gh, r) = replay(&["issues-write"]);
+    block_on(contract::issue_tracker_writes(
+        &gh,
+        &merlin(),
+        244,
+        "Lista",
+        999_999,
+    ))
+    .expect("contrato de escrituras de IssueTracker");
+    assert_eq!(r.pending(), 0, "todo lo grabado se usó");
+    let seen = r.seen.lock().expect("lock");
+    let sent: Vec<serde_json::Value> = seen
+        .iter()
+        .filter_map(|q| q.body.as_deref())
+        .map(|b| serde_json::from_slice(b).expect("json"))
+        .collect();
+    assert!(sent[0].get("body").is_some() && sent[0].as_object().map(|o| o.len()) == Some(1));
+    assert_eq!(sent[1], serde_json::json!({ "labels": ["refinada"] }));
+    assert!(
+        sent[2]["query"]
+            .as_str()
+            .is_some_and(|q| q.contains("projectItems"))
+    );
+    assert!(
+        sent[3]["query"]
+            .as_str()
+            .is_some_and(|q| q.contains("updateProjectV2ItemFieldValue"))
+    );
+}
+
+#[test]
 fn code_host_cumple_el_contrato() {
     let (gh, r) = replay(&["pulls"]);
     block_on(contract::code_host(

@@ -289,4 +289,11 @@ fn fake_issues_cumple_el_contrato() {
     );
     t.prs.lock().expect("lock").push(6);
     block_on(contract::issue_tracker(&t, &repo(), 5, 6, 7)).expect("contrato de IssueTracker");
+    if let Some(i) = t.issues.lock().expect("lock").get_mut(&5) {
+        i.labels.push("refinada".into());
+    }
+    t.board.lock().expect("lock").insert(5, "Borrador".into());
+    block_on(contract::issue_tracker_writes(&t, &repo(), 5, "Lista", 7))
+        .expect("contrato de escrituras");
+    assert_eq!(t.board.lock().expect("lock")[&5], "Lista");
 }

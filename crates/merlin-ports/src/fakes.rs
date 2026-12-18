@@ -357,6 +357,12 @@ impl CiProvider for FakeCi {
 pub struct FakeIssues {
     pub issues: Mutex<HashMap<u64, Issue>>,
     pub prs: Mutex<Vec<u64>>,
+    /// El estado en el tablero de los issues que están en uno.
+    pub board: Mutex<HashMap<u64, String>>,
+    /// Si hay, `update_issue` falla con esto (sin permiso, sin red…).
+    pub update_error: Mutex<Option<PortError>>,
+    /// Si hay, `set_status` falla con esto.
+    pub status_error: Mutex<Option<PortError>>,
 }
 
 impl IssueTracker for FakeIssues {
@@ -370,6 +376,47 @@ impl IssueTracker for FakeIssues {
             .get(&number)
             .cloned()
             .ok_or_else(|| PortError::NotFound(format!("issue #{number}")))
+    }
+
+    async fn update_issue(
+        &self,
+        _repo: &RepoRef,
+        number: u64,
+        update: &IssueUpdate,
+    ) -> Result<(), PortError> {
+        if let Some(e) = lock(&self.update_error)?.clone() {
+            return Err(e);
+        }
+        let mut issues = lock(&self.issues)?;
+        let issue = issues
+            .get_mut(&number)
+            .ok_or_else(|| PortError::NotFound(format!("issue #{number}")))?;
+        if let Some(b) = &update.body {
+            issue.body.clone_from(b);
+        }
+        for l in &update.add_labels {
+            if !issue.labels.contains(l) {
+                issue.labels.push(l.clone());
+            }
+        }
+        Ok(())
+    }
+
+    async fn set_status(
+        &self,
+        _repo: &RepoRef,
+        number: u64,
+        status: &str,
+    ) -> Result<(), PortError> {
+        if let Some(e) = lock(&self.status_error)?.clone() {
+            return Err(e);
+        }
+        let mut board = lock(&self.board)?;
+        let slot = board.get_mut(&number).ok_or_else(|| {
+            PortError::NotFound(format!("el issue #{number} no está en un tablero"))
+        })?;
+        status.clone_into(slot);
+        Ok(())
     }
 }
 

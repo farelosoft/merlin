@@ -18,7 +18,80 @@ pub fn github(cmd: GithubCmd) -> Result<()> {
         GithubCmd::Connect { from_gh, stdin } => connect(from_gh, stdin),
         GithubCmd::Status => status(),
         GithubCmd::Forget => forget(),
+        GithubCmd::Refine { lote, dry_run } => refine(&lote, dry_run),
     }
+}
+
+/// Un lote de `merlin github refine` (el mismo formato del script de Python al que reemplaza).
+#[derive(Debug, serde::Deserialize)]
+struct Lote {
+    por: String,
+    #[serde(default)]
+    fecha: Option<String>,
+    hu: std::collections::BTreeMap<String, Hu>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Hu {
+    criterios: Vec<String>,
+    #[serde(default)]
+    decisiones: Vec<String>,
+    #[serde(default)]
+    alcance: String,
+}
+
+/// Deja refinadas las HU del lote: el harness arma cada cuerpo, el modelo
+/// no lo toca (ADR-0023 §0). Una línea por HU; sale con error si alguna no
+/// quedó del todo.
+fn refine(lote: &std::path::Path, dry_run: bool) -> Result<()> {
+    use merlin_ports::IssueTracker;
+    let text = std::fs::read_to_string(lote).with_context(|| format!("leer {}", lote.display()))?;
+    let lote: Lote =
+        serde_json::from_str(&text).context("el lote no es el JSON esperado (merlin --help)")?;
+    let fecha = lote.fecha.clone().unwrap_or_else(|| {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        merlin_domain::refine::date_of(ms)
+    });
+    let dir = std::env::current_dir().context("directorio actual")?;
+    let home = config::home_dir();
+    let sandbox = NativeSandbox::new(SandboxConfig::new(&dir, home.as_deref()), home.clone())
+        .context("sandbox")?;
+    let repo = pollster::block_on(GitChangeSource::new(Arc::new(sandbox)).github_repo())
+        .map_err(|e| anyhow!("{e}"))?
+        .ok_or_else(|| anyhow!("este directorio no tiene un `origin` en GitHub"))?;
+    let gh = GitHub::connect()
+        .map_err(|e| anyhow!("{e}. Conecta tu cuenta con `merlin github connect`"))?;
+    let mut out = std::io::stdout().lock();
+    let mut incomplete = 0;
+    for (n, hu) in &lote.hu {
+        let number: u64 = n
+            .trim_start_matches('#')
+            .parse()
+            .with_context(|| format!("«{n}» no es un número de issue"))?;
+        let a = merlin_domain::refine::Agreement {
+            criteria: &hu.criterios,
+            scope: &hu.alcance,
+            decisions: &hu.decisiones,
+            by: &lote.por,
+            date: &fecha,
+        };
+        if dry_run {
+            let issue = pollster::block_on(gh.issue(&repo, number))
+                .map_err(|e| anyhow!("#{number}: {e}"))?;
+            let (body, hash) = merlin_core::preview_refined(&issue.body, &a);
+            writeln!(out, "--- #{number} (hash {hash})\n{body}")?;
+            continue;
+        }
+        let r = pollster::block_on(merlin_core::refine_issue(&gh, &repo, number, &a));
+        writeln!(out, "{} (hash {})", r.summary(), r.hash)?;
+        incomplete += usize::from(!r.pending.is_empty());
+    }
+    if incomplete > 0 {
+        bail!("{incomplete} HU no quedaron del todo refinadas");
+    }
+    Ok(())
 }
 
 fn account(token: Token) -> Result<Account> {
@@ -52,7 +125,8 @@ fn connect(from_gh: bool, stdin: bool) -> Result<()> {
                     out,
                     "Crea un fine-grained token en https://github.com/settings/personal-access-tokens\n\
                      con acceso a tus repos y estos permisos: Contents, Pull requests, Issues\n\
-                     y Actions (lectura y escritura), y Metadata (lectura)."
+                     y Actions (lectura y escritura), y Metadata (lectura). Para mover las HU\n\
+                     en un Project, también Projects (lectura y escritura)."
                 )?;
                 Token::new(read_hidden(
                     &mut out,

@@ -360,3 +360,51 @@ pub async fn issue_tracker<T: IssueTracker>(
         other => Err(format!("issue inexistente → NotFound, no {other:?}")),
     }
 }
+
+/// Contrato de las escrituras de [`IssueTracker`] sobre el issue `number`,
+/// que está en un tablero con el estado `status`. Reescribe el cuerpo con
+/// el que ya tiene y suma una etiqueta que ya tiene: corre igual contra un
+/// issue real sin cambiarlo.
+pub async fn issue_tracker_writes<T: IssueTracker>(
+    t: &T,
+    repo: &RepoRef,
+    number: u64,
+    status: &str,
+    missing: u64,
+) -> Result<(), String> {
+    let before = t.issue(repo, number).await.map_err(port)?;
+    let label = before
+        .labels
+        .first()
+        .cloned()
+        .ok_or("el issue del contrato necesita una etiqueta")?;
+    let update = IssueUpdate {
+        body: Some(before.body.clone()),
+        add_labels: vec![label.clone()],
+    };
+    t.update_issue(repo, number, &update).await.map_err(port)?;
+    let after = t.issue(repo, number).await.map_err(port)?;
+    check(
+        after.body == before.body,
+        "update_issue deja el cuerpo pedido",
+    )?;
+    check(
+        after.labels.iter().filter(|l| **l == label).count() == 1,
+        "sumar una etiqueta que ya está no la repite",
+    )?;
+    t.set_status(repo, number, status).await.map_err(port)?;
+    match t.update_issue(repo, missing, &update).await {
+        Err(PortError::NotFound(_)) => {}
+        other => {
+            return Err(format!(
+                "editar un issue inexistente → NotFound, no {other:?}"
+            ));
+        }
+    }
+    match t.set_status(repo, missing, status).await {
+        Err(PortError::NotFound(_)) => Ok(()),
+        other => Err(format!(
+            "mover un issue inexistente → NotFound, no {other:?}"
+        )),
+    }
+}
