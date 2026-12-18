@@ -272,19 +272,31 @@ impl<S: Sandbox> WorkingTree for GitTree<S> {
                 "nombre de rama inválido: {base:?}"
             )));
         }
-        let local = format!("refs/heads/{base}");
-        let from = if self.has_ref(&local).await? {
-            local
-        } else {
-            format!("refs/remotes/origin/{base}")
-        };
-        let range = format!("{from}..HEAD");
-        let out = self
-            .git_ok(
-                &["log", "--reverse", "--format=%s", &range, "--"],
-                STATUS_MAX,
-            )
-            .await?;
+        // GitHub compara contra la base del remoto, pero `origin/<base>` puede
+        // estar sin traer y la rama local, atrasada (#226). Se excluye lo que
+        // ya está en cualquiera de las dos: quedan solo los commits propios.
+        let mut args = vec![
+            "log".to_owned(),
+            "--reverse".to_owned(),
+            "--format=%s".to_owned(),
+            "HEAD".to_owned(),
+        ];
+        for r in [
+            format!("refs/heads/{base}"),
+            format!("refs/remotes/origin/{base}"),
+        ] {
+            if self.has_ref(&r).await? {
+                args.push(format!("^{r}"));
+            }
+        }
+        if args.len() == 4 {
+            return Err(PortError::Invalid(format!(
+                "no encuentro la rama base `{base}` ni en local ni en origin"
+            )));
+        }
+        args.push("--".to_owned());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.git_ok(&args, STATUS_MAX).await?;
         Ok(String::from_utf8_lossy(&out)
             .lines()
             .map(str::to_owned)
