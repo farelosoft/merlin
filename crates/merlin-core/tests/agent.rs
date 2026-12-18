@@ -1009,6 +1009,49 @@ fn sin_cuota_sigue_con_el_respaldo_en_el_mismo_turno() {
 }
 
 #[test]
+fn una_peticion_demasiado_grande_pasa_al_respaldo() {
+    // #208: el 413 de Groq por tokens por minuto no cierra el turno.
+    let (_h, agent, mut rec) = harness(
+        vec![Err(PortError::TooLarge("groq: Request too large".into()))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (_b, shared) = backup(vec![Ok(text("hecho"))]);
+    let mut agent = agent.with_fallback(vec![("gemini/flash".into(), shared)]);
+    let out = block_on(agent.run_turn("hola", &mut approver(true), &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert_eq!(out.text, "hecho");
+    assert_eq!(
+        switches(&rec),
+        [("scripted/m".into(), "gemini/flash".into())]
+    );
+    let reason = rec.events.iter().find_map(|e| match e {
+        Event::ModelSwitched { reason, .. } => Some(reason.clone()),
+        _ => None,
+    });
+    assert!(reason.is_some_and(|r| r.contains("tamaño")));
+}
+
+#[test]
+fn demasiado_grande_sin_respaldo_dice_la_causa() {
+    let (_h, mut agent, mut rec) = harness(
+        vec![Err(PortError::TooLarge(
+            "el contexto supera el límite de tokens por minuto de tu plan en groq".into(),
+        ))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("hola", &mut approver(true), &mut rec)).expect("turno");
+    assert!(
+        matches!(&out.state, TurnState::Failed(TurnFailure::Error(m)) if m.contains("tokens por minuto")),
+        "{:?}",
+        out.state
+    );
+}
+
+#[test]
 fn el_cambio_no_pierde_las_tools_ya_corridas() {
     let (h, agent, mut rec) = harness(
         vec![Ok(uses(&[("t1", "fs.read", "a")])), quota(None)],

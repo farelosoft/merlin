@@ -21,6 +21,11 @@ pub enum PortError {
     Unauthorized(String),
     #[error("no encontrado: {0}")]
     NotFound(String),
+    /// La petición es demasiado grande para este modelo (límite de tokens por
+    /// minuto del plan, cuerpo máximo): repetirla no sirve, otro modelo de la
+    /// cadena quizá sí.
+    #[error("petición demasiado grande para el modelo: {0}")]
+    TooLarge(String),
     /// La petición es inválida (argumentos, esquema, ruta fuera del workspace…).
     #[error("petición inválida: {0}")]
     Invalid(String),

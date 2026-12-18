@@ -236,7 +236,11 @@ fn cada_fixture_real_pasa_por_el_adaptador() {
                 ),
                 "{who}: {r:?}"
             ),
-            413 => assert!(matches!(r, Err(PortError::Invalid(_))), "{who}: {r:?}"),
+            // #208: «Request too large … TPM» pasa al siguiente de la cadena.
+            413 => assert!(
+                matches!(&r, Err(PortError::TooLarge(m)) if m.contains("límite de tokens por minuto") && m.contains("⌃O m")),
+                "{who}: {r:?}"
+            ),
             404 => assert!(matches!(r, Err(PortError::NotFound(_))), "{who}: {r:?}"),
             s => panic!("{who}: estado {s} sin expectativa"),
         }
