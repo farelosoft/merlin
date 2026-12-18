@@ -361,6 +361,33 @@ pub async fn issue_tracker<T: IssueTracker>(
     }
 }
 
+/// Contrato del árbol de issues: `child` es un sub-issue de `parent`.
+pub async fn issue_tracker_tree<T: IssueTracker>(
+    t: &T,
+    repo: &RepoRef,
+    parent: u64,
+    child: u64,
+    missing: u64,
+) -> Result<(), String> {
+    let kids = t.sub_issues(repo, parent).await.map_err(port)?;
+    check(
+        kids.iter().any(|i| i.number == child),
+        "sub_issues del padre trae al hijo",
+    )?;
+    check(
+        kids.iter().all(|i| i.parent == Some(parent)),
+        "cada sub-issue dice quién es su padre",
+    )?;
+    let c = t.issue(repo, child).await.map_err(port)?;
+    check(c.parent == Some(parent), "el issue hijo trae su padre")?;
+    match t.sub_issues(repo, missing).await {
+        Err(PortError::NotFound(_)) => Ok(()),
+        other => Err(format!(
+            "sub-issues de un issue inexistente → NotFound, no {other:?}"
+        )),
+    }
+}
+
 /// Contrato de las escrituras de [`IssueTracker`] sobre el issue `number`,
 /// que está en un tablero con el estado `status`. Reescribe el cuerpo con
 /// el que ya tiene y suma una etiqueta que ya tiene: corre igual contra un

@@ -43,6 +43,16 @@ pub fn merlin_home() -> Option<std::path::PathBuf> {
 /// salidas de tools grandes van por artifact y no viajan enteras).
 pub const MAX_FRAME: usize = 64 << 20;
 
+/// Qué HU refina una sesión de refinamiento: las nombradas, en ese orden,
+/// o las hijas sin refinar de `parent`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refine {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+}
+
 /// Del frontend al daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -68,6 +78,11 @@ pub enum ClientMsg {
         /// como primer mensaje.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue: Option<u64>,
+        /// Sesión de refinamiento por lote (ADR-0023 §0, #249): acuerda los
+        /// criterios de estas HU de una en una, en solo lectura. Con `issue`
+        /// no se combina.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refine: Option<Refine>,
     },
     /// Replay desde `from` (inclusive) y luego eventos en vivo.
     Subscribe {
@@ -569,6 +584,7 @@ mod tests {
                 project: Some("pagos".into()),
                 task: Some("HU-12".into()),
                 issue: None,
+                refine: None,
             },
             ClientMsg::NewSession {
                 workspace: "/ws".into(),
@@ -576,6 +592,7 @@ mod tests {
                 project: None,
                 task: None,
                 issue: None,
+                refine: None,
             },
             ClientMsg::Subscribe {
                 session: sid(),

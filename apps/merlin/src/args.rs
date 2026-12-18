@@ -10,6 +10,9 @@ pub const USAGE: &str = "uso:
   merlin run --issue <n> [tarea…]  trabaja el issue <n> del repo en su propia rama
   merlin sessions                  lista las sesiones (levanta el daemon si no corre)
   merlin melba [opciones]          Melba revisa el cambio de la rama del directorio actual
+  merlin refine #N #M …            sesión de refinamiento: acuerda los criterios de esas HU, de una
+  merlin refine --parent #F        en una, y las deja refinadas (o las hijas sin refinar de #F);
+                                   solo lectura, no construye nada (--model <id> para el modelo)
   merlin project add <ruta>        registra el repo git que contiene <ruta>
   merlin project list              lista los proyectos registrados
   merlin project rm <nombre>       quita un proyecto del registro (sus sesiones quedan)
@@ -89,6 +92,7 @@ pub enum Command {
     Github(GithubCmd),
     Config(Option<(String, String)>),
     Melba(MelbaOpts),
+    Refine(RefineOpts),
     Usage(UsageOpts),
     Prices(Option<PriceSet>),
     Model(crate::models::ModelOpts),
@@ -120,6 +124,14 @@ pub struct PriceSet {
     pub cache_write: Option<String>,
     pub from: Option<String>,
     pub above: Option<u64>,
+}
+
+/// `merlin refine …` (ADR-0023 §0, #249).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefineOpts {
+    pub issues: Vec<u64>,
+    pub parent: Option<u64>,
+    pub model: Option<String>,
 }
 
 /// `merlin melba …`.
@@ -189,6 +201,7 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         Some("project") => parse_project(it).map(Command::Project),
         Some("github") => parse_github(it).map(Command::Github),
         Some("melba") => parse_melba(it).map(Command::Melba),
+        Some("refine") => parse_refine(it).map(Command::Refine),
         Some("usage") => parse_usage(it).map(Command::Usage),
         Some("prices") => parse_prices(it).map(Command::Prices),
         Some("manolo") => {
@@ -328,6 +341,32 @@ fn parse_prices<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<Option<P
         return Err("prices set necesita --input y --output (US$ por millón de tokens)".into());
     }
     Ok(Some(p))
+}
+
+fn parse_refine<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<RefineOpts, String> {
+    let number = |s: &str| -> Result<u64, String> {
+        s.trim_start_matches('#')
+            .parse()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("refine: «{s}» no es un número de issue"))
+    };
+    let mut o = RefineOpts::default();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--parent" => {
+                let v = it.next().ok_or("refine: --parent necesita un issue")?;
+                o.parent = Some(number(v)?);
+            }
+            "--model" => o.model = Some(it.next().ok_or("refine: --model necesita un id")?.clone()),
+            s if s.starts_with("--") => return Err(format!("refine: opción desconocida: {s}")),
+            s => o.issues.push(number(s)?),
+        }
+    }
+    if o.issues.is_empty() && o.parent.is_none() {
+        return Err("refine necesita HU (#N #M …) o --parent #F".into());
+    }
+    Ok(o)
 }
 
 fn parse_github<'a>(mut it: impl Iterator<Item = &'a String>) -> Result<GithubCmd, String> {
@@ -738,6 +777,16 @@ mod tests {
             }))
         );
         assert!(p(&["github", "refine"]).is_err());
+        assert_eq!(
+            p(&["refine", "#243", "244", "--parent", "#242"]),
+            Ok(Command::Refine(RefineOpts {
+                issues: vec![243, 244],
+                parent: Some(242),
+                model: None
+            }))
+        );
+        assert!(p(&["refine"]).is_err());
+        assert!(p(&["refine", "#0"]).is_err());
         assert!(p(&["github", "refine", "a.json", "b.json"]).is_err());
         assert!(v(&["github"]).is_err());
         assert!(v(&["github", "connect", "--from-gh", "--stdin"]).is_err());

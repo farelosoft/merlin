@@ -134,21 +134,14 @@ impl Sessions {
             return Err("saltar el refinamiento pide un motivo".into());
         }
         let flow = self.flow(s).ok_or("la sesión no trabaja un issue")?;
-        {
+        let note = {
             let mut f = flow.lock().unwrap_or_else(PoisonError::into_inner);
             if !f.defining() {
                 return Err("la sesión no está en Definir".into());
             }
-            f.skip(reason.to_owned());
-        }
-        self.resolve(
-            s,
-            call,
-            false,
-            Some(format!(
-                "la persona saltó el refinamiento ({reason}): valen los criterios del issue tal como están y ya puedes construir"
-            )),
-        )
+            f.skip(reason.to_owned())
+        };
+        self.resolve(s, call, false, Some(note))
     }
 
     /// El flujo de git de la sesión viva, si tiene.
@@ -346,7 +339,11 @@ pub async fn create<B: Backend>(
     project: Option<String>,
     task: Option<String>,
     issue: Option<u64>,
+    refine: Option<wire::Refine>,
 ) -> Result<SessionId, String> {
+    if issue.is_some() && refine.is_some() {
+        return Err("una sesión trabaja un issue o refina un lote, no las dos".into());
+    }
     let workspace = canonical(&workspace)?;
     // Dentro de un repo, el proyecto queda registrado y la sesión lo lleva
     // (salvo que quien la abre diga otro).
@@ -393,7 +390,42 @@ pub async fn create<B: Backend>(
         }
         None => None,
     };
+    // Sesión de refinamiento (#249): el lote, sin tocar la rama.
+    let mut batch = None;
+    let intro = match (intro, refine) {
+        (None, Some(r)) => {
+            let src = state.backend.issue_source(&workspace).await?;
+            user = Some(src.user.clone());
+            let repo = src
+                .tree
+                .origin()
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("la carpeta no tiene un `origin` de GitHub")?;
+            let b = merlin_flow::batch::select(&src.issues, &repo, &r.issues, r.parent)
+                .await
+                .map_err(|e| e.to_string())?;
+            if b.current().is_none() {
+                return Err(format!("no hay HU por refinar:\n{}", b.summary()));
+            }
+            let prompt = merlin_flow::batch::intro(&b);
+            batch = Some(b);
+            Some(Intro {
+                events: Vec::new(),
+                prompt,
+            })
+        }
+        (intro, _) => intro,
+    };
     let flow = flow(state, &workspace, user, issue).await;
+    if let Some(b) = batch {
+        let (f, _) = flow
+            .as_ref()
+            .ok_or("refinar necesita un repo git con `origin`")?;
+        f.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .start_batch(b);
+    }
     // Una HU sin refinar empieza en Definir (ADR-0023 §0).
     if let (true, Some((f, _))) = (defining, &flow) {
         f.lock().unwrap_or_else(PoisonError::into_inner).define();

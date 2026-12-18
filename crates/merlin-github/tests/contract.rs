@@ -117,6 +117,21 @@ fn issue_tracker_cumple_el_contrato() {
 }
 
 #[test]
+fn el_arbol_de_issues_cumple_el_contrato() {
+    // Grabado con `TREE=1`: los sub-issues de la Feature #242 y la HU #249.
+    let (gh, r) = replay(&["issues-tree"]);
+    block_on(contract::issue_tracker_tree(
+        &gh,
+        &merlin(),
+        242,
+        249,
+        999_999,
+    ))
+    .expect("contrato del árbol");
+    assert_eq!(r.pending(), 0, "todo lo grabado se usó");
+}
+
+#[test]
 fn las_escrituras_de_issue_tracker_cumplen_el_contrato() {
     // Grabado con `WRITES=1` sobre #244 (ADR-0023 §0): cuerpo, etiqueta y
     // estado en el Project, sin cambiar el issue.

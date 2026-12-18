@@ -393,6 +393,7 @@ fn melba_se_sugiere_o_se_lanza_sola_una_vez_por_huella() {
             project: None,
             task: None,
             issue: None,
+            refine: None,
         })
         .expect("new")
     {
@@ -528,6 +529,7 @@ fn pr_open_escribe_las_casillas_con_la_revision_de_la_huella_actual() {
             project: None,
             task: None,
             issue: Some(common::ISSUE),
+            refine: None,
         })
         .expect("new session")
     else {

@@ -243,14 +243,11 @@ impl TerminalApprover {
                     let reason = read_line()
                         .filter(|t| !t.is_empty())
                         .unwrap_or_else(|| "sin motivo".into());
-                    if let Some(f) = &self.flow {
+                    self.note = self.flow.as_ref().map(|f| {
                         f.lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .skip(reason.clone());
-                    }
-                    self.note = Some(format!(
-                        "la persona saltó el refinamiento ({reason}): valen los criterios del issue tal como están y ya puedes construir"
-                    ));
+                            .skip(reason.clone())
+                    });
                     return false;
                 }
                 _ => {}

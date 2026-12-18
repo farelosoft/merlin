@@ -663,7 +663,27 @@ impl App {
         };
         // `#7` o `7` en la caja y `n`: sesión desde ese issue (ADR-0021 §7).
         let issue = issue_number(self.input.text());
+        // `#243 #244` (o `hijas #242`) y `r`: sesión de refinamiento (#249).
+        let refine = refine_request(self.input.text());
         match code {
+            KeyCode::Char('r') if refine.is_some() => {
+                let workspace = self.transcript.header.workspace.clone();
+                if workspace.is_empty() {
+                    self.notice = Some("no sé en qué carpeta abrir la sesión".into());
+                    return Some(None);
+                }
+                self.picker = None;
+                self.awaiting_new = true;
+                self.input.take();
+                return Some(Some(Action::Send(ClientMsg::NewSession {
+                    workspace,
+                    model: None,
+                    project: None,
+                    task: None,
+                    issue: None,
+                    refine,
+                })));
+            }
             KeyCode::Char('n') if self.input.is_empty() || issue.is_some() => {
                 // En el proyecto de la sesión elegida; si no, en el de ahora.
                 let project = cursor
@@ -690,6 +710,7 @@ impl App {
                     project: None,
                     task: None,
                     issue,
+                    refine: None,
                 })));
             }
             KeyCode::Up => self.picker = Some(moved(-1)),
@@ -2042,6 +2063,21 @@ pub enum Conn {
     /// Llegó `Lagged`: se pidió el replay y aún no llegó nada nuevo.
     Lagged,
     Disconnected,
+}
+
+/// `#243 #244` → refinar esas HU; `hijas #242` → las hijas sin refinar de
+/// #242. `None` si no es eso.
+fn refine_request(text: &str) -> Option<merlin_protocol::wire::Refine> {
+    let mut r = merlin_protocol::wire::Refine::default();
+    let mut words = text.split_whitespace();
+    while let Some(w) = words.next() {
+        if w == "hijas" {
+            r.parent = Some(issue_number(words.next()?)?);
+        } else {
+            r.issues.push(issue_number(w)?);
+        }
+    }
+    (!r.issues.is_empty() || r.parent.is_some()).then_some(r)
 }
 
 /// `#7` o `7` (con espacios alrededor) → 7.
@@ -4512,6 +4548,7 @@ pub(crate) mod tests {
                 project: None,
                 task: None,
                 issue: None,
+                refine: None,
             }))
         );
         assert!(app.picker.is_none(), "el inicio se cierra");
@@ -4530,6 +4567,11 @@ pub(crate) mod tests {
         assert_eq!(issue_number("7"), Some(7));
         assert_eq!(issue_number("#0"), None);
         assert_eq!(issue_number("nuevo"), None);
+        let r = refine_request(" #243 244 hijas #242 ").expect("lote");
+        assert_eq!((r.issues, r.parent), (vec![243, 244], Some(242)));
+        assert_eq!(refine_request("hijas"), None);
+        assert_eq!(refine_request("arregla esto"), None);
+        assert_eq!(refine_request(""), None);
         let mut app = detailed();
         app.on_server(ServerMsg::Sessions {
             sessions: vec![info(1, false)],

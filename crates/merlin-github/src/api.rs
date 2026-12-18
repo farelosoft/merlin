@@ -107,6 +107,9 @@ pub struct IssueBody {
     pub labels: Vec<Label>,
     /// Presente si el número es de un PR.
     pub pull_request: Option<serde_json::Value>,
+    /// `…/issues/N` del issue padre, si es un sub-issue.
+    #[serde(default)]
+    pub parent_issue_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,6 +126,11 @@ impl From<IssueBody> for Issue {
             labels: i.labels.into_iter().map(|l| l.name).collect(),
             open: i.state == "open",
             url: i.html_url,
+            parent: i
+                .parent_issue_url
+                .as_deref()
+                .and_then(|u| u.rsplit('/').next())
+                .and_then(|n| n.parse().ok()),
         }
     }
 }

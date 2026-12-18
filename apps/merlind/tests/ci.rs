@@ -74,6 +74,7 @@ fn el_daemon_mira_el_ci_y_pasa_el_fallo_al_agente() {
             project: None,
             task: None,
             issue: Some(ISSUE),
+            refine: None,
         })
         .expect("new session")
     else {

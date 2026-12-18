@@ -390,6 +390,10 @@ pub enum Event {
         /// Lo que se decidió al refinar; va al cuerpo del issue (#244).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         decisions: Vec<String>,
+        /// De qué HU, en una sesión de refinamiento por lote (#249); en una
+        /// sesión desde un issue, la de la sesión.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<u64>,
         approved_by: String,
         /// ms Unix.
         at: u64,
@@ -398,6 +402,9 @@ pub enum Event {
     /// criterios del issue tal como están.
     CriteriaSkipped {
         reason: String,
+        /// De qué HU, en una sesión de refinamiento por lote (#249).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<u64>,
     },
     /// El harness dejó la carpeta en la rama del issue: la creó desde
     /// `base` o, con `existed`, cambió a la que ya había.
@@ -731,6 +738,7 @@ mod tests {
             criteria: c.iter().map(|s| (*s).to_owned()).collect(),
             scope: String::new(),
             decisions: Vec::new(),
+            issue: None,
             approved_by: "fabio".into(),
             at: 1,
         };

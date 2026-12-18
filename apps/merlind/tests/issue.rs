@@ -16,6 +16,7 @@ fn new_from_issue(d: &Daemon, c: &mut merlin_client::Client, n: u64) -> ServerMs
         project: None,
         task: None,
         issue: Some(n),
+        refine: None,
     })
     .expect("new session")
 }

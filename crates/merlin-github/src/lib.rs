@@ -286,6 +286,22 @@ impl<H: Http> IssueTracker for GitHub<H> {
         Ok(issue.into())
     }
 
+    async fn sub_issues(&self, repo: &RepoRef, number: u64) -> Result<Vec<Issue>, PortError> {
+        let path = format!(
+            "{}/issues/{number}/sub_issues?per_page=100",
+            repo_path(repo)
+        );
+        let list: Vec<api::IssueBody> = self.get_json(path).await?;
+        // Los de la lista no traen su padre: es `number`.
+        Ok(list
+            .into_iter()
+            .map(|i| Issue {
+                parent: Some(number),
+                ..i.into()
+            })
+            .collect())
+    }
+
     async fn update_issue(
         &self,
         repo: &RepoRef,

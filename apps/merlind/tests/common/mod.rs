@@ -134,6 +134,8 @@ pub fn issue_body() -> String {
 
 /// Issue sin refinar: la sesión empieza en Definir.
 pub const SIN_REFINAR: u64 = 8;
+/// La Feature de la que cuelgan #7 y #8.
+pub const FEATURE: u64 = 2;
 
 /// Con este mensaje, el modelo falso publica con `pr.open`.
 pub const PUBLICA: &str = "PUBLICA";
@@ -222,6 +224,9 @@ impl merlin_ports::IssueTracker for SharedHost {
     async fn issue(&self, repo: &RepoRef, number: u64) -> Result<Issue, PortError> {
         self.0.issue(repo, number).await
     }
+    async fn sub_issues(&self, repo: &RepoRef, number: u64) -> Result<Vec<Issue>, PortError> {
+        self.0.sub_issues(repo, number).await
+    }
     async fn update_issue(
         &self,
         repo: &RepoRef,
@@ -290,6 +295,19 @@ impl Backend for GatedBackend {
                 labels: vec![merlin_domain::refine::LABEL.into()],
                 open: true,
                 url: "https://github.com/farelosoft/merlin/issues/7".into(),
+                parent: Some(FEATURE),
+            },
+        );
+        issues.issues.lock().expect("lock").insert(
+            FEATURE,
+            Issue {
+                number: FEATURE,
+                title: "Feature: datos".into(),
+                body: String::new(),
+                labels: Vec::new(),
+                open: true,
+                url: "https://github.com/farelosoft/merlin/issues/2".into(),
+                parent: None,
             },
         );
         issues.issues.lock().expect("lock").insert(
@@ -301,6 +319,7 @@ impl Backend for GatedBackend {
                 labels: Vec::new(),
                 open: true,
                 url: "https://github.com/farelosoft/merlin/issues/8".into(),
+                parent: Some(FEATURE),
             },
         );
         *self.tree.dirty.lock().expect("lock") = if workspace.join("sucio.txt").exists() {
@@ -468,6 +487,7 @@ impl Daemon {
             project: project.map(Into::into),
             task: task.map(Into::into),
             issue: None,
+            refine: None,
         };
         match c.request(&msg).expect("new session") {
             ServerMsg::SessionCreated { session } => session,

@@ -919,6 +919,7 @@ fn el_selector_muestra_las_sesiones_por_proyecto_y_cambia_de_una_a_otra() {
             project: Some(project.into()),
             task: None,
             issue: None,
+            refine: None,
         };
         match d.client().request(&msg).expect("new") {
             ServerMsg::SessionCreated { session } => session,

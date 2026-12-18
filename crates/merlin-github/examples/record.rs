@@ -74,6 +74,10 @@ fn main() {
         writes(&dir, &repo, &raw);
         return;
     }
+    if std::env::var("TREE").is_ok_and(|v| v == "1") {
+        tree(&dir, &repo, &raw);
+        return;
+    }
     let r = format!("/repos/{repo}");
     let live = "respuesta real grabada";
 
@@ -190,6 +194,36 @@ impl Http for Recorder {
         ));
         Ok(resp)
     }
+}
+
+/// El árbol de issues (solo lecturas): los sub-issues de `PARENT` (por
+/// defecto #242) y uno de ellos, `CHILD` (#249), corriendo su contrato.
+fn tree(dir: &std::path::Path, repo: &str, raw: &str) {
+    let (token, _) = Token::load().expect("token");
+    let rec = Recorder {
+        http: Arc::new(UreqHttp::new(token)),
+        seen: Arc::default(),
+    };
+    let gh = GitHub::new(rec.clone());
+    let (owner, name) = repo.split_once('/').expect("owner/name");
+    let r = RepoRef {
+        owner: owner.into(),
+        name: name.into(),
+    };
+    let parent: u64 = var("PARENT", "242").parse().expect("PARENT");
+    let child: u64 = var("CHILD", "249").parse().expect("CHILD");
+    pollster::block_on(merlin_ports::contract::issue_tracker_tree(
+        &gh, &r, parent, child, 999_999,
+    ))
+    .expect("contrato del árbol");
+    let ex: Vec<Value> = rec
+        .seen
+        .lock()
+        .expect("lock")
+        .iter()
+        .map(|(m, p, resp)| exchange(m, p, resp, raw, "respuesta real grabada"))
+        .collect();
+    write(dir, "issues-tree", &ex);
 }
 
 fn writes(dir: &std::path::Path, repo: &str, raw: &str) {

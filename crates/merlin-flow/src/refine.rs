@@ -119,6 +119,7 @@ mod tests {
                 labels: vec!["hu".into()],
                 open: true,
                 url: "https://example.invalid/o/r/issues/7".into(),
+                parent: None,
             },
         );
         t.board.lock().expect("lock").insert(7, "Borrador".into());

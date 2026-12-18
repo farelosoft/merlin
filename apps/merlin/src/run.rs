@@ -30,7 +30,7 @@ pub fn default_model(store: &SqliteStore) -> String {
 }
 
 /// Los respaldos de `model.fallback` (#150) que se pueden armar.
-fn fallback(store: &SqliteStore) -> Vec<(String, AnyModel)> {
+pub(crate) fn fallback(store: &SqliteStore) -> Vec<(String, AnyModel)> {
     use merlin_ports::ConfigStore;
     let pairs = pollster::block_on(store.config()).unwrap_or_default();
     let value = pairs
@@ -151,7 +151,7 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
 /// La ventana de trabajo pedida: la del `merlin.toml` del repo o, si no
 /// fija una, la global (`merlin config`). La CLI sin daemon lee la misma
 /// configuración que el daemon.
-fn work_window(store: &SqliteStore, workspace: &std::path::Path) -> Result<u32> {
+pub(crate) fn work_window(store: &SqliteStore, workspace: &std::path::Path) -> Result<u32> {
     use merlin_ports::ConfigStore;
     if let Some(n) = merlin_core::repo_work_window(workspace)? {
         return Ok(n);
