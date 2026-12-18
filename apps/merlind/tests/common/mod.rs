@@ -33,7 +33,13 @@ use tokio::sync::{Semaphore, oneshot};
 pub struct Gated {
     deltas: usize,
     gate: Arc<Semaphore>,
+    pace: Pace,
 }
+
+/// Ritmo de los deltas: después de cada tanda, un permiso para la siguiente.
+/// Así el test, no el planificador, decide cuánto se adelanta el modelo (#218).
+#[derive(Clone, Default)]
+pub struct Pace(Option<(usize, Arc<Semaphore>)>);
 
 impl ModelPort for Gated {
     fn provider(&self) -> &str {
@@ -70,7 +76,17 @@ impl ModelPort for Gated {
             return Ok(resp);
         }
         let chunk = "x".repeat(200);
-        for _ in 0..self.deltas {
+        for i in 0..self.deltas {
+            if let Some((batch, permits)) = &self.pace.0
+                && i > 0
+                && i % batch == 0
+            {
+                permits
+                    .acquire()
+                    .await
+                    .map_err(|_| PortError::Other("compuerta cerrada".into()))?
+                    .forget();
+            }
             sink.on_event(ModelEvent::TextDelta(&chunk));
             // Como la red: los deltas llegan repartidos en el tiempo.
             tokio::task::yield_now().await;
@@ -94,6 +110,7 @@ impl ModelPort for Gated {
 pub struct GatedBackend {
     deltas: usize,
     gate: Arc<Semaphore>,
+    pace: Pace,
     tree: Arc<FakeTree>,
     host: Arc<FakeCodeHost>,
 }
@@ -247,6 +264,7 @@ impl Backend for GatedBackend {
         Ok(Gated {
             deltas: self.deltas,
             gate: Arc::clone(&self.gate),
+            pace: self.pace.clone(),
         })
     }
 
@@ -260,6 +278,7 @@ impl Backend for GatedBackend {
             model: Gated {
                 deltas: self.deltas,
                 gate: Arc::clone(&self.gate),
+                pace: self.pace.clone(),
             },
             tools: vec![
                 FakeTool::Escribir(Escribir::default()),
@@ -315,12 +334,24 @@ pub struct Daemon {
     pub tree: Arc<FakeTree>,
     pub host: Arc<FakeCodeHost>,
     gate: Arc<Semaphore>,
+    pace: Pace,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Daemon {
     pub fn start(deltas: usize, limits: Limits) -> Self {
+        Self::start_with(deltas, limits, Pace::default())
+    }
+
+    /// Como [`Daemon::start`], pero el modelo manda los deltas de a `batch`
+    /// y espera [`Daemon::pace`] entre tandas.
+    pub fn start_paced(deltas: usize, batch: usize, limits: Limits) -> Self {
+        let pace = Pace(Some((batch.max(1), Arc::new(Semaphore::new(0)))));
+        Self::start_with(deltas, limits, pace)
+    }
+
+    fn start_with(deltas: usize, limits: Limits, pace: Pace) -> Self {
         let home = tempfile::tempdir().expect("tempdir");
         let listener =
             std::os::unix::net::UnixListener::bind(home.path().join(SOCKET_FILE)).expect("bind");
@@ -332,6 +363,7 @@ impl Daemon {
         let backend = GatedBackend {
             deltas,
             gate: Arc::clone(&gate),
+            pace: pace.clone(),
             tree: Arc::clone(&tree),
             host: Arc::clone(&host),
         };
@@ -351,6 +383,7 @@ impl Daemon {
             tree,
             host,
             gate,
+            pace,
             stop: Some(stop),
             thread: Some(thread),
         }
@@ -385,11 +418,21 @@ impl Daemon {
     pub fn open_gate(&self, n: usize) {
         self.gate.add_permits(n);
     }
+
+    /// Deja salir la siguiente tanda de deltas (con [`Daemon::start_paced`]).
+    pub fn pace(&self) {
+        if let Some((_, permits)) = &self.pace.0 {
+            permits.add_permits(1);
+        }
+    }
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
         self.gate.close();
+        if let Some((_, permits)) = &self.pace.0 {
+            permits.close();
+        }
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
