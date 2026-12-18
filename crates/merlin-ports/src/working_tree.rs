@@ -52,6 +52,9 @@ pub trait WorkingTree: Send + Sync {
     /// Archivos con cambios o sin rastrear (rutas relativas). Vacío: limpia.
     fn dirty(&self) -> impl Future<Output = Result<Vec<String>, PortError>> + Send;
 
+    /// Solo los archivos sin rastrear (y no ignorados) de `dirty`.
+    fn untracked(&self) -> impl Future<Output = Result<Vec<String>, PortError>> + Send;
+
     /// La rama de la que salen las ramas nuevas: la por defecto del remoto
     /// (`origin/HEAD`) o, si no se sabe, `main` o `master` locales.
     fn default_base(&self) -> impl Future<Output = Result<String, PortError>> + Send;

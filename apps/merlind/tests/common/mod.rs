@@ -111,6 +111,9 @@ impl WorkingTree for SharedTree {
     async fn dirty(&self) -> Result<Vec<String>, PortError> {
         self.0.dirty().await
     }
+    async fn untracked(&self) -> Result<Vec<String>, PortError> {
+        self.0.untracked().await
+    }
     async fn default_base(&self) -> Result<String, PortError> {
         self.0.default_base().await
     }

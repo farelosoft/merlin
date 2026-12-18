@@ -60,6 +60,7 @@ fn limpio_sucio_y_sin_rastrear() {
     let mut dirty = block_on(t.dirty()).expect("dirty");
     dirty.sort();
     assert_eq!(dirty, ["a.txt", "nuevo.txt"]);
+    assert_eq!(block_on(t.untracked()).expect("untracked"), ["nuevo.txt"]);
 }
 
 #[test]

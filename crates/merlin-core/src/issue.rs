@@ -47,6 +47,8 @@ pub struct IssueStart {
     pub branch: BranchSwitch,
     /// `{user}` con el que se armó la rama.
     pub user: String,
+    /// Archivos sin rastrear que quedaron en la carpeta: no bloquean.
+    pub untracked: Vec<String>,
 }
 
 impl IssueStart {
@@ -83,10 +85,29 @@ impl IssueStart {
                 self.branch.name, self.branch.base
             )
         };
-        format!(
+        let mut out = format!(
             "Trabaja en el issue #{} de {}/{}: {}\n{}\n\n{body}\n\n{rama}",
             self.issue.number, self.repo.owner, self.repo.name, self.issue.title, self.issue.url
-        )
+        );
+        if !self.untracked.is_empty() {
+            let shown: Vec<&str> = self
+                .untracked
+                .iter()
+                .take(SHOW_DIRTY)
+                .map(String::as_str)
+                .collect();
+            let more = self.untracked.len().saturating_sub(SHOW_DIRTY);
+            let more = if more > 0 {
+                format!(" y {more} más")
+            } else {
+                String::new()
+            };
+            out.push_str(&format!(
+                "\n\nAviso: hay archivos sin seguimiento que no son del issue: {}{more}. No los incluyas en los commits.",
+                shown.join(", ")
+            ));
+        }
+        out
     }
 }
 
@@ -144,7 +165,15 @@ pub async fn start_from_issue<W: WorkingTree, I: IssueTracker>(
 ) -> Result<IssueStart, IssueError> {
     let repo = tree.origin().await?.ok_or(IssueError::NoRepo)?;
     // Primero lo local: sin red no se pierde tiempo si la carpeta está sucia.
-    let dirty = tree.dirty().await?;
+    // Los sin rastrear (`.idea/`, notas) no se pierden al cambiar de rama:
+    // solo se avisan. Si la rama nueva pisara alguno, `git switch` se niega.
+    let untracked = tree.untracked().await?;
+    let dirty: Vec<String> = tree
+        .dirty()
+        .await?
+        .into_iter()
+        .filter(|f| !untracked.contains(f))
+        .collect();
     if !dirty.is_empty() {
         return Err(IssueError::Dirty(dirty));
     }
@@ -169,6 +198,7 @@ pub async fn start_from_issue<W: WorkingTree, I: IssueTracker>(
         issue,
         branch,
         user: user.to_owned(),
+        untracked,
     })
 }
 
@@ -249,6 +279,27 @@ mod tests {
         );
         assert_eq!(*tree.current.lock().expect("lock"), "main");
         assert_eq!(tree.branches.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn sin_seguimiento_no_bloquea_y_se_avisa() {
+        // #207: `.idea/` del IDE no frena; un cambio rastreado sí.
+        let tree = FakeTree::default();
+        *tree.dirty.lock().expect("lock") = vec![".idea/".into()];
+        *tree.untracked.lock().expect("lock") = vec![".idea/".into()];
+        let tracker = issues(&[issue(1, "x", &[])]);
+        let p = GitProfile::default();
+        let s = block_on(start_from_issue(&tree, &tracker, &p, "yo", None, 1)).expect("start");
+        assert_eq!(s.untracked, [".idea/"]);
+        assert!(
+            s.prompt()
+                .contains("sin seguimiento que no son del issue: .idea/")
+        );
+        *tree.current.lock().expect("lock") = "main".into();
+        tree.dirty.lock().expect("lock").push("src/a.rs".into());
+        let e = block_on(start_from_issue(&tree, &tracker, &p, "yo", None, 1)).expect_err("sucia");
+        let msg = e.to_string();
+        assert!(msg.contains("src/a.rs") && !msg.contains(".idea/"), "{msg}");
     }
 
     #[test]
