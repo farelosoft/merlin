@@ -161,6 +161,21 @@ fn un_socket_huerfano_se_reemplaza_sin_intervencion() {
 }
 
 #[test]
+fn un_socket_que_responde_no_se_quita_aunque_nadie_tenga_el_lock() {
+    // #214: dos merlind vivos sobre el mismo home. Si el lock no protege
+    // (se borró el archivo, por ejemplo), el socket vivo frena al segundo.
+    let home = Home::new();
+    let vivo = std::os::unix::net::UnixListener::bind(socket_path(home.path())).expect("bind");
+    let out = merlind(home.path());
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("ya hay un daemon escuchando"), "{err}");
+    // El socket sigue siendo del primero.
+    let _c = std::os::unix::net::UnixStream::connect(socket_path(home.path())).expect("connect");
+    assert!(vivo.accept().is_ok());
+}
+
+#[test]
 fn un_archivo_que_no_es_socket_no_se_borra() {
     let home = Home::new();
     std::fs::write(socket_path(home.path()), b"mio").expect("write");
