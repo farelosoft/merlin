@@ -4,9 +4,10 @@ name: ci
 # scripts/check.sh):
 # - Un PR corre solo los jobs que su diff puede romper (job `changes`).
 # - Solo docs → nada de Rust.
-# - macOS solo si se tocan piezas que dependen del SO (sandbox, daemon,
-#   cliente del socket, tools) o las dependencias.
-# - Todo corre en `main`, cada lunes, a mano, o con la etiqueta `ci:full`.
+# - macOS solo cada lunes, a mano o con la etiqueta `ci:full`: el único dev
+#   trabaja en Mac y el hook pre-push ya corre fmt, clippy y tests ahí; los
+#   runners de macOS se encolan mucho para correrlos en cada PR o merge.
+# - Todo lo demás corre en `main`, cada lunes, a mano, o con `ci:full`.
 
 on:
   push:
@@ -87,7 +88,11 @@ jobs:
   check-macos:
     name: clippy · test (macos-latest)
     needs: changes
-    if: needs.changes.outputs.os == 'true'
+    if: >-
+      needs.changes.outputs.os == 'true' && (
+        github.event_name == 'schedule' ||
+        github.event_name == 'workflow_dispatch' ||
+        contains(github.event.pull_request.labels.*.name, 'ci:full'))
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
