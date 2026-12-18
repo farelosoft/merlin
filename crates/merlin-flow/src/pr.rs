@@ -72,17 +72,7 @@ pub(crate) async fn run<W: WorkingTree, H: CodeHost>(
     } else {
         None
     };
-    let (body, unverified) = {
-        let f = lock(flow)?;
-        let review = f
-            .review
-            .as_ref()
-            .filter(|(hash, _)| hash.is_some() && *hash == now)
-            .map(|(_, results)| results.as_slice());
-        let (heading, next) = criteria::template_headings(&f.profile.pr_body);
-        let w = criteria::write(&args.body, &f.criteria, review, &heading, next.as_deref());
-        (w.body, w.unverified)
-    };
+    let (body, unverified) = write_criteria(flow, &args.body, now.as_deref())?;
     // Título y validación de todo lo que sale, sin red.
     let (title, warnings) = {
         let f = lock(flow)?;
@@ -142,8 +132,23 @@ pub(crate) async fn run<W: WorkingTree, H: CodeHost>(
             sha: sha.clone(),
         });
     }
+    // El PR que ya existía conserva su cuerpo (alguien pudo editarlo): solo
+    // se reescribe su sección de criterios.
+    let mut rewrote = false;
     let (pr, updated) = match remote.host.find_pull_request(&repo, &branch).await? {
-        Some(pr) => (pr, true),
+        Some(pr) => {
+            if has_criteria {
+                let (fresh, _) = write_criteria(flow, &pr.body, now.as_deref())?;
+                if fresh.trim_end() != pr.body.trim_end() {
+                    remote
+                        .host
+                        .update_pull_request_body(&repo, pr.number, &fresh)
+                        .await?;
+                    rewrote = true;
+                }
+            }
+            (pr, true)
+        }
         None => {
             let new = NewPullRequest {
                 head: branch.clone(),
@@ -166,10 +171,12 @@ pub(crate) async fn run<W: WorkingTree, H: CodeHost>(
         });
     }
     let short = sha.get(..7).unwrap_or(&sha);
-    let what = if updated {
-        "ya existía: el push se sumó a él (título y cuerpo no cambian)"
-    } else {
-        "abierto"
+    let what = match (updated, rewrote) {
+        (true, true) => {
+            "ya existía: el push se sumó a él y se reescribieron sus casillas de criterios (el resto del título y del cuerpo no cambia)"
+        }
+        (true, false) => "ya existía: el push se sumó a él (título y cuerpo no cambian)",
+        _ => "abierto",
     };
     let mut text = format!(
         "push de {branch} ({short}, {} commits)\nPR #{} {what}: {}",
@@ -184,6 +191,24 @@ pub(crate) async fn run<W: WorkingTree, H: CodeHost>(
         text.push_str("\nlos criterios no se verificaron: pide una revisión con Melba");
     }
     Ok(output(text, false))
+}
+
+/// El cuerpo con la sección de criterios escrita desde la revisión, si su
+/// huella es `now` (ADR-0023 §5). Sin huella medida, nada queda verificado.
+fn write_criteria(
+    flow: &Mutex<Flow>,
+    body: &str,
+    now: Option<&str>,
+) -> Result<(String, bool), PortError> {
+    let f = lock(flow)?;
+    let review = f
+        .review
+        .as_ref()
+        .filter(|(hash, _)| now.is_some() && hash.as_deref() == now)
+        .map(|(_, results)| results.as_slice());
+    let (heading, next) = criteria::template_headings(&f.profile.pr_body);
+    let w = criteria::write(body, &f.criteria, review, &heading, next.as_deref());
+    Ok((w.body, w.unverified))
 }
 
 #[cfg(test)]
@@ -402,6 +427,55 @@ mod tests {
         review(&g, "h0");
         *g.tree.change_hash.lock().expect("lock") = "h1".into();
         assert!(g.open(MARKED).head.contains("no se verificaron"));
+    }
+
+    #[test]
+    fn con_el_pr_abierto_reescribe_solo_las_casillas_de_su_cuerpo() {
+        let f = fx();
+        with_criteria(&f);
+        // Primero sin revisión: sale sin verificar.
+        let o = f.open(MARKED);
+        assert!(o.head.contains("no se verificaron"), "{}", o.head);
+        // Alguien edita el PR en GitHub; el cuerpo que manda el modelo
+        // después no lo pisa.
+        let edited = f
+            .host
+            .host
+            .body_of(1)
+            .expect("PR")
+            .replace("Algo.", "Algo, editado a mano.");
+        block_on(merlin_ports::CodeHost::update_pull_request_body(
+            &f.host.host,
+            &merlin_ports::RepoRef {
+                owner: "farelosoft".into(),
+                name: "merlin".into(),
+            },
+            1,
+            &edited,
+        ))
+        .expect("editar");
+        review(&f, "h0");
+        let o = f.open(MARKED);
+        assert!(
+            o.head
+                .contains("se reescribieron sus casillas de criterios"),
+            "{}",
+            o.head
+        );
+        let body = f.host.host.body_of(1).expect("PR");
+        assert!(body.contains("Algo, editado a mano."), "{body}");
+        assert!(
+            body.contains("- [x] C1. Abre el PR. (src/pr.rs:40)"),
+            "{body}"
+        );
+        assert!(!body.contains("(sin verificar)"), "{body}");
+        // Otra vez con lo mismo: no hay nada que reescribir.
+        let o = f.open(MARKED);
+        assert!(
+            o.head.contains("(título y cuerpo no cambian)"),
+            "{}",
+            o.head
+        );
     }
 
     #[test]

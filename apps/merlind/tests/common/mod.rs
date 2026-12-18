@@ -190,6 +190,14 @@ impl CodeHost for SharedHost {
     ) -> Result<Option<PullRequest>, PortError> {
         self.0.find_pull_request(repo, head).await
     }
+    async fn update_pull_request_body(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        body: &str,
+    ) -> Result<(), PortError> {
+        self.0.update_pull_request_body(repo, number, body).await
+    }
 }
 
 impl CiProvider for SharedHost {

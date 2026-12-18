@@ -137,6 +137,26 @@ fn code_host_cumple_el_contrato() {
 }
 
 #[test]
+fn editar_el_cuerpo_manda_patch_solo_con_el_cuerpo() {
+    use merlin_ports::CodeHost;
+    let (gh, r) = replay(&["pulls-edit"]);
+    block_on(gh.update_pull_request_body(&merlin(), 253, "nuevo")).expect("editar");
+    assert!(matches!(
+        block_on(gh.update_pull_request_body(&merlin(), 999_999, "x")),
+        Err(PortError::NotFound(_))
+    ));
+    assert_eq!(r.pending(), 0, "todo lo grabado se usó");
+    let seen = r.seen.lock().expect("lock");
+    let sent: serde_json::Value =
+        serde_json::from_slice(seen[0].body.as_deref().expect("cuerpo")).expect("json");
+    assert_eq!(
+        sent,
+        serde_json::json!({ "body": "nuevo" }),
+        "ni título ni estado"
+    );
+}
+
+#[test]
 fn ci_provider_cumple_el_contrato_y_usa_etag() {
     let (gh, r) = replay(&["checks"]);
     block_on(contract::ci_provider(

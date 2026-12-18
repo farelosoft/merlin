@@ -245,6 +245,7 @@ impl CodeHost for FakeCodeHost {
             head: pr.head.clone(),
             head_sha: String::new(),
             open: true,
+            body: pr.body.clone(),
         };
         prs.push(created.clone());
         lock(&self.opened)?.push(pr.clone());
@@ -260,6 +261,32 @@ impl CodeHost for FakeCodeHost {
             .iter()
             .find(|p| p.open && p.head == head)
             .cloned())
+    }
+
+    async fn update_pull_request_body(
+        &self,
+        _repo: &RepoRef,
+        number: u64,
+        body: &str,
+    ) -> Result<(), PortError> {
+        let mut prs = lock(&self.prs)?;
+        let pr = prs
+            .iter_mut()
+            .find(|p| p.number == number)
+            .ok_or_else(|| PortError::NotFound(format!("PR #{number}")))?;
+        pr.body = body.to_owned();
+        Ok(())
+    }
+}
+
+impl FakeCodeHost {
+    /// El cuerpo actual del PR `number` (después de las ediciones).
+    pub fn body_of(&self, number: u64) -> Option<String> {
+        lock(&self.prs)
+            .ok()?
+            .iter()
+            .find(|p| p.number == number)
+            .map(|p| p.body.clone())
     }
 }
 

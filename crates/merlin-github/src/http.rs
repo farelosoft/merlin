@@ -15,6 +15,7 @@ pub const MAX_JSON: usize = 8 * 1024 * 1024;
 pub enum Method {
     Get,
     Post,
+    Patch,
 }
 
 impl Method {
@@ -22,6 +23,7 @@ impl Method {
         match self {
             Method::Get => "GET",
             Method::Post => "POST",
+            Method::Patch => "PATCH",
         }
     }
 }
@@ -61,6 +63,14 @@ impl Request {
     pub fn post(path: impl Into<String>, body: Vec<u8>) -> Self {
         Self {
             method: Method::Post,
+            body: Some(body),
+            ..Self::get(path)
+        }
+    }
+
+    pub fn patch(path: impl Into<String>, body: Vec<u8>) -> Self {
+        Self {
+            method: Method::Patch,
             body: Some(body),
             ..Self::get(path)
         }
@@ -146,6 +156,14 @@ impl Http for UreqHttp {
             Method::Post => self
                 .agent
                 .post(&url)
+                .header("authorization", &auth)
+                .header("accept", "application/vnd.github+json")
+                .header("x-github-api-version", "2022-11-28")
+                .header("content-type", "application/json")
+                .send(req.body.as_deref().unwrap_or_default()),
+            Method::Patch => self
+                .agent
+                .patch(&url)
                 .header("authorization", &auth)
                 .header("accept", "application/vnd.github+json")
                 .header("x-github-api-version", "2022-11-28")

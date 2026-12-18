@@ -82,6 +82,9 @@ pub struct PullRequest {
     pub head: String,
     pub head_sha: String,
     pub open: bool,
+    /// El cuerpo como está ahora en el host (alguien pudo editarlo).
+    #[serde(default)]
+    pub body: String,
 }
 
 pub trait CodeHost: Send + Sync {
@@ -104,6 +107,14 @@ pub trait CodeHost: Send + Sync {
         repo: &RepoRef,
         head: &str,
     ) -> impl Future<Output = Result<Option<PullRequest>, PortError>> + Send;
+
+    /// Reemplaza el cuerpo del PR `number`; el título y lo demás quedan.
+    fn update_pull_request_body(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        body: &str,
+    ) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
