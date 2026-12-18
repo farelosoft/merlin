@@ -12,6 +12,7 @@
 //! - Un `Finding` siempre trae `archivo:línea` y una falla observable.
 
 mod budget;
+pub mod criteria;
 mod error;
 pub mod evidence;
 mod finding;
