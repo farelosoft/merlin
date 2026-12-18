@@ -58,6 +58,13 @@ Empezar desde un issue (`merlin run --issue N`, `#N n` en el Inicio) ya no pasa 
 
 Recién con `CriteriaAgreed` la sesión pasa a construir. El escape de ADR-0010 sigue valiendo (una corrección chica, «ya está claro»): el humano lo salta con motivo, queda registrado, y entonces valen los criterios del issue tal como estaban.
 
+**Dos momentos para refinar, el mismo resultado.** El refinamiento se puede hacer al tomar la HU (lo de arriba) o antes, en una **sesión de refinamiento** dedicada a un lote de HU (`merlin refine #243 #244 …` o desde el Inicio). Esa sesión no construye nada: recorre las HU de una en una con los pasos 1 a 6 y deja cada una **refinada**:
+
+- El issue queda con los criterios acordados, una marca oculta `<!-- merlin:criterios-acordados por=<autor> fecha=<fecha> -->` y la etiqueta `refinada`, y en el Project pasa de *Borrador* a *Lista*.
+- Al tomar una HU refinada, la sesión **no** vuelve a Definir: `IssueLoaded` trae la marca, el harness registra `CriteriaAgreed` con los criterios del issue y el autor y la fecha de la marca, y se construye de inmediato.
+- Un agente autónomo solo toma HU refinadas (etiqueta y marca); una sin refinar la deja para la persona o para la próxima sesión de refinamiento.
+- Si alguien edita la sección de criterios de una HU refinada, la marca ya no coincide con el contenido (el harness guarda un hash de la sección en la marca) y la HU vuelve a contar como sin refinar.
+
 ### 1. De dónde salen los criterios: los acordados, o los del issue
 
 `merlin-domain` gana `criteria::parse(body) -> Vec<Criterion { n, text }>`: las casillas (`- [ ]` y `- [x]`) bajo un título que contiene «criterio» (sin distinguir mayúsculas). Si no hay un título así, todas las casillas del cuerpo. Sin casillas, no hay criterios: Melba revisa como hoy y el PR no tiene casillas que contrastar.
@@ -183,6 +190,7 @@ sequenceDiagram
 
 Respuestas de Fabio (2026-12-18). Mandan sobre el resto del documento si algo choca.
 
+- **Refinar por lote (2026-12-18):** además de al tomarla, una HU se puede refinar en una sesión exclusiva de refinamiento para dejar listo un lote que un agente pueda tomar en forma autónoma. El resultado es el mismo: criterios acordados en el issue, marca, etiqueta `refinada` y estado *Lista* (sección 0, «Dos momentos para refinar»).
 - **Refinar al tomar la HU:** los criterios no se toman tal como los escribió el humano. La primera etapa revisa qué pide la HU, pregunta contexto y alcance, contrasta con el código para asentar requerimientos y criterios, y los valida con el humano (sección 0).
 - **Un criterio `unclear`:** deja la revisión «con observaciones», para que un criterio sin verificar no pase como «sin hallazgos».
 - **`pr.open` con un criterio `unmet`:** no se niega. El PR sale con la casilla sin marcar y el motivo, y decide la persona.
