@@ -1,9 +1,9 @@
-# ADR-0023: Melba verifica cada criterio del issue con evidencia en el diff, y el harness marca los criterios del PR
+# ADR-0023: Los criterios se refinan con el humano al tomar la HU, Melba verifica cada uno con evidencia en el diff y el harness marca los del PR
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado (2026-12-18)
 - **Fecha:** 2026-12-18
 - **Decide:** Fabio
-- **Relacionado:** #229, #169 (criterio de salida de la v0.1), ADR-0018 (Melba v0), ADR-0021 (conector GitHub), ADR-0013 (guardrails deterministas), ADR-0015 (plantilla del PR)
+- **Relacionado:** #229, #169 (criterio de salida de la v0.1), ADR-0010 (puerta de preparación), ADR-0018 (Melba v0), ADR-0021 (conector GitHub), ADR-0013 (guardrails deterministas), ADR-0015 (plantilla del PR)
 
 ## Contexto
 
@@ -22,6 +22,7 @@ Lo que ya existe:
 Fuerzas:
 
 - **Lo verificable lo hace el harness (ADR-0013):** el harness puede comprobar que una evidencia existe y cae en el cambio, pero no puede comprobar que el criterio se cumple. Eso es juicio del modelo.
+- **Las HU las escribe un humano, de forma laxa:** «test con la fixture real» no dice qué fixture ni qué debe comprobar. Un criterio vago no se puede verificar, ni por Melba ni por nadie. Hoy el agente empieza a construir con el issue tal cual (ADR-0021 §7) y la puerta de ADR-0010 exige criterios, pero no que estén acordados con el humano.
 - **Un `[x]` sin evidencia es peor que un `[ ]`:** quien revisa el PR confía en la casilla y no mira.
 - **Costo:** no puede agregar otra pasada de modelo; tiene que entrar en la revisión que Melba ya hace.
 - **Agnóstico al stack (ADR-0011):** nada de reglas propias de Rust para decidir qué es un test.
@@ -42,13 +43,26 @@ Fuerzas:
 
 ## Decisión
 
-**Melba responde cada criterio con `melba.criterion`, cuya evidencia el harness valida, y `pr.open` arma la sección de criterios del PR desde esa revisión (opciones 2 y 2).** Así el modelo sigue juzgando si un criterio se cumple, pero ya no puede marcar `[x]` sin decir dónde está el cumplimiento, y el PR muestra lo que Melba encontró, no lo que el agente dijo.
+**Al tomar una HU, la primera etapa es refinarla con el humano hasta acordar criterios medibles. Melba responde cada criterio acordado con `melba.criterion`, cuya evidencia el harness valida, y `pr.open` arma la sección de criterios del PR desde esa revisión (opciones 2 y 2).** Así los criterios que se verifican son los que el humano aprobó, el modelo sigue juzgando si se cumplen, pero ya no puede marcar `[x]` sin decir dónde está el cumplimiento, y el PR muestra lo que Melba encontró, no lo que el agente dijo.
 
-### 1. Los criterios salen del issue, los extrae el harness
+### 0. Refinar la HU al tomarla (fase Definir, ADR-0010)
+
+Empezar desde un issue (`merlin run --issue N`, `#N n` en el Inicio) ya no pasa directo a construir. La sesión arranca en **Definir**, con la política de solo lectura de antes de la puerta (ADR-0010):
+
+1. **Leer lo que pide la HU:** el issue, su padre (Feature o Spike) y el ADR o HLD que enlaza.
+2. **Contrastar con el código:** el agente busca dónde vive lo que la HU toca (`code.outline`, `grep`, `fs.read`) y qué existe ya (tests, fixtures, tipos), para que los criterios hablen del código real.
+3. **Preguntar lo que falta:** contexto, alcance y lo que quedó ambiguo, en preguntas concretas con una propuesta cada una («¿"la fixture real" es `openrouter/404-politica.sse`? Propongo que el test la cargue con `include_str!`»). No se adivina.
+4. **Proponer los criterios refinados:** cada uno observable y verificable desde el cambio («el test carga `openrouter/404-politica.sse` y comprueba que el error dice "⌃O m"»), más el alcance (qué entra y qué no).
+5. **El humano los valida:** aprueba, corrige o pide otra vuelta. La aprobación queda como evento **`CriteriaAgreed { criteria, scope, approved_by }`**, con fecha y autor, como toda aprobación de la puerta.
+6. **El harness actualiza el issue:** reemplaza la sección de criterios del cuerpo con los acordados (y deja el texto original al final, en un bloque `<details>`), con una tool de clase `write` sobre `IssueTracker` que pide permiso como cualquier escritura remota. Así el issue, la revisión y el PR hablan de lo mismo.
+
+Recién con `CriteriaAgreed` la sesión pasa a construir. El escape de ADR-0010 sigue valiendo (una corrección chica, «ya está claro»): el humano lo salta con motivo, queda registrado, y entonces valen los criterios del issue tal como estaban.
+
+### 1. De dónde salen los criterios: los acordados, o los del issue
 
 `merlin-domain` gana `criteria::parse(body) -> Vec<Criterion { n, text }>`: las casillas (`- [ ]` y `- [x]`) bajo un título que contiene «criterio» (sin distinguir mayúsculas). Si no hay un título así, todas las casillas del cuerpo. Sin casillas, no hay criterios: Melba revisa como hoy y el PR no tiene casillas que contrastar.
 
-El issue llega como `IssueLoaded` en la sesión de origen. La revisión toma los criterios de ahí, no del texto que escribió el modelo.
+La revisión usa, en orden: los de `CriteriaAgreed` de la sesión de origen; si no hay (escape), los de `IssueLoaded`. Nunca el texto que escribió el modelo en otro lado.
 
 ### 2. `melba.criterion`
 
@@ -112,7 +126,12 @@ sequenceDiagram
     participant H as Harness (validación)
     participant G as GitHub
 
-    D->>D: IssueLoaded → criterios del issue
+    actor P as Persona
+    D->>A: IssueLoaded (fase Definir, solo lectura)
+    A->>A: lee la HU, su padre y el código
+    A->>P: preguntas de contexto y alcance + criterios propuestos
+    P-->>D: aprueba (o corrige)
+    D->>D: CriteriaAgreed; actualiza el issue (con permiso)
     D->>M: spec + criterios numerados + diff
     loop por criterio
         M->>H: melba.criterion { n, status, evidence, why }
@@ -134,7 +153,11 @@ sequenceDiagram
 
 | Caso | Qué pasa |
 | --- | --- |
-| El issue no tiene casillas | Sin criterios: Melba revisa como hoy y `pr.open` no toca la sección |
+| El issue no tiene casillas | El refinamiento las propone: el humano las aprueba como cualquier criterio |
+| El humano salta el refinamiento (escape) | Valen las casillas del issue; sin casillas, Melba revisa como hoy y `pr.open` no toca la sección |
+| El humano no responde las preguntas | La sesión queda en Definir, esperando, como una aprobación pendiente: no construye |
+| Los criterios cambian a mitad de la construcción | Se vuelve a acordar (nuevo `CriteriaAgreed`, que reemplaza al anterior) y se actualiza el issue |
+| Sin permiso para editar el issue (token sin `issues: write`) | Los criterios acordados valen igual desde el evento; el aviso dice que el issue quedó sin actualizar |
 | La sesión no empezó desde un issue | No hay `IssueLoaded`: sin criterios. Con `--focus`, tampoco (es texto libre) |
 | El agente cambia el código después de la revisión | La huella no coincide: `pr.open` desmarca y avisa |
 | Melba marca `met` con evidencia fuera del cambio | Rechazado: el cumplimiento tiene que estar en lo que el PR trae |
@@ -147,16 +170,20 @@ sequenceDiagram
 ## Consecuencias
 
 - **Se gana:** un `[x]` en un PR de merlin significa «Melba lo encontró en esta línea del cambio». Un criterio sin cumplir rechaza la revisión aunque no haya un bug con ubicación.
-- **Se paga:** una tool más, un evento y un campo en `ReviewFinished`, un poco más de prompt y de pasos por revisión (una llamada por criterio; los issues tienen 2 a 5). Más rechazos al principio: criterios vagos («funciona bien») quedan `unclear`, y eso empuja a escribir criterios medibles.
+- **Se paga:** una etapa más al empezar cada HU, con preguntas que esperan al humano (a cambio, menos retrabajo y criterios que sí se pueden verificar); una tool más, un evento y un campo en `ReviewFinished`, un poco más de prompt y de pasos por revisión (una llamada por criterio; los issues tienen 2 a 5). Más rechazos al principio: criterios vagos («funciona bien») quedan `unclear`, y eso empuja a escribir criterios medibles.
 - **No se gana:** que el harness sepa si el criterio se cumple de verdad. La evidencia prueba que hay algo en ese lugar; el juicio sigue siendo del modelo.
-- **El HLD cambia:** la secuencia de Melba suma `melba.criterion` y `pr.open` toma la revisión.
+- **El HLD cambia:** empezar desde un issue pasa por Definir con `CriteriaAgreed`; la secuencia de Melba suma `melba.criterion` y `pr.open` toma la revisión.
 - **Cómo se verifica:**
+  - Con modelo falso: una sesión desde un issue no puede escribir archivos hasta `CriteriaAgreed`; el issue se actualiza con los criterios acordados y el original queda en `<details>`.
   - Con modelo falso: `criteria::parse` sobre issues reales del repo (#204, #208, #227), el rechazo de `met` sin evidencia, el veredicto con criterios y el armado de la sección en `pr.open` con revisión, sin revisión y con otra huella.
   - El caso de #229 como fixture: el diff de PR #225 con el criterio de #204. Con modelo falso que responde `met` apuntando a un test que no usa la fixture, el harness lo acepta (la evidencia existe): el test documenta ese límite. Con modelo real (`--ignored`): Melba marca el criterio `unmet` o `unclear` en al menos 2 de 3 corridas.
   - Validar una respuesta de `melba.criterion` < 1 ms, como un hallazgo.
 
-## Preguntas abiertas
+## Decisiones de la revisión
 
-1. **¿Un criterio `unclear` deja la revisión «con observaciones» o no debería contar?** Propuesta: cuenta, así un criterio sin verificar no pasa como «sin hallazgos».
-2. **¿`pr.open` debe negarse si hay un criterio `unmet`?** Propuesta: no. El PR sale con la casilla sin marcar y el motivo, y la persona decide. Negarse rompería el flujo autónomo de #169 sin dar otra salida que no sea mentir en la revisión.
-3. **¿Los criterios que no se pueden verificar en el código (pruebas manuales, «Fabio revisa») van en otra sección del issue?** Propuesta: por ahora quedan `unclear` con su porqué; si molestan, una convención en la plantilla de issues (`## Verificación manual`) que `criteria::parse` no lee.
+Respuestas de Fabio (2026-12-18). Mandan sobre el resto del documento si algo choca.
+
+- **Refinar al tomar la HU:** los criterios no se toman tal como los escribió el humano. La primera etapa revisa qué pide la HU, pregunta contexto y alcance, contrasta con el código para asentar requerimientos y criterios, y los valida con el humano (sección 0).
+- **Un criterio `unclear`:** deja la revisión «con observaciones», para que un criterio sin verificar no pase como «sin hallazgos».
+- **`pr.open` con un criterio `unmet`:** no se niega. El PR sale con la casilla sin marcar y el motivo, y decide la persona.
+- **Criterios de verificación manual** («Fabio lo prueba en pty»): por ahora quedan `unclear` con su porqué. Si molestan, una sección `## Verificación manual` en la plantilla de issues que `criteria::parse` no lee.
