@@ -115,19 +115,22 @@ fn ids_se_muestran_y_parsean() {
 /// una edición de `error.rs`. Ningún commit, test, fmt ni archivo de tests.
 #[test]
 fn listo_con_evidencia_detecta_los_tres_cierres_de_la_corrida_169() {
-    use merlin_domain::evidence::{Claim, DoneCall, unbacked};
+    use merlin_domain::evidence::{Call, Claim, unbacked};
     let done = [
-        DoneCall {
+        Call {
             tool: "fs.read",
             args_json: r#"{"path":"crates/merlin-model-openai/tests/fixtures_reales.rs"}"#,
+            ok: true,
         },
-        DoneCall {
+        Call {
             tool: "grep",
             args_json: r#"{"pattern":"PortError::NotFound"}"#,
+            ok: true,
         },
-        DoneCall {
+        Call {
             tool: "fs.edit",
             args_json: r#"{"path":"crates/merlin-model-openai/src/error.rs"}"#,
+            ok: true,
         },
     ];
     let turn = |n: u8| {

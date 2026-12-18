@@ -1,13 +1,14 @@
 //! Listo con evidencia (#211): lo que el texto final del agente afirma
 //! («hice el commit», «los tests pasan») contra lo que la sesión registra.
 //! Determinista y sin modelo: frases simples por oración y las tools que
-//! terminaron bien. Si no cuadra, el harness lo dice; no corrige nada.
+//! terminaron. Si no cuadra, el harness lo dice; no corrige nada.
 
-/// Una tool que terminó bien en la sesión.
+/// Una tool que terminó en la sesión, en orden: bien (`ok`) o con error.
 #[derive(Debug, Clone, Copy)]
-pub struct DoneCall<'a> {
+pub struct Call<'a> {
     pub tool: &'a str,
     pub args_json: &'a str,
+    pub ok: bool,
 }
 
 /// Algo que el agente dice que hizo.
@@ -18,6 +19,8 @@ pub enum Claim {
     Fmt,
     NewTest,
     PullRequest,
+    /// El último `pr.open` falló y el cierre no lo dice (#227).
+    PrFailed,
 }
 
 impl Claim {
@@ -26,29 +29,61 @@ impl Claim {
         match self {
             Claim::Commit => "dice que hizo un commit; ningún git.commit terminó bien",
             Claim::Tests => {
-                "dice que corrió los tests; no hay ningún comando de tests que haya terminado"
+                "dice que los tests pasan; la última corrida de tests (o check.sh) falló o no hubo ninguna"
             }
             Claim::Fmt => {
                 "dice que formateó el código; no hay ningún comando fmt que haya terminado"
             }
             Claim::NewTest => "dice que agregó un test; no se escribió ningún archivo de tests",
             Claim::PullRequest => "dice que abrió el PR; ningún pr.open terminó bien",
+            Claim::PrFailed => "el último pr.open falló y el cierre no lo menciona",
         }
     }
 }
 
-/// Lo que `text` afirma sin respaldo en `done` (las tools que terminaron bien
-/// en la sesión), sin repetir y en orden.
-pub fn unbacked(text: &str, done: &[DoneCall<'_>]) -> Vec<Claim> {
+/// Lo que `text` afirma sin respaldo en `calls` (las tools que terminaron
+/// en la sesión, en orden), sin repetir y en orden.
+pub fn unbacked(text: &str, calls: &[Call<'_>]) -> Vec<Claim> {
     let mut out = Vec::new();
-    for sentence in sentences(text) {
-        for claim in claims(&sentence) {
-            if !out.contains(&claim) && !backed(claim, done) {
+    let sentences = sentences(text);
+    for sentence in &sentences {
+        for claim in claims(sentence) {
+            if !out.contains(&claim) && !backed(claim, calls) {
                 out.push(claim);
             }
         }
     }
+    let pr_failed = calls
+        .iter()
+        .rev()
+        .find(|c| c.tool == "pr.open")
+        .is_some_and(|c| !c.ok);
+    if pr_failed && !sentences.iter().any(|s| tells_pr_failed(s)) {
+        out.push(Claim::PrFailed);
+    }
     out
+}
+
+/// Una oración que habla del PR (o del push) y de que no salió.
+fn tells_pr_failed(s: &str) -> bool {
+    let pr = s
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| matches!(w, "pr" | "push" | "pull" | "publicar" | "publiqué"))
+        || s.contains("pr.open");
+    pr && has(
+        s,
+        &[
+            "fall",
+            "rechaz",
+            "error",
+            "no ",
+            "pendiente",
+            "falta",
+            "bloque",
+            "fail",
+            "reject",
+        ],
+    )
 }
 
 /// Oraciones en minúsculas, sin marcas de markdown. Una línea de lista
@@ -176,19 +211,27 @@ fn claims(s: &str) -> Vec<Claim> {
     out
 }
 
-fn backed(claim: Claim, done: &[DoneCall<'_>]) -> bool {
-    let shell = |words: &[&str]| {
-        done.iter()
-            .any(|c| c.tool.starts_with("shell") && has(&c.args_json.to_lowercase(), words))
+fn backed(claim: Claim, calls: &[Call<'_>]) -> bool {
+    let is_shell = |c: &Call<'_>, words: &[&str]| {
+        c.tool.starts_with("shell") && has(&c.args_json.to_lowercase(), words)
     };
+    let shell = |words: &[&str]| calls.iter().any(|c| c.ok && is_shell(c, words));
+    let ok_tool = |name: &str| calls.iter().any(|c| c.ok && c.tool == name);
     match claim {
-        Claim::Commit => done.iter().any(|c| c.tool == "git.commit") || shell(&["git commit"]),
-        Claim::Tests => shell(&["test", "pytest", "jest", "vitest"]),
+        Claim::Commit => ok_tool("git.commit") || shell(&["git commit"]),
+        // Cuenta la última corrida: una anterior en verde no tapa un rojo.
+        Claim::Tests => calls
+            .iter()
+            .rev()
+            .find(|c| is_shell(c, &["test", "pytest", "jest", "vitest", "check.sh"]))
+            .is_some_and(|c| c.ok),
         Claim::Fmt => shell(&["fmt", "prettier", "black", "format"]),
-        Claim::NewTest => done.iter().any(|c| {
-            matches!(c.tool, "fs.write" | "fs.edit") && c.args_json.to_lowercase().contains("test")
+        Claim::NewTest => calls.iter().any(|c| {
+            c.ok && matches!(c.tool, "fs.write" | "fs.edit")
+                && c.args_json.to_lowercase().contains("test")
         }),
-        Claim::PullRequest => done.iter().any(|c| c.tool == "pr.open"),
+        Claim::PullRequest => ok_tool("pr.open"),
+        Claim::PrFailed => false,
     }
 }
 
@@ -196,8 +239,52 @@ fn backed(claim: Claim, done: &[DoneCall<'_>]) -> bool {
 mod tests {
     use super::*;
 
-    fn call<'a>(tool: &'a str, args_json: &'a str) -> DoneCall<'a> {
-        DoneCall { tool, args_json }
+    fn call<'a>(tool: &'a str, args_json: &'a str) -> Call<'a> {
+        Call {
+            tool,
+            args_json,
+            ok: true,
+        }
+    }
+
+    fn failed<'a>(tool: &'a str, args_json: &'a str) -> Call<'a> {
+        Call {
+            ok: false,
+            ..call(tool, args_json)
+        }
+    }
+
+    #[test]
+    fn la_ultima_corrida_de_tests_manda() {
+        // #227, cierre real de la corrida de #169: check.sh en rojo después
+        // de un cargo test en verde.
+        let text = "Listo: pasaron todos los tests.";
+        let calls = [
+            call(
+                "shell",
+                r#"{"command":"cargo test -p merlin-model-openai"}"#,
+            ),
+            failed("shell", r#"{"command":"scripts/check.sh"}"#),
+        ];
+        assert_eq!(unbacked(text, &calls), [Claim::Tests]);
+        let green = [calls[1], call("shell", r#"{"command":"scripts/check.sh"}"#)];
+        assert!(unbacked(text, &green).is_empty());
+    }
+
+    #[test]
+    fn un_pr_open_fallido_que_el_cierre_calla() {
+        // #227, cierre real: pr.open rechazado por el hook.
+        let calls = [
+            call("git.commit", "{}"),
+            failed("pr.open", r#"{"kind":"fix"}"#),
+        ];
+        let text = "El commit y el cambio ya estaban listos.";
+        assert_eq!(unbacked(text, &calls), [Claim::PrFailed]);
+        let honest = "Hice el commit, pero el PR no se abrió: el hook pre-push lo rechazó.";
+        assert!(unbacked(honest, &calls).is_empty());
+        // Un reintento que salió bien lo arregla.
+        let retried = [calls[0], calls[1], call("pr.open", "{}")];
+        assert!(unbacked(text, &retried).is_empty());
     }
 
     #[test]
