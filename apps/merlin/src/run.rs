@@ -29,6 +29,17 @@ pub fn default_model(store: &SqliteStore) -> String {
         .unwrap_or_else(|| merlin_models::DEFAULT_MODEL.to_owned())
 }
 
+/// Cuánto esperar la primera respuesta del modelo (`model.sin_respuesta_s`, #258).
+pub(crate) fn stall_ms(store: &SqliteStore) -> u64 {
+    use merlin_ports::ConfigStore;
+    let pairs = pollster::block_on(store.config()).unwrap_or_default();
+    let refs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    merlin_domain::settings::stall_ms(&refs)
+}
+
 /// Los respaldos de `model.fallback` (#150) que se pueden armar.
 pub(crate) fn fallback(store: &SqliteStore) -> Vec<(String, AnyModel)> {
     use merlin_ports::ConfigStore;
@@ -127,6 +138,7 @@ pub fn run(opts: RunOpts) -> Result<ExitCode> {
             model: bare(&model).to_owned(),
             max_steps: opts.max_steps.unwrap_or(AgentConfig::default().max_steps),
             work_window,
+            stall_ms: stall_ms(&store),
             ..AgentConfig::default()
         },
         &mut term,

@@ -82,6 +82,26 @@ En la TUI: `ctrl-o`, «Modelos de respaldo».
   proveedor; si no la dice, una hora), el turno siguiente vuelve a él.
 - Si todos están agotados, el turno se detiene y dice cuál vuelve primero y
   en cuánto.
+- Un proveedor saturado (503, «high demand») o que no responde también
+  pasa al respaldo: tras 2 reintentos, en el mismo turno, con el motivo
+  «gemini/… no responde (…)». Ese modelo queda de lado 5 min: si vuelves
+  a escribir en la sesión, sigue con el respaldo, y después vuelve a
+  probar el preferido. Sin respaldo, se usan los 4 reintentos.
 - `merlin usage` separa el costo por el modelo que respondió cada paso.
+
+### Cuando el modelo no responde
+
+Si una llamada pasa **90 s sin ninguna respuesta** (ni un token ni un
+pensamiento), merlin la corta y la reintenta; la TUI lo dice: «↻
+gemini/…: sin respuesta del modelo en 90 s — reintento 1». Una respuesta
+que ya empezó a llegar no se corta, aunque tarde. Para cambiar la espera
+(10 a 600 s):
+
+```sh
+merlin config set model.sin_respuesta_s 120
+```
+
+En la TUI: `ctrl-o`, «Sin respuesta del modelo (s)». Vale para las
+sesiones nuevas.
 - Los modelos sin key o sin adaptador se saltan (lo anota el log del
   daemon).

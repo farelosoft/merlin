@@ -283,6 +283,16 @@ pub async fn default_model<B: Backend>(state: &State<B>) -> String {
         .unwrap_or_else(|| state.backend.default_model())
 }
 
+/// Cuánto esperar la primera respuesta del modelo (`model.sin_respuesta_s`, #258).
+pub async fn stall_ms<B: Backend>(state: &State<B>) -> u64 {
+    let pairs = state.store.config().await.unwrap_or_default();
+    let refs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    merlin_domain::settings::stall_ms(&refs)
+}
+
 /// Los modelos de respaldo de `model.fallback` (#150) ya armados. Los que no
 /// tienen adaptador o key quedan fuera: lo dice el log.
 pub async fn fallback<B: Backend>(state: &State<B>) -> Vec<(String, B::Model)> {
@@ -360,6 +370,7 @@ pub async fn create<B: Backend>(
     } = state.backend.build(&workspace, &state.store, &model)?;
     let config = AgentConfig {
         work_window: work_window(state, &workspace).await?,
+        stall_ms: stall_ms(state).await,
         model: merlin_models::bare(&model).to_owned(),
         project,
         task,

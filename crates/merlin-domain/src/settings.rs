@@ -29,6 +29,13 @@ pub const MODEL_DEFAULT: &str = "model.default";
 /// Modelos de respaldo, en orden, separados por comas (#150): si el activo
 /// agota su cuota, la sesión sigue con el primero disponible.
 pub const MODEL_FALLBACK: &str = "model.fallback";
+/// Segundos sin ninguna respuesta del modelo tras los que la llamada se
+/// corta y se reintenta (o pasa al respaldo) (#258).
+pub const MODEL_STALL: &str = "model.sin_respuesta_s";
+/// Valor de fábrica de [`MODEL_STALL`]: los modelos con razonamiento largo
+/// pueden tardar en dar el primer evento, así que no menos de un minuto.
+pub const DEFAULT_STALL_SECS: u64 = 90;
+const STALL_RANGE: std::ops::RangeInclusive<u64> = 10..=600;
 
 /// Modelo de Melba por riesgo y tamaño del diff (ADR-0018 §9):
 /// `proveedor/modelo` o vacío (sin celda).
@@ -204,6 +211,11 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         "modelos de respaldo, en orden y separados por comas (proveedor/modelo); si el activo agota su cuota, la sesión sigue con el primero disponible y vuelve al preferido cuando recupera la cuota",
     ),
     (
+        MODEL_STALL,
+        "90",
+        "segundos sin ninguna respuesta del modelo tras los que la llamada se corta y se reintenta, o sigue con el respaldo (10 a 600)",
+    ),
+    (
         MELBA_AUTO_LOW,
         "nada",
         "al terminar un turno que escribió archivos, con riesgo bajo: nada, sugerir revisar con Melba o lanzarla",
@@ -324,6 +336,14 @@ pub fn spec(key: &str) -> Option<(&'static str, Kind)> {
         ),
         MODEL_DEFAULT => ("Modelo por defecto", ROUTE),
         MODEL_FALLBACK => ("Modelos de respaldo", FALLBACK),
+        MODEL_STALL => (
+            "Sin respuesta del modelo (s)",
+            Kind::Number {
+                min: 10,
+                max: 600,
+                steps: &[30, 60, 90, 120, 180, 300, 600],
+            },
+        ),
         THEME => ("Tema", Kind::Choice(&["auto", "oscuro", "claro"])),
         TUI_DETAIL => ("Detalle de la TUI", Kind::Choice(&["simple", "detallado"])),
         TUI_MANOLO => ("Manolo", Kind::Choice(ManoloMode::VALUES)),
@@ -485,6 +505,7 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
         k if MELBA_AUTO.contains(&k) => AutoAction::parse(value)
             .map(|a| a.as_str().to_owned())
             .ok_or_else(|| format!("{k} es nada, sugerir o lanzar, no {value:?}")),
+        MODEL_STALL => number(MODEL_STALL, value, *STALL_RANGE.start(), *STALL_RANGE.end()),
         MELBA_LONG_TOKENS => number(MELBA_LONG_TOKENS, value, 1_000, 10_000_000),
         MELBA_RISK_LINES => number(MELBA_RISK_LINES, value, 1, 1_000_000),
         MELBA_RISK_FILES => number(MELBA_RISK_FILES, value, 1, 10_000),
@@ -550,6 +571,14 @@ pub fn value_of<'a>(pairs: &'a [(&'a str, &'a str)], key: &str) -> String {
                 .map(|(_, d, _)| (*d).to_owned())
         })
         .unwrap_or_default()
+}
+
+/// Milisegundos sin respuesta del modelo antes de cortar la llamada (#258).
+pub fn stall_ms(pairs: &[(&str, &str)]) -> u64 {
+    value_of(pairs, MODEL_STALL)
+        .parse::<u64>()
+        .unwrap_or(DEFAULT_STALL_SECS)
+        .saturating_mul(1000)
 }
 
 /// Ruteo y reglas de riesgo de Melba, de lo guardado.

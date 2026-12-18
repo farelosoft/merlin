@@ -95,6 +95,7 @@ pub fn refine(opts: RefineOpts) -> Result<ExitCode> {
             model: bare(&model).to_owned(),
             work_window: crate::run::work_window(&store, &workspace)?,
             task: Some("refinamiento".into()),
+            stall_ms: crate::run::stall_ms(&store),
             ..AgentConfig::default()
         },
         &mut term,

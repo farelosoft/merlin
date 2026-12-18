@@ -16,6 +16,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 
 /// Si un proveedor agota su cuota sin decir cuándo vuelve, se le da por
@@ -29,6 +30,13 @@ const MAX_RATE_WAIT_MS: u64 = 120_000;
 /// Con respaldo, un límite de tasa que pide esperar más que esto pasa al
 /// siguiente modelo en vez de esperar (#201).
 const SWITCH_AFTER_MS: u64 = 15_000;
+/// Reintentos de un fallo pasajero (503, llamada sin respuesta) antes de
+/// pasar al respaldo, si lo hay (#258). Sin respaldo, valen todos los de
+/// `max_retries`.
+const SWITCH_AFTER_RETRIES: u32 = 2;
+/// Un modelo que dejó de responder queda de lado este tiempo: el turno
+/// siguiente sigue con el respaldo y después vuelve a probarlo (#258).
+const TRANSIENT_COOLDOWN_MS: u64 = 5 * 60 * 1000;
 /// Resultado que ven el modelo y los clientes de una tool cortada por `Cancel`.
 const CANCELLED: &str = "cancelada por el usuario";
 /// Un error que vuelve al dominio como motivo de fallo se recorta.
@@ -47,6 +55,10 @@ pub struct AgentConfig {
     pub tool_timeout_ms: u64,
     /// Reintentos ante errores reintentables del modelo (429, 5xx, cortes).
     pub max_retries: u32,
+    /// Una llamada al modelo sin ningún evento en este tiempo se corta y
+    /// cuenta como reintento (#258); 0 la deja esperar lo que diga el
+    /// transporte.
+    pub stall_ms: u64,
     /// Fracción de la ventana de trabajo a partir de la cual se corta el
     /// turno. Sin compactación todavía: mejor un error claro que un 400.
     pub context_limit: f32,
@@ -75,6 +87,7 @@ impl Default for AgentConfig {
             head_bytes: 16 * 1024,
             tool_timeout_ms: 120_000,
             max_retries: 4,
+            stall_ms: merlin_domain::settings::DEFAULT_STALL_SECS * 1000,
             context_limit: 0.85,
             work_window: merlin_domain::settings::DEFAULT_WORK_WINDOW,
             project: None,
@@ -499,6 +512,24 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     }
                     continue;
                 }
+                Called::Failed(e @ (PortError::Unavailable(_) | PortError::Timeout(_)))
+                    if self.next_available(self.clock.now().0).is_some() =>
+                {
+                    // #258: un 503 o una llamada sin respuesta que se repite
+                    // no cierra el turno si hay con quién seguir.
+                    let now = self.clock.now().0;
+                    let until = now.saturating_add(TRANSIENT_COOLDOWN_MS);
+                    self.chain[self.active].until = Some(until);
+                    if let Some(i) = self.next_available(now) {
+                        let reason = format!(
+                            "{} no responde ({})",
+                            self.chain[self.active].spec,
+                            transient_text(&e)
+                        );
+                        self.switch_to(i, turn, reason, Some(until), obs).await?;
+                    }
+                    continue;
+                }
                 Called::Failed(PortError::QuotaExhausted {
                     until_ms: Some(until),
                 }) => {
@@ -702,17 +733,31 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         let mut attempt = 0u32;
         loop {
             let started = self.clock.now().0;
+            let first = AtomicU64::new(0);
             let mut timed = Timed {
                 inner: &mut *obs,
                 clock: &self.clock,
-                first: None,
+                first: &first,
             };
-            let Some(res) =
-                or_cancel(self.model.complete(&self.req, &mut timed), cancel.as_mut()).await
-            else {
+            let stall = self.config.stall_ms;
+            let call = until_stall(
+                self.model.complete(&self.req, &mut timed),
+                async move {
+                    if stall == 0 {
+                        std::future::pending::<()>().await;
+                    }
+                    self.clock.sleep(stall).await;
+                },
+                &first,
+            );
+            let Some(res) = or_cancel(call, cancel.as_mut()).await else {
                 return Ok(Called::Cancelled);
             };
-            let first = timed.first;
+            let res = res.unwrap_or(Err(PortError::Timeout(stall)));
+            let first = match first.load(Ordering::Relaxed) {
+                0 => None,
+                t => Some(t),
+            };
             match res {
                 Ok(resp) => {
                     let timing = Timing {
@@ -727,6 +772,12 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 {
                     return Ok(Called::Failed(PortError::RateLimited { retry_after_ms }));
                 }
+                Err(e @ (PortError::Unavailable(_) | PortError::Timeout(_)))
+                    if attempt >= SWITCH_AFTER_RETRIES
+                        && self.next_available(self.clock.now().0).is_some() =>
+                {
+                    return Ok(Called::Failed(e));
+                }
                 Err(e) if e.is_retryable() && attempt < self.config.max_retries => {
                     attempt += 1;
                     let (wait_ms, error) = match e {
@@ -736,6 +787,10 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                                 "{}: límite de peticiones del proveedor",
                                 self.active_model()
                             ),
+                        ),
+                        PortError::Timeout(_) => (
+                            backoff_ms(attempt),
+                            format!("{}: {}", self.active_model(), transient_text(&e)),
                         ),
                         _ => (backoff_ms(attempt), short(&e.to_string())),
                     };
@@ -1103,15 +1158,51 @@ struct Timing {
 struct Timed<'a, O, C> {
     inner: &'a mut O,
     clock: &'a C,
-    first: Option<u64>,
+    /// Instante del primer evento (ms Unix); 0 mientras no llega ninguno.
+    first: &'a AtomicU64,
 }
 
 impl<O: ModelSink, C: Clock> ModelSink for Timed<'_, O, C> {
     fn on_event(&mut self, ev: ModelEvent<'_>) {
-        if self.first.is_none() {
-            self.first = Some(self.clock.now().0);
+        if self.first.load(Ordering::Relaxed) == 0 {
+            self.first
+                .store(self.clock.now().0.max(1), Ordering::Relaxed);
         }
         self.inner.on_event(ev);
+    }
+}
+
+/// Espera `f`, salvo que `stall` termine antes de que llegue el primer
+/// evento del modelo (`first` sigue en 0): entonces `None` y `f` se suelta
+/// (#258). Con el primer evento ya llegado, la espera es la de `f`.
+async fn until_stall<F: Future, S: Future<Output = ()>>(
+    f: F,
+    stall: S,
+    first: &AtomicU64,
+) -> Option<F::Output> {
+    let mut f = pin!(f);
+    let mut stall = pin!(stall);
+    let mut watching = true;
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(v) = f.as_mut().poll(cx) {
+            return Poll::Ready(Some(v));
+        }
+        if watching && first.load(Ordering::Relaxed) != 0 {
+            watching = false;
+        }
+        if watching && stall.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// Un fallo pasajero dicho para una persona.
+fn transient_text(e: &PortError) -> String {
+    match e {
+        PortError::Timeout(ms) => format!("sin respuesta del modelo en {} s", ms / 1000),
+        other => short(&other.to_string()),
     }
 }
 
