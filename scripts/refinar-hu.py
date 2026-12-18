@@ -107,7 +107,7 @@ def to_lista(repo, number, owner, project):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p = argparse.ArgumentParser(description="Deja refinadas HU (ADR-0023 §0) sin pasar el cuerpo por el modelo.")
     p.add_argument("lote", help="JSON con por, fecha y hu")
     p.add_argument("--repo", default="farelosoft/merlin")
     p.add_argument("--owner", default="farelosoft", help="dueño del Project")
