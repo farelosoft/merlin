@@ -60,6 +60,7 @@ impl IssueStart {
                 number: self.issue.number,
                 title: self.issue.title.clone(),
                 url: self.issue.url.clone(),
+                body: Some(self.issue.body.clone()),
             },
             Event::BranchCreated {
                 name: self.branch.name.clone(),
@@ -256,6 +257,9 @@ mod tests {
         assert!(p.contains("recién creada desde `main`"), "{p}");
         let kinds: Vec<_> = s.events().iter().map(Event::kind).collect();
         assert_eq!(kinds, ["IssueLoaded", "BranchCreated"]);
+        // El cuerpo va como dato (ADR-0023 §1): de ahí salen los criterios.
+        let evs = s.events();
+        assert_eq!(merlin_protocol::criteria_of(&evs).len(), 1);
     }
 
     #[test]

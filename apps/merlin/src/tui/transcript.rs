@@ -1074,6 +1074,7 @@ impl Transcript {
                 number,
                 title,
                 url,
+                ..
             } => {
                 self.drop_live();
                 self.push(Block::Note(format!(

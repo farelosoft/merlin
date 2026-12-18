@@ -13,6 +13,7 @@
 
 pub mod wire;
 
+use merlin_domain::criteria::Criterion;
 use merlin_domain::melba::{RiskAssessment, Routed};
 use merlin_domain::{Decision, Finding, PermissionClass, ToolCallId, TurnId, TurnState, Usage};
 use merlin_ports::{ArtifactId, Content, StopReason};
@@ -317,13 +318,26 @@ pub enum Event {
         unpriced: u64,
     },
     /// La sesión empezó desde un issue (ADR-0021 §6). Su cuerpo va como
-    /// primer mensaje.
+    /// primer mensaje y, como dato, en `body` (ADR-0023 §1): de ahí salen
+    /// los criterios. Sesiones viejas: sin `body`.
     IssueLoaded {
         /// `owner/nombre`.
         repo: String,
         number: u64,
         title: String,
         url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+    },
+    /// El humano aprobó los criterios de la HU (ADR-0023 §0). El último de
+    /// la sesión manda sobre los del issue.
+    CriteriaAgreed {
+        criteria: Vec<String>,
+        #[serde(default)]
+        scope: String,
+        approved_by: String,
+        /// ms Unix.
+        at: u64,
     },
     /// El harness dejó la carpeta en la rama del issue: la creó desde
     /// `base` o, con `existed`, cambió a la que ya había.
@@ -408,6 +422,7 @@ impl Event {
             Event::ChangeMeasured { .. } => "ChangeMeasured",
             Event::SpendWarning { .. } => "SpendWarning",
             Event::IssueLoaded { .. } => "IssueLoaded",
+            Event::CriteriaAgreed { .. } => "CriteriaAgreed",
             Event::BranchCreated { .. } => "BranchCreated",
             Event::Committed { .. } => "Committed",
             Event::Pushed { .. } => "Pushed",
@@ -428,6 +443,35 @@ impl Event {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("evento inválido: {0}")]
 pub struct ProtocolError(String);
+
+/// Los criterios de una sesión (ADR-0023 §1): los del último
+/// `CriteriaAgreed`; si no hay, los del cuerpo de `IssueLoaded`; si no,
+/// ninguno. Los usan Melba y `pr.open`.
+pub fn criteria_of<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<Criterion> {
+    let mut agreed: Option<&[String]> = None;
+    let mut issue: Option<&str> = None;
+    for e in events {
+        match e {
+            Event::CriteriaAgreed { criteria, .. } => agreed = Some(criteria),
+            Event::IssueLoaded {
+                body: Some(body), ..
+            } => issue = Some(body),
+            _ => {}
+        }
+    }
+    match (agreed, issue) {
+        (Some(list), _) => list
+            .iter()
+            .zip(1u32..)
+            .map(|(text, n)| Criterion {
+                n,
+                text: text.clone(),
+            })
+            .collect(),
+        (None, Some(body)) => merlin_domain::criteria::parse(body),
+        (None, None) => Vec::new(),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -600,5 +644,41 @@ mod tests {
             }
         );
         assert_eq!(ev.encode().expect("encode"), viejo.to_vec());
+    }
+
+    #[test]
+    fn issue_loaded_sin_body_sigue_leyendose() {
+        // #245: una sesión de antes de ADR-0023 no tiene `body`.
+        let viejo = br#"{"type":"issue_loaded","repo":"farelosoft/merlin","number":7,"title":"t","url":"u"}"#;
+        let ev = Event::decode(viejo).expect("decode");
+        assert!(matches!(&ev, Event::IssueLoaded { body: None, .. }));
+        assert_eq!(ev.encode().expect("encode"), viejo.to_vec());
+    }
+
+    #[test]
+    fn los_criterios_de_la_sesion_salen_del_acuerdo_o_del_issue() {
+        let issue = Event::IssueLoaded {
+            repo: "r".into(),
+            number: 1,
+            title: "t".into(),
+            url: "u".into(),
+            body: Some("## Criterios\n- [ ] del issue\n- [x] otro".into()),
+        };
+        let agreed = |c: &[&str]| Event::CriteriaAgreed {
+            criteria: c.iter().map(|s| (*s).to_owned()).collect(),
+            scope: String::new(),
+            approved_by: "fabio".into(),
+            at: 1,
+        };
+        let texts = |evs: &[Event]| -> Vec<String> {
+            criteria_of(evs).into_iter().map(|c| c.text).collect()
+        };
+        assert!(criteria_of(&[]).is_empty());
+        assert_eq!(texts(std::slice::from_ref(&issue)), ["del issue", "otro"]);
+        // El último acuerdo manda sobre el issue y sobre los anteriores.
+        let evs = [issue, agreed(&["viejo"]), agreed(&["a", "b"])];
+        let c = criteria_of(&evs);
+        assert_eq!(texts(&evs), ["a", "b"]);
+        assert_eq!(c[1].n, 2);
     }
 }
