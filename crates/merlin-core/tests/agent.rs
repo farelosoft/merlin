@@ -1052,6 +1052,24 @@ fn demasiado_grande_sin_respaldo_dice_la_causa() {
 }
 
 #[test]
+fn sin_respaldo_la_cuota_dice_cuanto_falta() {
+    // #228: no «hasta 1797062399 s (Unix)».
+    let (_h, mut agent, mut rec) = harness(
+        vec![quota(Some(1_000 + 2 * 3_600_000 + 12 * 60_000))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn("hola", &mut approver(true), &mut rec)).expect("turno");
+    assert!(
+        matches!(&out.state, TurnState::Failed(TurnFailure::Error(m))
+            if m.contains("agotó su cuota; vuelve en 2 h 12 min") && !m.contains("Unix")),
+        "{:?}",
+        out.state
+    );
+}
+
+#[test]
 fn el_cambio_no_pierde_las_tools_ya_corridas() {
     let (h, agent, mut rec) = harness(
         vec![Ok(uses(&[("t1", "fs.read", "a")])), quota(None)],

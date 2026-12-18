@@ -499,6 +499,23 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     }
                     continue;
                 }
+                Called::Failed(PortError::QuotaExhausted {
+                    until_ms: Some(until),
+                }) => {
+                    // #228: «hasta 1797062399 s (Unix)» no se entiende.
+                    // Redondeado al minuto de arriba: «vuelve en 0 min» no sirve.
+                    let left = until
+                        .saturating_sub(self.clock.now().0)
+                        .div_ceil(60_000)
+                        .saturating_mul(60_000);
+                    let why = format!(
+                        "{} agotó su cuota; vuelve en {}",
+                        self.chain[self.active].spec,
+                        wait_text(left)
+                    );
+                    self.session.open_turn_mut()?.fail(short(&why))?;
+                    return self.close(turn, usage, String::new(), last_stop, obs).await;
+                }
                 Called::Failed(e) => {
                     self.session.open_turn_mut()?.fail(short(&e.to_string()))?;
                     return self.close(turn, usage, String::new(), last_stop, obs).await;
