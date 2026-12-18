@@ -30,6 +30,7 @@ Un ADR por decisión difícil de revertir. Plantilla: [`0000-plantilla.md`](0000
 | [0020](0020-adaptador-openai-con-dialectos.md) | Un adaptador Chat Completions con dialectos declarativos para Groq, Cerebras, OpenRouter y compatibles | Aceptado |
 | [0021](0021-conector-github.md) | El conector GitHub lleva un issue hasta un PR con checks; el harness hace commit, push y espera, y el modelo solo redacta | Aceptado |
 | [0022](0022-manolo-en-la-tui.md) | Manolo en la TUI se calcula con los eventos existentes, se dibuja con gráficos Kitty o medios bloques y su piedra va siempre en la línea de estado | Aceptado |
+| [0023](0023-criterios-verificados.md) | Los criterios se refinan con el humano al tomar la HU, Melba verifica cada uno con evidencia en el diff y el harness marca los del PR | Aceptado |
 
 Las decisiones menores siguen en [`../decisions.md`](../decisions.md), una línea cada una.
 
