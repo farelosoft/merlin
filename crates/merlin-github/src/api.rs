@@ -10,6 +10,11 @@ pub struct User {
 }
 
 #[derive(Debug, Serialize)]
+pub struct PullBody<'a> {
+    pub body: &'a str,
+}
+
+#[derive(Debug, Serialize)]
 pub struct NewPull<'a> {
     pub title: &'a str,
     pub head: &'a str,
@@ -24,6 +29,9 @@ pub struct Pull {
     pub html_url: String,
     pub state: String,
     pub head: PullHead,
+    /// `null` si el PR no tiene cuerpo.
+    #[serde(default)]
+    pub body: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,6 +49,7 @@ impl From<Pull> for PullRequest {
             head: p.head.branch,
             head_sha: p.head.sha,
             open: p.state == "open",
+            body: p.body.unwrap_or_default(),
         }
     }
 }

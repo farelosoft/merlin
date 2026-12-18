@@ -194,6 +194,19 @@ impl<H: Http> CodeHost for GitHub<H> {
         let pulls: Vec<api::Pull> = self.get_json(path).await?;
         Ok(pulls.into_iter().next().map(Into::into))
     }
+
+    async fn update_pull_request_body(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        body: &str,
+    ) -> Result<(), PortError> {
+        let path = format!("{}/pulls/{number}", repo_path(repo));
+        let json = serde_json::to_vec(&api::PullBody { body })
+            .map_err(|e| PortError::Other(format!("github: {e}")))?;
+        let resp = self.send(Request::patch(path.clone(), json)).await?;
+        ok(&path, &resp)
+    }
 }
 
 impl<H: Http> CiProvider for GitHub<H> {

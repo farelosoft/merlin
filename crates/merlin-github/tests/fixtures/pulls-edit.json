@@ -1,0 +1,18 @@
+[
+  {
+    "note": "Escrito a mano según https://docs.github.com/rest/pulls/pulls#update-a-pull-request (grabarlo editaría un PR real); la respuesta va recortada a los campos que lee el adaptador.",
+    "method": "PATCH",
+    "path": "/repos/farelosoft/merlin/pulls/253",
+    "status": 200,
+    "etag": null,
+    "body": "{\"number\":253,\"html_url\":\"https://github.com/farelosoft/merlin/pull/253\",\"state\":\"open\",\"head\":{\"ref\":\"victorfrl/feat/247-pr-criterios\",\"sha\":\"0000000000000000000000000000000000000000\"},\"body\":\"nuevo\"}"
+  },
+  {
+    "note": "Igual que el anterior: un PR que no existe.",
+    "method": "PATCH",
+    "path": "/repos/farelosoft/merlin/pulls/999999",
+    "status": 404,
+    "etag": null,
+    "body": "{\"message\":\"Not Found\"}"
+  }
+]

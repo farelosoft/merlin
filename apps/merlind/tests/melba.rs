@@ -596,4 +596,10 @@ fn pr_open_escribe_las_casillas_con_la_revision_de_la_huella_actual() {
             Event::ToolCallFinished { head, .. } if head.contains("los criterios no se verificaron"))),
         "{seen:?}"
     );
+    // El PR ya existía: su casilla quedó sin verificar.
+    let body = d.host.body_of(1).expect("PR");
+    assert!(
+        body.contains("- [ ] Exporta a CSV. (src/div.rs:2) (sin verificar)"),
+        "{body}"
+    );
 }

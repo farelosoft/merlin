@@ -294,6 +294,12 @@ pub async fn code_host<H: CodeHost>(host: &H, repo: &RepoRef, head: &str) -> Res
         found.as_ref().map(|p| p.number) == Some(opened.number),
         "find_pull_request encuentra el PR recién abierto",
     )?;
+    check(
+        found
+            .as_ref()
+            .is_some_and(|p| p.body == opened.body && !p.body.is_empty()),
+        "find_pull_request trae el cuerpo del PR",
+    )?;
     match host.open_pull_request(repo, &new).await {
         Err(PortError::Invalid(_)) => Ok(()),
         other => Err(format!(

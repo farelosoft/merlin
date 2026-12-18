@@ -403,6 +403,15 @@ impl CodeHost for NoHost {
     ) -> Result<Option<merlin_ports::PullRequest>, PortError> {
         Err(PortError::Invalid("sin conector de GitHub".into()))
     }
+
+    async fn update_pull_request_body(
+        &self,
+        _: &merlin_ports::RepoRef,
+        _: u64,
+        _: &str,
+    ) -> Result<(), PortError> {
+        Err(PortError::Invalid("sin conector de GitHub".into()))
+    }
 }
 
 impl CiProvider for NoHost {
