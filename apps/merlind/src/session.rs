@@ -17,6 +17,12 @@
 //! la aprobación o las tools, cuyo grupo de procesos mata el sandbox) y
 //! cierra el turno como `Cancelled`. Sin turno en curso no hay botón y
 //! `Cancel` es un error. Los mensajes que esperaban en cola siguen ahí.
+//!
+//! ## Cambio de modelo
+//!
+//! `SetSessionModel` (#259) entra por el mismo canal que los mensajes, así
+//! que se aplica entre dos turnos y en orden. Con un turno en curso, una
+//! aprobación pendiente o un turno en la cola se niega de entrada.
 
 use crate::backend::{Backend, Parts};
 use crate::hub::Live;
@@ -39,6 +45,18 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::{broadcast, mpsc, oneshot};
+
+/// Lo que entra a la tarea de una sesión, en orden.
+#[derive(Debug)]
+enum Input {
+    Message(String),
+    /// La persona eligió el modelo de la sesión (#259); `done` dice si se
+    /// cambió o por qué no.
+    Model {
+        spec: String,
+        done: oneshot::Sender<Result<(), String>>,
+    },
+}
 
 /// Mensajes que una sesión acepta en cola mientras corre un turno.
 const PENDING_MESSAGES: usize = 8;
@@ -67,7 +85,7 @@ type PauseAnswer = Arc<Mutex<Option<oneshot::Receiver<bool>>>>;
 /// Lo que el daemon guarda de cada sesión viva.
 #[derive(Debug)]
 struct Handle {
-    messages: mpsc::Sender<String>,
+    messages: mpsc::Sender<Input>,
     /// El flujo de git: ahí llega la revisión de Melba que pide `pr.open`.
     flow: Option<SharedFlow>,
     approval: Waiting,
@@ -178,13 +196,43 @@ impl Sessions {
             .get(&s)
             .map(|h| h.messages.clone())
             .ok_or(NOT_LIVE)?;
-        tx.try_send(text).map_err(|e| {
-            match e {
-                mpsc::error::TrySendError::Full(_) => "la sesión tiene demasiados mensajes en cola",
-                mpsc::error::TrySendError::Closed(_) => "la sesión ya terminó",
-            }
-            .to_owned()
-        })
+        tx.try_send(Input::Message(text)).map_err(full_or_closed)
+    }
+
+    /// Pide cambiar el modelo de la sesión entre turnos (#259). Se niega si
+    /// hay un turno en curso, uno en la cola o una aprobación pendiente; si
+    /// no, lo que responde la tarea de la sesión llega por el `Receiver`.
+    pub fn set_model(
+        &self,
+        s: SessionId,
+        spec: String,
+    ) -> Result<oneshot::Receiver<Result<(), String>>, String> {
+        let status = self.status(s).ok_or(NOT_LIVE)?;
+        if status.approval {
+            return Err(
+                "hay una tool esperando tu aprobación: respóndela antes de cambiar el modelo"
+                    .into(),
+            );
+        }
+        if status.running || status.paused {
+            return Err("hay un turno en curso: espera a que termine o córtalo con ctrl-c".into());
+        }
+        if status.queued {
+            return Err("hay un turno esperando lugar: espera a que corra o cancélalo".into());
+        }
+        let tx = self
+            .lock()
+            .get(&s)
+            .map(|h| h.messages.clone())
+            .ok_or(NOT_LIVE)?;
+        // Un mensaje ya encolado corre antes: el cambio llega después de él.
+        if tx.capacity() < tx.max_capacity() {
+            return Err("hay mensajes en cola: espera a que corran".into());
+        }
+        let (done, rx) = oneshot::channel();
+        tx.try_send(Input::Model { spec, done })
+            .map_err(full_or_closed)?;
+        Ok(rx)
     }
 
     /// Responde la aprobación pendiente de `call`. Solo la primera respuesta
@@ -237,6 +285,14 @@ impl Sessions {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Handle>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn full_or_closed<T>(e: mpsc::error::TrySendError<T>) -> String {
+    match e {
+        mpsc::error::TrySendError::Full(_) => "la sesión tiene demasiados mensajes en cola",
+        mpsc::error::TrySendError::Closed(_) => "la sesión ya terminó",
+    }
+    .to_owned()
 }
 
 /// Las tools base de una sesión: las del backend, anotando lo que escriben
@@ -583,14 +639,14 @@ pub async fn open<B: Backend>(
         }
         // El canal está vacío: entra seguro.
         messages
-            .try_send(intro.prompt)
+            .try_send(Input::Message(intro.prompt))
             .map_err(|_| "no se pudo encolar el issue".to_owned())?;
     }
     let mut finish = None;
     if let Some(r) = review {
         // El canal está vacío: entra seguro.
         messages
-            .try_send(r.prompt)
+            .try_send(Input::Message(r.prompt))
             .map_err(|_| "no se pudo encolar la revisión".to_owned())?;
         finish = Some(r.parent);
     }
@@ -626,7 +682,7 @@ pub async fn open<B: Backend>(
 
 async fn run<B: Backend>(
     mut agent: SessionAgent<B>,
-    mut rx: mpsc::Receiver<String>,
+    mut rx: mpsc::Receiver<Input>,
     mut obs: HubObserver,
     parts: Running,
     state: Arc<State<B>>,
@@ -640,7 +696,15 @@ async fn run<B: Backend>(
     } = parts;
     let id = agent.session_id();
     let mut approver = RemoteApprover(Arc::clone(&obs.answer), Arc::clone(&obs.pause_answer), None);
-    while let Some(text) = rx.recv().await {
+    while let Some(input) = rx.recv().await {
+        let text = match input {
+            Input::Message(text) => text,
+            Input::Model { spec, done } => {
+                let res = choose_model(&mut agent, &state, &spec, &mut obs).await;
+                let _ = done.send(res);
+                continue;
+            }
+        };
         let (button, mut pressed) = oneshot::channel();
         *cancel.lock().unwrap_or_else(PoisonError::into_inner) = Some(button);
         // Un lugar entre los `max-agents`; sin lugar, el turno espera en
@@ -717,6 +781,45 @@ async fn run<B: Backend>(
     }
     state.sessions.lock().remove(&id);
     state.touch();
+}
+
+/// Cambia el modelo de la sesión a `spec` (#259) si se puede usar: con
+/// adaptador y key, y en el catálogo guardado de su proveedor (si hay uno).
+async fn choose_model<B: Backend>(
+    agent: &mut SessionAgent<B>,
+    state: &State<B>,
+    spec: &str,
+    obs: &mut HubObserver,
+) -> Result<(), String> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return Err("falta el modelo".into());
+    }
+    let provider = merlin_models::provider_of(spec);
+    let id = merlin_models::bare(spec);
+    // Siempre `proveedor/modelo`, como lo guarda la cadena del agente.
+    let spec = format!("{provider}/{id}");
+    state
+        .backend
+        .available(provider)
+        .map_err(|e| format!("no se puede usar {spec}: {e}"))?;
+    let listing = merlin_models::listing(&*state.store).await;
+    if let Some(p) = listing.iter().find(|p| p.provider == provider)
+        && !p.models.is_empty()
+        && !p.models.iter().any(|m| m.id == id)
+    {
+        return Err(format!(
+            "{spec} no está en el catálogo de {provider} (⌃R en la lista de modelos lo actualiza)"
+        ));
+    }
+    let model = state
+        .backend
+        .model(&spec)
+        .map_err(|e| format!("no se puede usar {spec}: {e}"))?;
+    agent
+        .choose_model(&spec, model, obs)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Lo que comparte el bucle de una sesión con su [`Handle`].
@@ -960,6 +1063,11 @@ impl Observer for HubObserver {
             } => {
                 self.spend.provider.clone_from(provider);
                 self.spend.model.clone_from(model);
+            }
+            // Desde ahí los pasos se cobran con el modelo nuevo.
+            Event::ModelSwitched { to, .. } => {
+                merlin_models::provider_of(to).clone_into(&mut self.spend.provider);
+                merlin_models::bare(to).clone_into(&mut self.spend.model);
             }
             Event::ModelResponded { usage, .. } => self.on_spend(*usage, stored.ts.0),
             Event::ToolCallProposed {

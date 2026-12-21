@@ -174,7 +174,13 @@ pub enum CoreError {
     Domain(#[from] DomainError),
     #[error(transparent)]
     Protocol(#[from] ProtocolError),
+    /// Se eligió el modelo que la sesión ya usa.
+    #[error("la sesión ya usa {0}")]
+    SameModel(String),
 }
+
+/// El motivo de un `ModelSwitched` que pidió la persona (#259).
+pub const CHOSEN: &str = "lo eligió la persona";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnOutcome {
@@ -357,10 +363,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         self.active = i;
         self.switched = true;
         let to = self.chain[i].spec.clone();
-        self.config.model = bare(&to).to_owned();
-        self.req.model.clone_from(&self.config.model);
-        let model_window = self.model.capabilities(&self.config.model).ctx_window;
-        self.window = merlin_domain::work_window(self.config.work_window, None, model_window);
+        self.adopt(&to);
         self.emit(
             Event::ModelSwitched {
                 turn,
@@ -368,6 +371,66 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 to,
                 reason,
                 until,
+            },
+            obs,
+        )
+        .await
+    }
+
+    /// El modelo activo pasa a ser `spec`: la petición y la ventana de
+    /// trabajo se ajustan a él.
+    fn adopt(&mut self, spec: &str) {
+        self.config.model = bare(spec).to_owned();
+        self.req.model.clone_from(&self.config.model);
+        let model_window = self.model.capabilities(&self.config.model).ctx_window;
+        self.window = merlin_domain::work_window(self.config.work_window, None, model_window);
+    }
+
+    /// La persona elige el modelo de la sesión entre dos turnos (#259):
+    /// `spec` (`proveedor/modelo`, con su adaptador ya armado) reemplaza al
+    /// preferido de la cadena, así que el respaldo vuelve a él y no al del
+    /// inicio; los de `model.fallback` siguen detrás. La conversación no se
+    /// toca: el turno siguiente la manda entera al modelo nuevo. Falla con un
+    /// turno abierto o si `spec` ya es el activo.
+    pub async fn choose_model<O: Observer>(
+        &mut self,
+        spec: &str,
+        model: M,
+        obs: &mut O,
+    ) -> Result<(), CoreError> {
+        if let Some(t) = self.session.open_turn() {
+            return Err(DomainError::TurnAlreadyOpen(t.id).into());
+        }
+        let from = self.chain[self.active].spec.clone();
+        if from == spec {
+            return Err(CoreError::SameModel(from));
+        }
+        let old = std::mem::replace(&mut self.model, model);
+        self.chain[self.active].model = Some(old);
+        // El preferido de antes sale de la cadena (la persona lo cambió
+        // por otro) y lo elegido no se repite si era un respaldo.
+        self.chain.remove(0);
+        self.chain.retain(|s| s.spec != spec);
+        self.chain.insert(
+            0,
+            Slot {
+                spec: spec.to_owned(),
+                model: None,
+                until: None,
+            },
+        );
+        self.active = 0;
+        self.switched = true;
+        self.adopt(spec);
+        // Entre turnos: el cambio se cuenta en el último (0 si aún no hubo).
+        let turn = self.session.turns().last().map_or(TurnId::new(0), |t| t.id);
+        self.emit(
+            Event::ModelSwitched {
+                turn,
+                from,
+                to: spec.to_owned(),
+                reason: CHOSEN.to_owned(),
+                until: None,
             },
             obs,
         )

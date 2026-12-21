@@ -30,14 +30,23 @@ merlin model --refresh          # pregunta de nuevo a todos
 merlin model cerebras/gpt-oss-120b   # lo deja por defecto
 ```
 
-En la TUI: `ctrl-o` y después `m` (o `Enter` en «Modelo por defecto»).
-Escribe para buscar, `↑↓` para moverte, `Enter` para elegirlo y `ctrl-r`
-para actualizar la lista.
+En la TUI: `ctrl-o` y después `Enter` en «Modelo por defecto». Escribe
+para buscar, `↑↓` para moverte, `Enter` para elegirlo y `ctrl-r` para
+actualizar la lista.
 
 - La lista la guarda el daemon en `merlin.db` y se actualiza como mucho una
   vez al día. Abrirla no toca la red ni gasta cuota.
-- El modelo elegido lo usan las **sesiones nuevas**. Una sesión abierta
-  solo cambia de modelo por el respaldo (abajo).
+- El modelo por defecto lo usan las **sesiones nuevas**.
+- **El modelo de la sesión abierta** se cambia con `ctrl-o` y después `m`:
+  la lista dice «Modelo de esta sesión». El turno siguiente sigue la misma
+  conversación con el modelo nuevo, y en ella queda «Cambio de modelo: … →
+  … (lo eligió la persona)». El modelo por defecto no cambia.
+  - Solo entre turnos: con un turno en curso, una tool esperando tu
+    aprobación o un mensaje en cola, merlin no lo cambia y dice por qué.
+  - Un modelo sin key, o que no está en la lista de su proveedor, se
+    rechaza y la sesión sigue con el que tenía.
+  - Lo elegido pasa a ser el preferido de la sesión: si agota la cuota,
+    el respaldo (abajo) vuelve a él, no al del inicio.
 - Para una sola tarea: `merlin run --model groq/openai/gpt-oss-120b …` o
   `merlin --model …`.
 

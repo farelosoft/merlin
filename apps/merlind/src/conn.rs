@@ -204,6 +204,22 @@ async fn command<B: Backend>(
             .err()
             .map(|e| error(&e)),
         ClientMsg::Cancel { session } => state.sessions.cancel(session).err().map(|e| error(&e)),
+        ClientMsg::SetSessionModel { session, model } => {
+            match state.sessions.set_model(session, model) {
+                Err(e) => Some(error(&e)),
+                // El cambio llega como `ModelSwitched`; un rechazo, como
+                // `Error`, sin frenar los demás comandos de la conexión.
+                Ok(done) => {
+                    let out = out.clone();
+                    tokio::spawn(async move {
+                        if let Ok(Err(e)) = done.await {
+                            let _ = out.send(Arc::new(error(&e))).await;
+                        }
+                    });
+                    None
+                }
+            }
+        }
         ClientMsg::ResolvePause { session, extend } => state
             .sessions
             .resolve_pause(session, extend)
