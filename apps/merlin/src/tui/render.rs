@@ -301,6 +301,13 @@ fn block_lines(b: &Block, o: Opts, card: Card, members: &[&ToolCard]) -> Vec<Lin
             let st = th.text(Role::Paused);
             prefixed("⚠ ", "  ", text, w, st, st)
         }
+        Block::Info { text, ok } => {
+            if *ok {
+                prefixed("✓ ", "  ", text, w, th.text(Role::Done), th.base())
+            } else {
+                prefixed("· ", "  ", text, w, th.muted(), th.base())
+            }
+        }
         Block::Retry {
             attempt,
             error,

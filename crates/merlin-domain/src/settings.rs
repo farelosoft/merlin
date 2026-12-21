@@ -27,7 +27,8 @@ pub const TUI_MANOLO: &str = "tui.manolo";
 /// vacío: `$MERLIN_MODEL` o el de fábrica.
 pub const MODEL_DEFAULT: &str = "model.default";
 /// Modelos de respaldo, en orden, separados por comas (#150): si el activo
-/// agota su cuota, la sesión sigue con el primero disponible.
+/// agota su cuota, responde 503 o deja de responder (#258), la sesión sigue
+/// con el primero disponible.
 pub const MODEL_FALLBACK: &str = "model.fallback";
 /// Segundos sin ninguna respuesta del modelo tras los que la llamada se
 /// corta y se reintenta (o pasa al respaldo) (#258).
@@ -208,7 +209,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     (
         MODEL_FALLBACK,
         "",
-        "modelos de respaldo, en orden y separados por comas (proveedor/modelo); si el activo agota su cuota, la sesión sigue con el primero disponible y vuelve al preferido cuando recupera la cuota",
+        "modelos de respaldo, en orden y separados por comas (proveedor/modelo); si el activo agota su cuota, está caído (503) o deja de responder, la sesión sigue con el primero disponible y vuelve al preferido cuando recupera la cuota",
     ),
     (
         MODEL_STALL,
