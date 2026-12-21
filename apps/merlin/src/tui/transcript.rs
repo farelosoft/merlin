@@ -329,6 +329,9 @@ pub struct ToolResult {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Header {
     pub workspace: String,
+    /// El proveedor del modelo (`gemini`, `groq`…): con `model` da el
+    /// `proveedor/modelo` de la sesión.
+    pub provider: String,
     pub model: String,
     pub project: Option<String>,
     pub task: Option<String>,
@@ -682,6 +685,7 @@ impl Transcript {
         match ev {
             Event::SessionStarted {
                 workspace,
+                provider,
                 model,
                 project,
                 task,
@@ -698,6 +702,7 @@ impl Transcript {
                 }
                 self.header = Header {
                     workspace,
+                    provider,
                     model,
                     project,
                     task,
@@ -1113,10 +1118,9 @@ impl Transcript {
                 self.drop_live();
                 // La cabecera muestra el id en el proveedor, como en
                 // `SessionStarted`.
-                self.header.model = to
-                    .split_once('/')
-                    .map_or(to.as_str(), |(_, m)| m)
-                    .to_owned();
+                let (provider, model) = to.split_once('/').unwrap_or(("", to.as_str()));
+                provider.clone_into(&mut self.header.provider);
+                model.clone_into(&mut self.header.model);
                 self.push(Block::info(format!(
                     "Cambio de modelo: {from} → {to} ({reason})."
                 )));

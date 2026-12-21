@@ -126,6 +126,16 @@ pub enum ClientMsg {
         session: SessionId,
         extend: bool,
     },
+    /// Cambia el modelo (`proveedor/modelo`) de la sesión viva entre dos
+    /// turnos (#259): queda un `ModelSwitched` con el motivo «lo eligió la
+    /// persona» y el turno siguiente sigue la conversación con él. Con un
+    /// turno en curso, una aprobación pendiente o un modelo que no se puede
+    /// usar, responde `Error` con el motivo. Un daemon viejo responde que no
+    /// lo conoce.
+    SetSessionModel {
+        session: SessionId,
+        model: String,
+    },
     ListSessions,
     /// Como `ListSessions`, y después un `Sessions` nuevo cada vez que
     /// cambia el estado de alguna (turno que empieza o termina, pregunta,
@@ -616,6 +626,10 @@ mod tests {
             ClientMsg::ResolvePause {
                 session: sid(),
                 extend: true,
+            },
+            ClientMsg::SetSessionModel {
+                session: sid(),
+                model: "groq/openai/gpt-oss-120b".into(),
             },
             ClientMsg::ListSessions,
             ClientMsg::WatchSessions,

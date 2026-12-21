@@ -42,6 +42,9 @@ pub enum Out {
     },
     /// Algo para la sección de la convención git (modelo, disco).
     Profile(profile::Op),
+    /// Usar `proveedor/modelo` en la sesión abierta (#259); el panel se
+    /// cierra y el cambio se ve en la conversación.
+    SessionModel(String),
 }
 
 #[derive(Debug, Default)]
@@ -68,6 +71,9 @@ pub struct Options {
     pub profile: Option<Profile>,
     /// El repo de la sesión, si hay.
     workspace: Option<std::path::PathBuf>,
+    /// El modelo de la sesión abierta (`proveedor/modelo`), si ya empezó:
+    /// `m` lo cambia a él y no al por defecto (#259).
+    session_model: Option<String>,
 }
 
 impl Options {
@@ -82,6 +88,21 @@ impl Options {
     pub fn with_workspace(mut self, ws: Option<std::path::PathBuf>) -> Self {
         self.workspace = ws;
         self
+    }
+
+    /// Con el modelo de la sesión abierta: `m` elige el de ella.
+    pub fn with_session_model(mut self, spec: Option<String>) -> Self {
+        self.session_model = spec;
+        self
+    }
+
+    /// El modelo que la lista marca como actual: el de la sesión si se abrió
+    /// para ella; si no, `default`.
+    pub fn current_model(&self, default: String) -> String {
+        match (&self.models, &self.session_model) {
+            (Some(m), Some(spec)) if m.for_session() => spec.clone(),
+            _ => default,
+        }
     }
 
     /// Con la fila de GitHub (la TUI pide su estado al abrir).
@@ -134,6 +155,10 @@ impl Options {
                     Out::Nothing
                 }
                 models::Out::Refresh => Out::ListModels { refresh: true },
+                models::Out::Choose(spec) if m.for_session() => {
+                    self.models = None;
+                    Out::SessionModel(spec)
+                }
                 models::Out::Choose(spec) => {
                     self.models = None;
                     match self
@@ -203,7 +228,7 @@ impl Options {
         match code {
             KeyCode::Esc => return Out::Close,
             KeyCode::Char('g') if self.github.is_some() => self.github_open = true,
-            KeyCode::Char('m') => return self.open_models(),
+            KeyCode::Char('m') => return self.open_models(self.session_model.is_some()),
             KeyCode::Char('p') => self.profile = Some(Profile::new(self.workspace.clone())),
             KeyCode::Enter
                 if self
@@ -211,7 +236,7 @@ impl Options {
                     .get(self.cursor)
                     .is_some_and(|e| e.key == settings::MODEL_DEFAULT) =>
             {
-                return self.open_models();
+                return self.open_models(false);
             }
             KeyCode::Up => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Down => self.cursor = (self.cursor + 1).min(n.saturating_sub(1)),
@@ -242,8 +267,12 @@ impl Options {
         Out::Nothing
     }
 
-    fn open_models(&mut self) -> Out {
-        self.models = Some(Models::loading());
+    fn open_models(&mut self, for_session: bool) -> Out {
+        self.models = Some(if for_session {
+            Models::loading_for_session()
+        } else {
+            Models::loading()
+        });
         Out::ListModels { refresh: false }
     }
 
@@ -407,8 +436,13 @@ impl Options {
             )
         } else {
             format!(
-                " ↑↓ elige · ←→ cambia · {} escribe · m modelo · p git{} · {} cierra ",
+                " ↑↓ elige · ←→ cambia · {} escribe · m {} · p git{} · {} cierra ",
                 super::keys::ENTER,
+                if self.session_model.is_some() {
+                    "modelo de la sesión"
+                } else {
+                    "modelo"
+                },
                 if self.github.is_some() {
                     " · g GitHub"
                 } else {

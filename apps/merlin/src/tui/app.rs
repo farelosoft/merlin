@@ -253,8 +253,11 @@ impl App {
                 }
             }
             ServerMsg::Models { providers, default } => {
-                if let Some(m) = self.options.as_mut().and_then(|o| o.models.as_mut()) {
-                    m.update(providers, default);
+                if let Some(o) = self.options.as_mut() {
+                    let current = o.current_model(default);
+                    if let Some(m) = o.models.as_mut() {
+                        m.update(providers, current);
+                    }
                 }
             }
             ServerMsg::Config { entries } => {
@@ -307,6 +310,13 @@ impl App {
         }
     }
 
+    /// El `proveedor/modelo` de la sesión abierta, si ya empezó.
+    fn session_model(&self) -> Option<String> {
+        let h = &self.transcript.header;
+        (!h.provider.is_empty() && !h.model.is_empty())
+            .then(|| format!("{}/{}", h.provider, h.model))
+    }
+
     /// Abre el panel de configuración y le pide las opciones al daemon.
     fn open_options(&mut self) -> Option<Action> {
         let ws = &self.transcript.header.workspace;
@@ -321,6 +331,7 @@ impl App {
         self.options = Some(
             Options::new(repo_window)
                 .with_workspace(workspace)
+                .with_session_model(self.session_model())
                 .with_github(),
         );
         self.github_op = Some(super::github::Op::Status);
@@ -345,6 +356,13 @@ impl App {
             }
             options::Out::ListModels { refresh } => {
                 Some(Action::Send(ClientMsg::ListModels { refresh }))
+            }
+            options::Out::SessionModel(model) => {
+                self.options = None;
+                Some(Action::Send(ClientMsg::SetSessionModel {
+                    session: self.session,
+                    model,
+                }))
             }
             options::Out::Set { key, value } => {
                 let entries = o.entries.clone();
@@ -3481,6 +3499,125 @@ pub(crate) mod tests {
         assert!(
             s.contains("Modelo por defecto"),
             "vuelve a las opciones: {s}"
+        );
+    }
+
+    /// El catálogo de prueba: dos modelos de cerebras.
+    fn cerebras_models() -> ServerMsg {
+        use merlin_protocol::wire::{ModelEntry, ProviderModels};
+        let entry = |id: &str| ModelEntry {
+            id: id.into(),
+            owner: None,
+            ctx_window: Some(131_072),
+        };
+        ServerMsg::Models {
+            providers: vec![ProviderModels {
+                provider: "cerebras".into(),
+                models: vec![entry("gpt-oss-120b"), entry("qwen-3.8-27b")],
+                fetched_at: Some(1),
+                problem: None,
+            }],
+            default: "gemini/gemini-4-hydrogen".into(),
+        }
+    }
+
+    #[test]
+    fn con_una_sesion_abierta_m_elige_el_modelo_de_la_sesion() {
+        let mut app = app_with(vec![started(None, None)]);
+        app.on_key(ctrl('o'));
+        app.on_server(config("oscuro"));
+        // Ancho: en Linux la pista dice «Enter» y no «⏎».
+        let s = text_of(&screen(&mut app, 160, 30));
+        assert!(s.contains("m modelo de la sesión"), "{s}");
+        assert!(matches!(
+            app.on_key(key(KeyCode::Char('m'))),
+            Some(Action::Send(ClientMsg::ListModels { refresh: false }))
+        ));
+        app.on_server(cerebras_models());
+        let s = text_of(&screen(&mut app, 160, 30));
+        assert!(s.contains("Modelo de esta sesión  gemini/m"), "{s}");
+        assert!(s.contains("lo usa en esta sesión"), "{s}");
+        for c in "qwen".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        let sent = app.on_key(key(KeyCode::Enter));
+        assert!(
+            matches!(
+                &sent,
+                Some(Action::Send(ClientMsg::SetSessionModel { session, model }))
+                    if *session == app.session && model == "cerebras/qwen-3.8-27b"
+            ),
+            "no toca el modelo por defecto: {sent:?}"
+        );
+        assert!(app.options.is_none(), "el cambio se ve en la conversación");
+        // Si el daemon lo niega, se dice por qué.
+        app.on_server(ServerMsg::Error {
+            message: "hay un turno en curso: espera a que termine o córtalo con ctrl-c".into(),
+        });
+        let s = text_of(&screen(&mut app, 120, 30));
+        assert!(s.contains("hay un turno en curso"), "{s}");
+    }
+
+    #[test]
+    fn con_una_sesion_abierta_el_por_defecto_sigue_en_su_fila() {
+        let mut app = app_with(vec![started(None, None)]);
+        app.on_key(ctrl('o'));
+        app.on_server(config("oscuro"));
+        let row = settings::KEYS
+            .iter()
+            .position(|(k, ..)| *k == settings::MODEL_DEFAULT)
+            .expect("fila del modelo por defecto");
+        for _ in 0..row {
+            app.on_key(key(KeyCode::Down));
+        }
+        app.on_key(key(KeyCode::Enter));
+        app.on_server(cerebras_models());
+        let s = text_of(&screen(&mut app, 160, 30));
+        assert!(
+            s.contains("Modelo por defecto  gemini/gemini-4-hydrogen"),
+            "{s}"
+        );
+        for c in "qwen".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        let sent = app.on_key(key(KeyCode::Enter));
+        assert!(
+            matches!(
+                &sent,
+                Some(Action::Send(ClientMsg::SetConfig { key, value }))
+                    if key == settings::MODEL_DEFAULT && value == "cerebras/qwen-3.8-27b"
+            ),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn tras_elegirlo_la_sesion_muestra_su_modelo_nuevo_al_volver() {
+        // Lo que ve quien abre la sesión después (también tras reiniciar el
+        // daemon): el replay trae el cambio.
+        let mut app = app_with(vec![
+            started(None, None),
+            Event::ModelSwitched {
+                turn: TurnId::new(0),
+                from: "gemini/m".into(),
+                to: "cerebras/qwen-3.8-27b".into(),
+                reason: merlin_core::CHOSEN.into(),
+                until: None,
+            },
+        ]);
+        let s = text_of(&screen(&mut app, 160, 30));
+        assert!(
+            s.contains("gemini/m → cerebras/qwen-3.8-27b (lo eligió la persona)"),
+            "{s}"
+        );
+        app.on_key(ctrl('o'));
+        app.on_server(config("oscuro"));
+        app.on_key(key(KeyCode::Char('m')));
+        app.on_server(cerebras_models());
+        let s = text_of(&screen(&mut app, 160, 30));
+        assert!(
+            s.contains("Modelo de esta sesión  cerebras/qwen-3.8-27b"),
+            "{s}"
         );
     }
 

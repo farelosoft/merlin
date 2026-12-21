@@ -16,8 +16,8 @@ mod context;
 mod issue;
 
 pub use agent::{
-    Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, CoreError, Observer, PauseOffer,
-    Stored, TurnOutcome,
+    Agent, AgentConfig, AgentDeps, ApprovalRequest, Approver, CHOSEN, CoreError, Observer,
+    PauseOffer, Stored, TurnOutcome,
 };
 mod profile_assist;
 mod profile_edit;

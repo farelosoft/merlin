@@ -1562,3 +1562,123 @@ fn un_modelo_lento_que_ya_respondio_algo_no_se_corta() {
     assert_eq!(calls.0.load(Ordering::Relaxed), 1);
     assert!(retries(&rec).is_empty());
 }
+
+// ── La persona elige el modelo de la sesión (#259) ─────────────────────────
+
+#[test]
+fn elegir_el_modelo_entre_turnos_sigue_la_conversacion_con_el_nuevo() {
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(text("uno"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    block_on(agent.run_turn("hola", &mut approver(true), &mut rec)).expect("turno 1");
+    let (b, shared) = backup(vec![Ok(text("dos"))]);
+    block_on(agent.choose_model("groq/otro", shared, &mut rec)).expect("elegir");
+    let chosen = rec.events.iter().find_map(|e| match e {
+        Event::ModelSwitched {
+            turn,
+            from,
+            to,
+            reason,
+            until,
+        } => Some((turn.get(), from.clone(), to.clone(), reason.clone(), *until)),
+        _ => None,
+    });
+    assert_eq!(
+        chosen,
+        Some((
+            1,
+            "scripted/m".into(),
+            "groq/otro".into(),
+            merlin_core::CHOSEN.into(),
+            None
+        ))
+    );
+    assert_eq!(agent.active_model(), "groq/otro");
+    let out = block_on(agent.run_turn("sigue", &mut approver(true), &mut rec)).expect("turno 2");
+    assert_eq!(out.text, "dos");
+    assert_eq!(h.model.requests().len(), 1, "el de antes ya no responde");
+    let req = &b.requests()[0];
+    assert_eq!(req.model, "otro");
+    // La misma conversación: el turno 1 entero y el mensaje nuevo.
+    let said: Vec<String> = req
+        .messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|c| match c {
+            Content::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["hola", "uno", "sigue"]);
+}
+
+#[test]
+fn lo_elegido_es_el_preferido_y_el_respaldo_vuelve_a_el() {
+    let (h, agent, mut rec) = harness(
+        vec![],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (_f, flash) = backup(vec![Ok(text("respaldo"))]);
+    let mut agent = agent.with_fallback(vec![("gemini/flash".into(), flash)]);
+    // Agota la cuota (vuelve enseguida) y después responde.
+    let (_c, chosen) = backup(vec![quota(Some(1)), Ok(text("elegido"))]);
+    block_on(agent.choose_model("groq/otro", chosen, &mut rec)).expect("elegir");
+    let out = block_on(agent.run_turn("a", &mut approver(true), &mut rec)).expect("turno 1");
+    assert_eq!(out.text, "respaldo");
+    let out = block_on(agent.run_turn("b", &mut approver(true), &mut rec)).expect("turno 2");
+    assert_eq!(out.text, "elegido", "vuelve a lo elegido, no al del inicio");
+    assert_eq!(
+        switches(&rec),
+        [
+            ("scripted/m".into(), "groq/otro".into()),
+            ("groq/otro".into(), "gemini/flash".into()),
+            ("gemini/flash".into(), "groq/otro".into()),
+        ]
+    );
+    assert!(
+        h.model.requests().is_empty(),
+        "el del inicio salió de la cadena"
+    );
+}
+
+#[test]
+fn elegir_un_respaldo_lo_saca_de_atras_y_el_de_antes_no_queda() {
+    let (h, agent, mut rec) = harness(
+        vec![],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (_f, flash) = backup(vec![]);
+    let mut agent = agent.with_fallback(vec![("gemini/flash".into(), flash)]);
+    // Lo elegido es el respaldo: se usa el adaptador nuevo.
+    let (_c, chosen) = backup(vec![quota(None)]);
+    block_on(agent.choose_model("gemini/flash", chosen, &mut rec)).expect("elegir");
+    let out = block_on(agent.run_turn("a", &mut approver(true), &mut rec)).expect("turno");
+    assert!(
+        matches!(&out.state, TurnState::Failed(TurnFailure::Error(m)) if m.contains("cuota")),
+        "sin nadie más en la cadena: {:?}",
+        out.state
+    );
+    assert!(h.model.requests().is_empty());
+}
+
+#[test]
+fn elegir_el_modelo_que_ya_usa_no_cambia_nada() {
+    let (_h, mut agent, mut rec) = harness(
+        vec![],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let (_b, shared) = backup(vec![]);
+    let err = block_on(agent.choose_model("scripted/m", shared, &mut rec)).expect_err("igual");
+    assert_eq!(err.to_string(), "la sesión ya usa scripted/m");
+    assert!(switches(&rec).is_empty());
+    assert_eq!(agent.active_model(), "scripted/m");
+}

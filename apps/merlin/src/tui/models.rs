@@ -1,7 +1,8 @@
 //! Elegir el modelo desde la TUI (HU #149, ADR-0020 enmienda 1): la lista
 //! de modelos de cada proveedor dentro del panel `⌃O`. Escribir filtra,
-//! `Enter` lo deja como modelo por defecto (lo usan las sesiones nuevas) y
-//! `⌃R` pregunta de nuevo a los proveedores. El catálogo lo guarda el daemon:
+//! `Enter` lo deja como modelo por defecto (lo usan las sesiones nuevas) o,
+//! abierta con `m` (#259), como el de la sesión abierta, y `⌃R` pregunta de
+//! nuevo a los proveedores. El catálogo lo guarda el daemon:
 //! abrir la lista no toca la red.
 //!
 //! Aquí solo está el estado, sin I/O.
@@ -18,7 +19,8 @@ pub enum Out {
     Nothing,
     /// Volver a las opciones.
     Back,
-    /// Dejar `proveedor/modelo` como el modelo por defecto.
+    /// Dejar `proveedor/modelo` como el modelo por defecto o el de la
+    /// sesión, según para qué se abrió la lista.
     Choose(String),
     /// Preguntar de nuevo a todos los proveedores.
     Refresh,
@@ -40,8 +42,10 @@ enum Row {
 #[derive(Debug, Default)]
 pub struct Models {
     providers: Vec<ProviderModels>,
-    /// El modelo por defecto ahora, `proveedor/modelo`.
+    /// El modelo por defecto ahora (o el de la sesión), `proveedor/modelo`.
     current: String,
+    /// Se elige el modelo de la sesión abierta, no el por defecto (#259).
+    session: bool,
     filter: String,
     /// Índice entre los modelos visibles (no entre las filas).
     cursor: usize,
@@ -55,6 +59,18 @@ impl Models {
             loading: true,
             ..Self::default()
         }
+    }
+
+    /// Para elegir el modelo de la sesión abierta (#259).
+    pub fn loading_for_session() -> Self {
+        Self {
+            session: true,
+            ..Self::loading()
+        }
+    }
+
+    pub fn for_session(&self) -> bool {
+        self.session
     }
 
     /// Llegó el catálogo; el cursor va al modelo actual.
@@ -139,7 +155,14 @@ impl Models {
         let inner = usize::from(width.saturating_sub(4));
         let mut head = vec![
             Line::from(vec![
-                Span::styled("  Modelo por defecto  ", th.base()),
+                Span::styled(
+                    if self.session {
+                        "  Modelo de esta sesión  "
+                    } else {
+                        "  Modelo por defecto  "
+                    },
+                    th.base(),
+                ),
                 Span::styled(
                     if self.current.is_empty() {
                         "—".to_owned()
@@ -216,8 +239,13 @@ impl Models {
 
     pub fn hint(&self) -> String {
         format!(
-            " escribe para buscar · ↑↓ elige · {} lo deja por defecto · ⌃R actualiza · {} vuelve ",
+            " escribe para buscar · ↑↓ elige · {} {} · ⌃R actualiza · {} vuelve ",
             super::keys::ENTER,
+            if self.session {
+                "lo usa en esta sesión"
+            } else {
+                "lo deja por defecto"
+            },
             super::keys::ESC
         )
     }

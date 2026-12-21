@@ -181,6 +181,15 @@ La política que dejó abierta la sección 6:
 - **Registro.** Evento `ModelSwitched { from, to, reason, until }`; desde el primer cambio, `ModelResponded` lleva `provider` y `model`, y `usage_events` (migración v9) guarda quién respondió cada paso para separar el costo.
 - **Firmas de Gemini.** Al volver a Gemini, las llamadas de otro proveedor no traen firma y Gemini las rechaza: el adaptador pone en la primera la firma de paso que documenta Google (`skip_thought_signature_validator`).
 
+## Enmienda 4 (2026-12-21): la persona elige el modelo de la sesión (#259)
+
+- **Qué.** Comando `SetSessionModel { session, model }` (aditivo en v1; un daemon viejo responde que no lo conoce). En la TUI, `⌃O m` con una sesión abierta; `Enter` en «Modelo por defecto» sigue cambiando el de las sesiones nuevas.
+- **Cuándo.** Solo entre turnos: con un turno en curso, en pausa o en la cola, con una aprobación pendiente o con mensajes encolados, el daemon responde `Error` con el motivo. El cambio entra por el mismo canal que los mensajes de la sesión, así que no se cruza con un turno.
+- **Validación.** Adaptador y key del proveedor; si el catálogo guardado del proveedor tiene modelos, el id debe estar en él. Un rechazo deja la sesión con el modelo que tenía.
+- **Cadena.** Lo elegido reemplaza al preferido (enmienda 2): el respaldo vuelve a él y no al del inicio. El preferido de antes sale de la cadena; si lo elegido era un respaldo, deja de estar detrás. Los demás de `model.fallback` siguen en su orden.
+- **Registro.** `ModelSwitched` con `reason` «lo eligió la persona», `until` vacío y `turn` el último turno (0 si aún no hubo). La conversación no se toca: el turno siguiente la manda entera al modelo nuevo. Desde el cambio, el costo en vivo del daemon usa el precio del modelo nuevo (antes seguía con el de `SessionStarted`, también tras un cambio por cuota).
+- **Fuera.** Cambiar con un turno en curso y hacerlo desde `merlin run`. Una sesión sigue viva mientras viva el daemon; tras reiniciarlo no se retoma, y su replay muestra el modelo elegido.
+
 ## Enmienda 3 (2026-12-10): firmas selladas (#148)
 
 `Content.signature` guarda la firma con el id del proveedor delante (`gemini:…`), con `merlin_ports::seal` al recibirla y `unseal` al mandarla: cada adaptador reenvía solo las suyas. Una firma sin sello es de una sesión anterior y se toma como de Gemini (las firmas de Gemini son base64 y nunca llevan `:`). Chat Completions no recibe firmas, así que el adaptador OpenAI no reenvía ninguna; si un dialecto llega a devolverlas (razonamiento cifrado de OpenRouter), las sella con su id. Gemini, ante un paso con llamadas sin firma propia, pone la firma de paso de la enmienda 2.
