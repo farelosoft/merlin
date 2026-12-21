@@ -25,13 +25,15 @@ fn main() {
         host: FakeCodeHost::default(),
         auth: GitAuth::new("AUTHORIZATION: basic eA=="),
     });
-    let flow = Flow::new(
+    let mut flow = Flow::new(
         GitProfile::default(),
         Some("yo".into()),
         Some(167),
         Vec::new(),
-    )
-    .shared();
+    );
+    // Con la revisión de Melba al día (#261): la huella del árbol falso.
+    flow.note_review(Some("h0".into()), Vec::new(), None);
+    let flow = flow.shared();
     let tool = FlowTool::new(FlowKind::PrOpen, Arc::clone(&flow), tree, Ok(remote)).expect("tool");
     let body = "Closes #167\n\n## Qué cambia\nAlgo.\n\n## Criterios de aceptación → tests\n- x\n\n## Validación\n- check.sh\n";
     let args = serde_json::json!({"type":"feat","scope":"flow","summary":"pr.open","body":body})

@@ -71,9 +71,29 @@ pub struct Flow {
     /// Sesión de refinamiento por lote (#249): siempre en Definir; `issue`
     /// es la HU de turno.
     batch: Option<batch::Batch>,
-    /// La última revisión de Melba que llegó: su huella y cómo quedó cada
-    /// criterio. `pr.open` la usa si la huella es la del cambio de ahora.
-    pub(crate) review: Option<(Option<String>, Vec<merlin_protocol::CriterionResult>)>,
+    /// La última revisión de Melba que llegó. `pr.open` la usa si su huella
+    /// es la del cambio de ahora.
+    pub(crate) review: Option<LastReview>,
+    /// `pr.open` no encontró una revisión al día (#261): la huella que pide
+    /// revisar. El daemon la toma al terminar el turno y lanza a Melba.
+    asked: Option<String>,
+    /// Hay una revisión de Melba de esta sesión en curso.
+    reviewing: bool,
+    /// Al terminar la revisión en curso, el daemon le cuenta el resultado
+    /// al agente para que siga (lo pidió `pr.open`).
+    resume: bool,
+    /// Huella que Melba no puede revisar (solo binarios, lockfiles o
+    /// generados): `pr.open` la deja pasar.
+    waived: Option<String>,
+}
+
+/// Una revisión de Melba terminada, como la usa `pr.open`.
+#[derive(Debug, Clone)]
+pub(crate) struct LastReview {
+    pub(crate) hash: Option<String>,
+    pub(crate) criteria: Vec<merlin_protocol::CriterionResult>,
+    /// Por qué no deja publicar (rechazó el cambio), con los hallazgos.
+    pub(crate) blocked: Option<String>,
 }
 
 pub type SharedFlow = Arc<Mutex<Flow>>;
@@ -99,6 +119,10 @@ impl Flow {
             defining: false,
             batch: None,
             review: None,
+            asked: None,
+            reviewing: false,
+            resume: false,
+            waived: None,
         }
     }
 
@@ -193,13 +217,54 @@ impl Flow {
         self.criteria = criteria;
     }
 
-    /// Guarda la revisión que terminó; reemplaza a la anterior.
+    /// Guarda la revisión que terminó; reemplaza a la anterior. `blocked`:
+    /// por qué no deja publicar, si rechazó el cambio. Devuelve si `pr.open`
+    /// la esperaba: entonces hay que contarle el resultado al agente.
     pub fn note_review(
         &mut self,
         diff_hash: Option<String>,
         criteria: Vec<merlin_protocol::CriterionResult>,
-    ) {
-        self.review = Some((diff_hash, criteria));
+        blocked: Option<String>,
+    ) -> bool {
+        self.review = Some(LastReview {
+            hash: diff_hash,
+            criteria,
+            blocked,
+        });
+        self.reviewing = false;
+        std::mem::take(&mut self.resume)
+    }
+
+    /// La huella que `pr.open` pidió revisar en el turno que terminó, si
+    /// la pidió. Quien la toma lanza la revisión o, si ya hay una en curso,
+    /// la espera: en los dos casos el resultado vuelve al agente.
+    pub fn take_asked(&mut self) -> Option<String> {
+        let h = self.asked.take()?;
+        self.resume = true;
+        Some(h)
+    }
+
+    /// Se lanzó una revisión de Melba de esta sesión.
+    pub fn reviewing(&mut self) {
+        self.reviewing = true;
+    }
+
+    /// Hay una revisión de esta sesión en curso.
+    pub fn is_reviewing(&self) -> bool {
+        self.reviewing
+    }
+
+    /// La revisión no se pudo lanzar: no se espera nada.
+    pub fn review_failed(&mut self) {
+        self.reviewing = false;
+        self.resume = false;
+    }
+
+    /// Melba no tiene nada que revisar en el cambio de huella `hash`:
+    /// `pr.open` lo publica sin revisión.
+    pub fn waive_review(&mut self, hash: String) {
+        self.waived = Some(hash);
+        self.resume = false;
     }
 
     pub fn shared(self) -> SharedFlow {
@@ -285,7 +350,7 @@ impl FlowKind {
             FlowKind::PrOpen => ToolSpec {
                 name: PR_OPEN.into(),
                 description: format!(
-                    "Publica la rama y abre su PR (o suma el push al PR que ya existe; nunca lo duplica). Haz antes los commits con git.commit. Tú das el tipo, el scope (opcional), el resumen y el cuerpo del PR siguiendo esta plantilla:\n{}\nmerlin arma el título (`{}`), valida rama, commits, título y cuerpo, corre el pre-push del repo y empuja sin forzar. No empuja a la rama base.",
+                    "Publica la rama y abre su PR (o suma el push al PR que ya existe; nunca lo duplica). Haz antes los commits con git.commit. Tú das el tipo, el scope (opcional), el resumen y el cuerpo del PR siguiendo esta plantilla:\n{}\nmerlin arma el título (`{}`), valida rama, commits, título y cuerpo, corre el pre-push del repo y empuja sin forzar. No empuja a la rama base. Solo publica un cambio que Melba revisó sin rechazar: si falta la revisión, merlin la lanza al terminar tu turno y te cuenta el resultado.",
                     profile.pr_body, profile.pr_title
                 ),
                 input_schema_json: r#"{"type":"object","properties":{"type":{"type":"string"},"scope":{"type":"string"},"summary":{"type":"string","description":"Qué cambia, en una línea"},"body":{"type":"string","description":"Cuerpo del PR según la plantilla"},"draft":{"type":"boolean"}},"required":["type","summary","body"],"additionalProperties":false}"#.into(),

@@ -539,7 +539,7 @@ fn pr_open_escribe_las_casillas_con_la_revision_de_la_huella_actual() {
     d.open_gate(1);
     until(&mut c, "TurnFinished");
 
-    let ws = repo(CAMBIO);
+    let ws = repo(&format!("{CAMBIO}// {}\n", common::MELBA_LIMPIO));
     let ws_path = ws.path().canonicalize().expect("canon");
     let mut c2 = d.client();
     let ServerMsg::ReviewCreated {
@@ -585,23 +585,23 @@ fn pr_open_escribe_las_casillas_con_la_revision_de_la_huella_actual() {
     );
     until(&mut c, "TurnFinished");
 
-    // Otro cambio: no se verificó, y la tool lo dice.
+    // Otro cambio: sin revisión de esa huella, pr.open no publica y lo
+    // dice (#261); el PR sigue como estaba.
     *d.tree.change_hash.lock().expect("lock") = "otro".into();
     c.send(&ClientMsg::SendMessage {
         session,
         text: common::PUBLICA.into(),
     })
     .expect("send");
-    let seen = until(&mut c, "PullRequestOpened");
+    let seen = until(&mut c, "TurnFinished");
     assert!(
         seen.iter().any(|e| matches!(e,
-            Event::ToolCallFinished { head, .. } if head.contains("los criterios no se verificaron"))),
+            Event::ToolCallFinished { head, is_error: true, .. } if head.contains("esperando la revisión de Melba"))),
         "{seen:?}"
     );
-    // El PR ya existía: su casilla quedó sin verificar.
     let body = d.host.body_of(1).expect("PR");
     assert!(
-        body.contains("- [ ] Exporta a CSV. (src/div.rs:2) (sin verificar)"),
+        body.contains("- [x] Exporta a CSV. (src/div.rs:2)\n"),
         "{body}"
     );
 }
