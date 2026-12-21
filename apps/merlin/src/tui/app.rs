@@ -3526,7 +3526,8 @@ pub(crate) mod tests {
         let mut app = app_with(vec![started(None, None)]);
         app.on_key(ctrl('o'));
         app.on_server(config("oscuro"));
-        let s = text_of(&screen(&mut app, 100, 30));
+        // Ancho: en Linux la pista dice «Enter» y no «⏎».
+        let s = text_of(&screen(&mut app, 160, 30));
         assert!(s.contains("m modelo de la sesión"), "{s}");
         assert!(matches!(
             app.on_key(key(KeyCode::Char('m'))),
