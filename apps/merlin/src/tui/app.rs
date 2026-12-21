@@ -1323,34 +1323,66 @@ impl App {
         }
         let h = &self.transcript.header;
         let info = self.sessions.iter().find(|s| s.session == self.session);
-        let mut right: Vec<Span<'static>> = Vec::new();
-        let mut tag = |text: String, role: Role| {
-            right.push(Span::raw(" "));
-            right.push(Span::styled(
-                format!(" {text} "),
-                th.tint(role).patch(th.text(role)),
-            ));
-        };
+        // Etiquetas en orden de pantalla, con la prioridad con que se quedan
+        // si no caben: el modelo siempre (el respaldo puede cambiarlo a
+        // mitad de turno), luego Melba, proyecto, rama y tarea.
+        let mut tags: Vec<(String, Role, u8)> = Vec::new();
         if let Some(p) = h
             .project
             .clone()
             .or_else(|| info.and_then(|i| i.project.clone()))
         {
-            tag(p, Role::Files);
+            tags.push((p, Role::Files, 2));
         }
         if let Some(b) = info.and_then(|i| i.branch.clone()) {
-            tag(format!("⎇ {b}"), Role::Read);
+            tags.push((format!("⎇ {b}"), Role::Read, 1));
         }
         if let Some(task) = &h.task {
-            tag(task.clone(), Role::Paused);
+            tags.push((task.clone(), Role::Paused, 0));
         }
         if h.melba {
-            tag("Melba · revisión".into(), Role::Danger);
+            tags.push(("Melba · revisión".into(), Role::Danger, 3));
         }
         if !h.model.is_empty() {
-            tag(h.model.clone(), Role::Merlin);
+            tags.push((h.model.clone(), Role::Merlin, u8::MAX));
         }
-        spread(left, right, usize::from(width))
+        let width = usize::from(width);
+        let tag_w = |t: &[(String, Role, u8)]| -> usize {
+            t.iter()
+                .map(|(s, ..)| unicode_width::UnicodeWidthStr::width(s.as_str()) + 3)
+                .sum()
+        };
+        let mut lw: usize = left.iter().map(Span::width).sum();
+        while lw + tag_w(&tags) >= width {
+            let Some(i) = tags
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.2 != u8::MAX)
+                .min_by_key(|(_, t)| t.2)
+                .map(|(i, _)| i)
+            else {
+                break;
+            };
+            tags.remove(i);
+        }
+        if lw + tag_w(&tags) >= width && !tags.is_empty() {
+            // Ni el modelo solo cabe junto a las pestañas: quedan la marca y
+            // el modelo, recortado si hace falta.
+            left.truncate(2);
+            lw = left.iter().map(Span::width).sum();
+            if let Some(m) = tags.last_mut() {
+                m.0 = super::picker::clip(&m.0, width.saturating_sub(lw + 4).max(1));
+            }
+        }
+        let mut right: Vec<Span<'static>> = Vec::new();
+        for (text, role, _) in tags {
+            right.push(Span::raw(" "));
+            right.push(Span::styled(
+                format!(" {text} "),
+                th.tint(role).patch(th.text(role)),
+            ));
+        }
+        spread(left, right, width)
     }
 
     /// «¿Quién tiene el turno?» Merlin → Herramienta → Tú, con la etapa
@@ -3303,6 +3335,44 @@ pub(crate) mod tests {
         assert!(app.on_key(ctrl('g')).is_none());
     }
 
+    #[test]
+    fn lo_que_solo_informa_no_lleva_el_icono_de_advertencia() {
+        let mut app = app_with(vec![
+            Event::BranchCreated {
+                name: "feat/1-lineas".into(),
+                base: "main".into(),
+                existed: false,
+            },
+            Event::Committed {
+                sha: "1234567abc".into(),
+                title: "feat: líneas".into(),
+                files: 2,
+            },
+            checks(&[], 1),
+            checks(&[], 0),
+            checks(&[(7, "test")], 0),
+        ]);
+        let s = text_of(&screen(&mut app, 120, 30));
+        let line = |needle: &str| {
+            s.lines()
+                .find(|l| l.contains(needle))
+                .unwrap_or_default()
+                .trim_start()
+                .to_owned()
+        };
+        assert!(line("Rama feat/1-lineas").starts_with("· "), "{s}");
+        assert!(line("Commit 1234567").starts_with("· "), "{s}");
+        assert!(
+            line("3 ok · 0 fallaron · 1 en curso").starts_with("· "),
+            "{s}"
+        );
+        assert!(
+            line("3 ok · 0 fallaron · 0 en curso").starts_with("✓ "),
+            "{s}"
+        );
+        assert!(line("1 fallaron (test)").starts_with("⚠ "), "{s}");
+    }
+
     /// La configuración como la manda el daemon de ahora.
     fn config(theme: &str) -> ServerMsg {
         let entries = settings::KEYS
@@ -3951,6 +4021,44 @@ pub(crate) mod tests {
             assert_eq!(cell.symbol(), "▌");
             assert_eq!(Some(cell.bg), app.theme.tint(Role::You).bg);
         }
+    }
+
+    #[test]
+    fn la_cabecera_siempre_muestra_el_modelo_aunque_no_quepa_todo() {
+        let mut app = pidiendo_aprobacion();
+        app.transcript.header.model = "gemini-3.8-flash".into();
+        app.transcript.header.task =
+            Some("#1 contar líneas con --lineas y algo más de texto largo".into());
+        let mut long = info(1, true);
+        long.branch = Some("victorfrl/feat/1-contar-lineas-con-lineas".into());
+        app.on_server(ServerMsg::Sessions {
+            sessions: vec![long],
+            overview: None,
+        });
+        for w in [200, 120, 90, 60, 40] {
+            let buf = screen(&mut app, w, 20);
+            let s = text_of(&buf);
+            let head = s.lines().next().unwrap_or_default();
+            assert!(head.contains("gemini-3"), "{w}: {head}");
+        }
+        // Con espacio, sigue todo.
+        let buf = screen(&mut app, 200, 20);
+        let s = text_of(&buf);
+        let head = s.lines().next().unwrap_or_default();
+        assert!(
+            head.contains("⎇ victorfrl") && head.contains("#1 contar"),
+            "{head}"
+        );
+        // El respaldo cambia el modelo a mitad de turno y la cabecera lo dice.
+        app.transcript.header.model = "gemini-flash-latest".into();
+        let buf = screen(&mut app, 120, 20);
+        let s = text_of(&buf);
+        assert!(
+            s.lines()
+                .next()
+                .unwrap_or_default()
+                .contains("gemini-flash-latest")
+        );
     }
 
     /// Celdas con `▀` (Manolo en medios bloques) dentro de `r`.

@@ -34,8 +34,14 @@ pub enum Block {
         live: bool,
     },
     Tool(Box<ToolCard>),
-    /// Un aviso de merlin (no del modelo ni del usuario).
+    /// Un aviso de merlin que pide atención (no del modelo ni del usuario).
     Note(String),
+    /// Algo que merlin hizo o supo y solo informa: issue, rama, commit,
+    /// PR, cambio de modelo, checks. `ok`: salió bien (checks en verde).
+    Info {
+        text: String,
+        ok: bool,
+    },
     /// El turno se pausó al 85 % de la ventana de trabajo (ADR-0008).
     Pause(PauseCard),
     /// Una revisión de Melba: sugerida, su veredicto o la revisión entera
@@ -64,6 +70,13 @@ pub enum Block {
 }
 
 /// Quién hizo algo, en la pestaña Actividad.
+impl Block {
+    /// Un evento que solo informa.
+    fn info(text: String) -> Self {
+        Self::Info { text, ok: false }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Actor {
     You,
@@ -1104,7 +1117,7 @@ impl Transcript {
                     .split_once('/')
                     .map_or(to.as_str(), |(_, m)| m)
                     .to_owned();
-                self.push(Block::Note(format!(
+                self.push(Block::info(format!(
                     "Cambio de modelo: {from} → {to} ({reason})."
                 )));
             }
@@ -1116,7 +1129,7 @@ impl Transcript {
                 ..
             } => {
                 self.drop_live();
-                self.push(Block::Note(format!(
+                self.push(Block::info(format!(
                     "Issue #{number} de {repo}: {title} · {url}"
                 )));
             }
@@ -1126,7 +1139,7 @@ impl Transcript {
                 existed,
             } => {
                 self.drop_live();
-                self.push(Block::Note(if existed {
+                self.push(Block::info(if existed {
                     format!("Sigues en la rama {name}, que ya existía.")
                 } else {
                     format!("Rama {name} creada desde {base}.")
@@ -1134,14 +1147,14 @@ impl Transcript {
             }
             Event::Committed { sha, title, files } => {
                 self.drop_live();
-                self.push(Block::Note(format!(
+                self.push(Block::info(format!(
                     "Commit {} · {title} ({files} archivos).",
                     sha.get(..7).unwrap_or(&sha)
                 )));
             }
             Event::Pushed { branch, sha } => {
                 self.drop_live();
-                self.push(Block::Note(format!(
+                self.push(Block::info(format!(
                     "Push de {branch} ({}).",
                     sha.get(..7).unwrap_or(&sha)
                 )));
@@ -1153,7 +1166,7 @@ impl Transcript {
                 ..
             } => {
                 self.drop_live();
-                self.push(Block::Note(if updated {
+                self.push(Block::info(if updated {
                     format!("PR #{number} actualizado · {url}")
                 } else {
                     format!("PR #{number} abierto · {url}")
@@ -1190,7 +1203,15 @@ impl Transcript {
                     ));
                 }
                 self.drop_live();
-                self.push(Block::Note(text));
+                // ⚠ solo si algo falló o se dejó de mirar; en verde, ✓.
+                self.push(if failed > 0 || timed_out {
+                    Block::Note(text)
+                } else {
+                    Block::Info {
+                        text,
+                        ok: pending == 0,
+                    }
+                });
             }
             Event::ChangeMeasured { diff_hash } => {
                 self.measured = Some(diff_hash);
