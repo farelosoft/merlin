@@ -64,14 +64,11 @@ pub(crate) async fn run<W: WorkingTree, H: CodeHost>(
             "`{branch}` no tiene commits nuevos sobre `{base}`: haz antes git.commit"
         ));
     }
-    // Las casillas de criterios las escribe el harness (ADR-0023 §5). La
-    // huella se mide antes de tomar el lock: es git, puede tardar.
+    // La huella se mide antes de tomar el lock: es git, puede tardar. Sin
+    // una revisión de Melba de este cambio no se publica (#261), y con ella
+    // el harness escribe las casillas de criterios (ADR-0023 §5).
+    let now = tree.change_hash().await.ok();
     let has_criteria = !lock(flow)?.criteria.is_empty();
-    let now = if has_criteria {
-        tree.change_hash().await.ok()
-    } else {
-        None
-    };
     let (body, unverified) = write_criteria(flow, &args.body, now.as_deref())?;
     // Título y validación de todo lo que sale, sin red.
     let (title, warnings) = {
@@ -113,6 +110,11 @@ pub(crate) async fn run<W: WorkingTree, H: CodeHost>(
             _ => (title, Vec::new()),
         }
     };
+    // Lo barato primero: el título y el cuerpo se corrigen sin esperar a
+    // Melba.
+    if let Some(why) = review_gate(flow, now.as_deref())? {
+        return err(why);
+    }
     if let Err(e) = tree.pre_push(&repo).await {
         return match e {
             PortError::Invalid(why) => err(why),
@@ -193,6 +195,41 @@ pub(crate) async fn run<W: WorkingTree, H: CodeHost>(
     Ok(output(text, false))
 }
 
+/// Lo que Melba pide antes de publicar (#261): `None` si se puede. Sin una
+/// revisión de la huella de ahora, la pide (el daemon la lanza al terminar
+/// el turno y le cuenta el resultado al agente); si la revisión rechazó el
+/// cambio, dice por qué.
+fn review_gate(flow: &Mutex<Flow>, now: Option<&str>) -> Result<Option<String>, PortError> {
+    let mut f = lock(flow)?;
+    let Some(now) = now else {
+        return Ok(Some(
+            "no pude medir el cambio para saber si Melba lo revisó: no publico. Revisa que la carpeta sea un repo git".into(),
+        ));
+    };
+    if f.waived.as_deref() == Some(now) {
+        return Ok(None);
+    }
+    match &f.review {
+        Some(r) if r.hash.as_deref() == Some(now) => Ok(r.blocked.as_ref().map(|why| {
+            format!(
+                "Melba rechazó este cambio: no publico.\n{why}\nCorrige lo que dice, haz git.commit y vuelve a llamar a pr.open: el cambio nuevo se revisa solo."
+            )
+        })),
+        _ => {
+            let already = f.reviewing;
+            f.asked = Some(now.to_owned());
+            Ok(Some(format!(
+                "esperando la revisión de Melba: no publico un cambio sin revisar. {} Termina el turno ahora y no vuelvas a llamar a pr.open: cuando Melba termine, te llega su resultado y sigues desde ahí.",
+                if already {
+                    "Melba ya lo está revisando."
+                } else {
+                    "Al terminar este turno, Melba revisa el cambio."
+                }
+            )))
+        }
+    }
+}
+
 /// El cuerpo con la sección de criterios escrita desde la revisión, si su
 /// huella es `now` (ADR-0023 §5). Sin huella medida, nada queda verificado.
 fn write_criteria(
@@ -204,8 +241,8 @@ fn write_criteria(
     let review = f
         .review
         .as_ref()
-        .filter(|(hash, _)| now.is_some() && hash.as_deref() == now)
-        .map(|(_, results)| results.as_slice());
+        .filter(|r| now.is_some() && r.hash.as_deref() == now)
+        .map(|r| r.criteria.as_slice());
     let (heading, next) = criteria::template_headings(&f.profile.pr_body);
     let w = criteria::write(body, &f.criteria, review, &heading, next.as_deref());
     Ok((w.body, w.unverified))
@@ -242,14 +279,16 @@ mod tests {
             "feat(flow): pr.open (#167)".into(),
             String::new(),
         ));
+        let mut flow = Flow::new(
+            GitProfile::default(),
+            Some("yo".into()),
+            Some(167),
+            Vec::new(),
+        );
+        // Una revisión de Melba al día y sin rechazo: lo de siempre.
+        flow.note_review(Some("h0".into()), Vec::new(), None);
         Fx {
-            flow: Flow::new(
-                GitProfile::default(),
-                Some("yo".into()),
-                Some(167),
-                Vec::new(),
-            )
-            .shared(),
+            flow: flow.shared(),
             tree,
             host: Arc::new(Remote {
                 host: FakeCodeHost::default(),
@@ -343,9 +382,10 @@ mod tests {
                 },
                 CriterionResult {
                     why: "arma el error a mano".into(),
-                    ..CriterionResult::new(2, CriterionStatus::Unmet)
+                    ..CriterionResult::new(2, CriterionStatus::Unclear)
                 },
             ],
+            None,
         );
     }
 
@@ -366,43 +406,107 @@ mod tests {
         let body = published(&f);
         assert!(
             body.contains(
-                "## Criterios de aceptación → tests\n- [x] C1. Abre el PR. (src/pr.rs:40)\n- [ ] C2. Con la fixture. · no se cumple: arma el error a mano\n\n## Validación\n- [x] check.sh"
+                "## Criterios de aceptación → tests\n- [x] C1. Abre el PR. (src/pr.rs:40)\n- [ ] C2. Con la fixture. · sin evidencia: arma el error a mano\n\n## Validación\n- [x] check.sh"
             ),
             "{body}"
         );
         assert!(!body.contains("C1 hecho"), "{body}");
     }
 
+    /// Sin revisión de Melba de la huella de ahora.
+    fn unreviewed() -> Fx {
+        let f = fx();
+        f.flow.lock().expect("lock").review = None;
+        f
+    }
+
     #[test]
-    fn sin_revision_o_de_otro_cambio_desmarca_y_lo_dice() {
+    fn sin_revision_o_de_otro_cambio_no_publica_y_la_pide() {
         for hash in [None, Some("otro")] {
-            let f = fx();
-            with_criteria(&f);
+            let f = unreviewed();
             if let Some(h) = hash {
                 review(&f, h);
             }
-            let o = f.open(MARKED);
+            let o = f.open(BODY);
+            assert!(o.is_error, "{}", o.head);
             assert!(
-                !o.is_error,
-                "un unmet o la falta de revisión no frenan: {}",
-                o.head
-            );
-            assert!(
-                o.head
-                    .contains("los criterios no se verificaron: pide una revisión con Melba"),
+                o.head.contains("esperando la revisión de Melba")
+                    && o.head.contains("no vuelvas a llamar a pr.open"),
                 "{}",
                 o.head
             );
-            let body = published(&f);
-            assert!(
-                body.contains("- [ ] C1 hecho (sin verificar)\n- [ ] C2 hecho (sin verificar)"),
-                "{body}"
-            );
-            assert!(
-                body.contains("- [x] check.sh"),
-                "otra sección no cambia: {body}"
-            );
+            assert!(f.tree.pushes.lock().expect("lock").is_empty(), "no empujó");
+            assert!(f.host.host.opened().is_empty(), "no abrió el PR");
+            // El daemon toma la huella pedida una sola vez y queda esperando
+            // el resultado para contárselo al agente.
+            let mut flow = f.flow.lock().expect("lock");
+            assert_eq!(flow.take_asked().as_deref(), Some("h0"));
+            assert_eq!(flow.take_asked(), None);
+            assert!(flow.note_review(Some("h0".into()), Vec::new(), None));
+            assert!(!flow.note_review(Some("h0".into()), Vec::new(), None));
         }
+    }
+
+    #[test]
+    fn con_una_revision_en_curso_dice_que_melba_ya_revisa() {
+        let f = unreviewed();
+        f.flow.lock().expect("lock").reviewing();
+        let o = f.open(BODY);
+        assert!(
+            o.is_error && o.head.contains("Melba ya lo está revisando"),
+            "{}",
+            o.head
+        );
+    }
+
+    #[test]
+    fn con_la_revision_al_dia_publica_y_si_rechazo_dice_por_que() {
+        let f = unreviewed();
+        f.flow.lock().expect("lock").note_review(
+            Some("h0".into()),
+            Vec::new(),
+            Some("[high] src/a.rs:3 · se ignora el error".into()),
+        );
+        let o = f.open(BODY);
+        assert!(o.is_error, "{}", o.head);
+        assert!(
+            o.head.contains("Melba rechazó este cambio") && o.head.contains("se ignora el error"),
+            "{}",
+            o.head
+        );
+        assert!(f.tree.pushes.lock().expect("lock").is_empty());
+        // Corregido y revisado otra vez sin rechazo: publica.
+        *f.tree.change_hash.lock().expect("lock") = "h1".into();
+        let o = f.open(BODY);
+        assert!(o.head.contains("esperando la revisión"), "{}", o.head);
+        f.flow
+            .lock()
+            .expect("lock")
+            .note_review(Some("h1".into()), Vec::new(), None);
+        let o = f.open(BODY);
+        assert!(
+            !o.is_error && o.head.contains("PR #1 abierto"),
+            "{}",
+            o.head
+        );
+    }
+
+    #[test]
+    fn un_cambio_que_melba_no_puede_revisar_se_publica() {
+        let f = unreviewed();
+        assert!(f.open(BODY).is_error);
+        let asked = f.flow.lock().expect("lock").take_asked().expect("pedida");
+        f.flow.lock().expect("lock").waive_review(asked);
+        let o = f.open(BODY);
+        assert!(!o.is_error, "{}", o.head);
+    }
+
+    #[test]
+    fn el_cuerpo_mal_armado_se_dice_antes_de_esperar_a_melba() {
+        let f = unreviewed();
+        let o = f.open("solo texto");
+        assert!(o.is_error && o.head.contains("Closes #167"), "{}", o.head);
+        assert_eq!(f.flow.lock().expect("lock").take_asked(), None);
     }
 
     #[test]
@@ -426,16 +530,26 @@ mod tests {
         with_criteria(&g);
         review(&g, "h0");
         *g.tree.change_hash.lock().expect("lock") = "h1".into();
-        assert!(g.open(MARKED).head.contains("no se verificaron"));
+        assert!(
+            g.open(MARKED)
+                .head
+                .contains("esperando la revisión de Melba")
+        );
     }
 
     #[test]
     fn con_el_pr_abierto_reescribe_solo_las_casillas_de_su_cuerpo() {
         let f = fx();
         with_criteria(&f);
-        // Primero sin revisión: sale sin verificar.
+        // Primero con una revisión que no respondió los criterios: salen
+        // sin verificar.
         let o = f.open(MARKED);
-        assert!(o.head.contains("no se verificaron"), "{}", o.head);
+        assert!(!o.is_error, "{}", o.head);
+        let first = f.host.host.body_of(1).expect("PR");
+        assert!(
+            first.contains("C1. Abre el PR. · sin evidencia: sin verificar"),
+            "{first}"
+        );
         // Alguien edita el PR en GitHub; el cuerpo que manda el modelo
         // después no lo pisa.
         let edited = f

@@ -8,7 +8,7 @@ use crate::session::{self, ReviewRun};
 use merlin_core::{AgentConfig, SystemClock};
 use merlin_domain::melba::{AutoAction, Risk, RiskAssessment, RiskRules, Routing, route};
 use merlin_domain::{SessionId, settings};
-use merlin_flow::Tracked;
+use merlin_flow::{SharedFlow, Tracked};
 use merlin_git::GitChangeSource;
 use merlin_melba::{INSTRUCTIONS, PackageOptions, Prepared, Review, ReviewPackage, review_tools};
 use merlin_ports::{ChangeRequest, Clock, ConfigStore, EventStore, Offset};
@@ -120,6 +120,105 @@ async fn auto<B: Backend>(
     launch(state, prep, &config, risk, Some(session), None, true)
         .await
         .map(|_| ())
+}
+
+/// `pr.open` de `session` pidió revisar el cambio de huella `hash` (#261):
+/// lanza a Melba, salvo que ya haya una revisión en curso (entonces se
+/// espera esa). El resultado vuelve al agente en `finish_review`. Si no se
+/// puede revisar, se lo dice al agente ahora, para que no quede esperando.
+pub fn for_pr<'a, B: Backend>(
+    state: &'a Arc<State<B>>,
+    session: SessionId,
+    workspace: &'a Path,
+    flow: &'a SharedFlow,
+    hash: String,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        let lock = || flow.lock().unwrap_or_else(PoisonError::into_inner);
+        if lock().is_reviewing() {
+            return;
+        }
+        let tell = |text: String| {
+            if let Err(e) = state.sessions.send(session, text) {
+                crate::log(&format!("sesión {session}: {e}"));
+            }
+        };
+        let failed = |why: String| {
+            lock().review_failed();
+            tell(format!(
+                "No pude lanzar la revisión de Melba que pidió pr.open: {why}. No llames a pr.open: avisa a la persona (puede lanzarla con ctrl-r)."
+            ));
+        };
+        let prep = match prep(state, workspace.to_owned(), None).await {
+            Ok(p) => p,
+            Err(e) => return failed(e),
+        };
+        let prep = match prep {
+            Ok(p) => p,
+            Err(note) => {
+                lock().waive_review(hash);
+                return tell(format!(
+                    "Melba no tiene nada que revisar ({note}): ya puedes llamar a pr.open."
+                ));
+            }
+        };
+        // La misma foto que mide `pr.open`; si no coincide, revisar no
+        // destrabaría nada y el agente volvería a pedirla sin fin.
+        if prep.package.fingerprint.diff_hash != hash {
+            return failed(format!(
+                "la huella del cambio que vio pr.open ({hash}) no es la que revisaría Melba ({})",
+                prep.package.fingerprint.diff_hash
+            ));
+        }
+        let config = match MelbaConfig::read(state).await {
+            Ok(c) => c,
+            Err(e) => return failed(e),
+        };
+        let risk = merlin_melba::risk(&prep.package, &config.rules);
+        claim(state, &prep);
+        if let Err(e) = launch(state, prep, &config, risk, Some(session), None, false).await {
+            failed(e);
+        }
+    })
+}
+
+/// Por qué una revisión terminada no deja publicar: rechazó el cambio
+/// (un hallazgo grave o un criterio sin cumplir). Con los hallazgos y los
+/// criterios, para que el agente sepa qué corregir.
+pub fn blocked(review: &Review, finished: Option<&Event>) -> Option<String> {
+    let Some(Event::ReviewFinished {
+        verdict: merlin_protocol::Verdict::Rejected,
+        criteria,
+        ..
+    }) = finished
+    else {
+        return None;
+    };
+    let mut out: Vec<String> = Vec::new();
+    if let Some(h) = merlin_melba::handoff(review.findings().map(|(_, f, o)| (f, o))) {
+        out.push(h);
+    }
+    for c in criteria
+        .iter()
+        .filter(|c| c.status == merlin_protocol::CriterionStatus::Unmet)
+    {
+        out.push(format!("- El criterio {} no se cumple: {}", c.n, c.why));
+    }
+    if out.is_empty() {
+        out.push("Melba rechazó el cambio.".to_owned());
+    }
+    Some(out.join("\n"))
+}
+
+/// Lo que recibe el agente cuando termina la revisión que esperaba
+/// `pr.open`.
+pub fn resume_text(blocked: Option<&str>) -> String {
+    match blocked {
+        Some(why) => format!(
+            "Melba revisó el cambio y lo rechazó, así que pr.open no publica todavía:\n{why}\nCorrige lo que señala, haz git.commit y vuelve a llamar a pr.open (el cambio nuevo se revisa solo)."
+        ),
+        None => "Melba revisó el cambio sin rechazarlo: ya puedes llamar a pr.open.".to_owned(),
+    }
 }
 
 /// Lo que hace falta para lanzar una revisión.
@@ -275,7 +374,14 @@ async fn launch<B: Backend>(
         parent,
         prompt,
     };
-    session::open(
+    // `pr.open` de la sesión de origen espera esta revisión (#261). Se
+    // marca antes de abrirla: una revisión corta puede terminar enseguida.
+    let flow = parent.and_then(|p| state.sessions.flow(p));
+    let lock = |f: &SharedFlow| f.lock().unwrap_or_else(PoisonError::into_inner).reviewing();
+    if let Some(f) = &flow {
+        lock(f);
+    }
+    let opened = session::open(
         state,
         workspace,
         parts,
@@ -283,7 +389,13 @@ async fn launch<B: Backend>(
         Some(run),
         session::Extras::default(),
     )
-    .await
+    .await;
+    if let (Err(_), Some(f)) = (&opened, &flow) {
+        f.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .review_failed();
+    }
+    opened
 }
 
 /// `PassFindings`: arma el mensaje con los hallazgos guardados de la

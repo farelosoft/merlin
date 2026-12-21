@@ -183,7 +183,7 @@ Melba revisa el diff de la rama en una sesión aparte, a pedido o sola cuando el
 
 Hoy existe el lanzamiento a pedido (`StartReview`, `merlin melba`): la sesión de Melba es una sesión normal del daemon (replay, cancelación, pausa, `max_agents`) con `role: melba`, el sandbox en solo lectura y solo las tools de clase `read` más `melba.*`. Corre un turno y cierra con `ReviewFinished`, que también llega a la sesión de origen. El harness calcula el riesgo (rutas críticas, manifiestos, tamaño, tests borrados) y elige el modelo con la tabla `melba.route.*` y su respaldo; los dos quedan en `ReviewStarted`. Al terminar un turno que escribió archivos, el daemon aplica `melba.auto.<riesgo>` (nada, sugerir con `ReviewSuggested` o lanzar con `auto` en `ReviewStarted`), una vez por huella. La TUI (#133) la lanza con `ctrl-r` y la abre en su propia sesión; en la de origen deja una tarjeta con el veredicto. «Pasarle los hallazgos al agente» es el comando `PassFindings`: el daemon arma el mensaje con los hallazgos guardados y lo manda a la sesión de origen. Tras cada turno que escribe, `ChangeMeasured` deja la huella del cambio y la TUI marca como desactualizada una revisión de otra huella. El ciclo autónomo agente↔Melba (3 rondas) es un punto de extensión en el dominio hasta que exista Bob.
 
-**Criterios verificados (ADR-0023).** Una sesión que empieza desde un issue arranca en Definir, en solo lectura: el agente lee la HU, su padre y el código, pregunta contexto y alcance, y propone criterios medibles. Con la aprobación del humano (`CriteriaAgreed`) el harness actualiza el issue y la sesión pasa a construir. Melba responde cada criterio acordado con `melba.criterion` (un `met` necesita `archivo:línea` dentro del cambio, validado por el harness); un `unmet` rechaza y un `unclear` deja observaciones. `pr.open` escribe la sección de criterios del PR desde la última revisión con la huella actual.
+**Criterios verificados (ADR-0023).** Una sesión que empieza desde un issue arranca en Definir, en solo lectura: el agente lee la HU, su padre y el código, pregunta contexto y alcance, y propone criterios medibles. Con la aprobación del humano (`CriteriaAgreed`) el harness actualiza el issue y la sesión pasa a construir. Melba responde cada criterio acordado con `melba.criterion` (un `met` necesita `archivo:línea` dentro del cambio, validado por el harness); un `unmet` rechaza y un `unclear` deja observaciones. `pr.open` escribe la sección de criterios del PR desde la última revisión con la huella actual. Sin esa revisión no publica: el daemon lanza a Melba al terminar el turno y le cuenta el resultado al agente; con la revisión rechazada tampoco publica (ADR-0023, enmienda 1).
 
 ```mermaid
 sequenceDiagram
@@ -227,6 +227,8 @@ flowchart LR
     M -->|"hallazgos que la persona pasa"| W
     M --> C["git.commit<br/>plantilla validada"]
     C --> P["pr.open<br/>push + PR (aprobación la 1.ª vez)"]
+    P -->|"sin revisión de esta huella:<br/>lanza a Melba y espera"| M
+    P -->|"Melba rechazó: hallazgos al agente"| W
     P --> CI{"Checks<br/>(el daemon espera)"}
     CI -->|"fallan: PassCiFailure"| W
     CI -->|"verdes"| R(["PR listo para revisión humana"])
