@@ -112,11 +112,11 @@ Al publicar, el harness busca en la sesión el último `ReviewFinished` con la h
   - `unmet` → `- [ ] texto · no se cumple: why`
   - `unclear` → `- [ ] texto · sin evidencia: why`
   Lo que el modelo haya escrito en esa sección se reemplaza. El resto del cuerpo queda como lo escribió.
-- **No hay revisión, o es de otra huella:** el PR sale, pero toda casilla marcada `[x]` en esa sección pasa a `[ ]` con «sin verificar», y el resultado de `pr.open` dice «los criterios no se verificaron: pide una revisión con Melba».
+- **No hay revisión, o es de otra huella:** ~~el PR sale, pero toda casilla marcada `[x]` en esa sección pasa a `[ ]` con «sin verificar»~~. Desde la enmienda 1, `pr.open` no publica y pide la revisión.
 
 La huella es la de Melba (`ChangeSnapshot::diff_hash`), medida por archivo y por contenido: un archivo nuevo cuenta igual sin rastrear que ya en un commit, así que hacer el commit de lo revisado no invalida la revisión (#247). Si el PR ya existía, `pr.open` suma el push y reescribe solo la sección de criterios de su cuerpo actual (lo que alguien haya editado en el resto queda).
 
-`pr.open` no se niega por esto (la opción 3 quedó descartada): bloquear el PR por una revisión ausente frena el flujo y en v0.1 Melba no siempre se lanza sola.
+~~`pr.open` no se niega por esto (la opción 3 quedó descartada): bloquear el PR por una revisión ausente frena el flujo y en v0.1 Melba no siempre se lanza sola.~~ Revertido por la enmienda 1.
 
 ### 6. Dónde vive cada cosa
 
@@ -195,5 +195,25 @@ Respuestas de Fabio (2026-12-18). Mandan sobre el resto del documento si algo ch
 - **Refinar por lote (2026-12-18):** además de al tomarla, una HU se puede refinar en una sesión exclusiva de refinamiento para dejar listo un lote que un agente pueda tomar en forma autónoma. El resultado es el mismo: criterios acordados en el issue, marca, etiqueta `refinada` y estado *Lista* (sección 0, «Dos momentos para refinar»).
 - **Refinar al tomar la HU:** los criterios no se toman tal como los escribió el humano. La primera etapa revisa qué pide la HU, pregunta contexto y alcance, contrasta con el código para asentar requerimientos y criterios, y los valida con el humano (sección 0).
 - **Un criterio `unclear`:** deja la revisión «con observaciones», para que un criterio sin verificar no pase como «sin hallazgos».
-- **`pr.open` con un criterio `unmet`:** no se niega. El PR sale con la casilla sin marcar y el motivo, y decide la persona.
+- **`pr.open` con un criterio `unmet`:** ~~no se niega. El PR sale con la casilla sin marcar y el motivo, y decide la persona.~~ Revertido por la enmienda 1: un `unmet` rechaza la revisión, y con la revisión rechazada `pr.open` no publica.
 - **Criterios de verificación manual** («Fabio lo prueba en pty»): por ahora quedan `unclear` con su porqué. Si molestan, una sección `## Verificación manual` en la plantilla de issues que `criteria::parse` no lee.
+
+## Enmienda 1 (2026-12-21): `pr.open` exige la revisión de Melba (#261)
+
+**Decide:** Fabio (2026-12-21, al aprobar los criterios de #261).
+
+**Por qué:** en la corrida 3 de #169 (farelosoft/merlin-prueba#2) el cambio era de riesgo bajo (`melba.auto.low = nada`), nadie lanzó a Melba y el agente pidió `pr.open` justo después del commit. Al negarlo, lo pidió otra vez; hubo que cancelar el turno, lanzar Melba con `ctrl-r` y pedir el PR de nuevo. Sin revisión, las casillas salen todas «sin verificar»: el flujo issue → Melba → PR dependía de que la persona se acordara. El argumento de la opción 3 descartada («Melba no siempre se lanza sola») deja de valer: ahora la lanza `pr.open`.
+
+**Qué cambia:**
+
+1. `pr.open` mide la huella del cambio después de validar rama, commits, título y cuerpo (lo barato se corrige sin esperar) y antes del `pre-push`.
+2. **Sin una revisión de esa huella:** no publica. Al agente le dice «esperando la revisión de Melba» y que termine el turno sin volver a llamar a `pr.open`. Al terminar el turno, el daemon lanza a Melba con la sesión como origen (si ya hay una revisión en curso, espera esa).
+3. **Cuando la revisión termina**, el daemon le escribe a la sesión de origen, como un mensaje: si rechazó, los hallazgos (`merlin_melba::handoff`) y los criterios `unmet`; si no, «ya puedes llamar a `pr.open`». El agente sigue sin que la persona escriba.
+4. **Con la revisión al día y rechazada** (`Verdict::Rejected`: un hallazgo `high` o `critical`, o un criterio `unmet`), `pr.open` no publica y dice por qué. Corregir cambia la huella y la revisión nueva se pide sola.
+5. **Con la revisión al día y sin rechazo** (`with_observations`, `no_findings`, `superficial`), sigue como antes: casillas desde la revisión, push y PR.
+6. **Sin nada que Melba pueda revisar** (solo binarios, lockfiles o generados), el daemon se lo dice al agente y `pr.open` publica esa huella sin revisión. Si la revisión no se puede lanzar (sin repo, error del store), se lo dice al agente y que avise a la persona.
+7. Vale también para los push a un PR ya abierto: cada cambio que sale tiene su revisión.
+
+En el agente (`merlin-core`), y para cualquier tool: **negar la misma tool dos veces seguidas en un turno lo corta** (`TurnFailed` con el motivo), en vez de dejar que el modelo insista. Aprobarla en medio reinicia la cuenta.
+
+**Se paga:** una revisión de Melba por cada cambio que se publica, también los de riesgo bajo (en tokens y en tiempo: ~1 min con Cerebras); el `pr.open` que espera pide aprobación otra vez en el turno siguiente si todavía no se publicó nada.

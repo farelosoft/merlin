@@ -771,6 +771,15 @@ async fn run<B: Backend>(
         if review.is_none() && std::mem::take(&mut obs.wrote) {
             crate::review::after_turn(&state, id, &workspace).await;
         }
+        // `pr.open` pidió una revisión del cambio (#261).
+        let asked = obs.flow.as_ref().and_then(|f| {
+            f.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take_asked()
+        });
+        if let (Some(hash), Some(flow)) = (asked, obs.flow.clone()) {
+            crate::review::for_pr(&state, id, &workspace, &flow, hash).await;
+        }
         // Una revisión es un solo turno: termine como termine, se cierra.
         if let Some(parent) = review {
             if let Err(e) = finish_review(&agent, &mut obs, parent, &state).await {
@@ -844,10 +853,13 @@ async fn finish_review<B: Backend>(
     // El costo de la revisión, si todas sus llamadas tienen precio.
     let spent = obs.spend.spent;
     let cost = (spent.unpriced == 0).then_some(spent.cost.0);
+    let mut blocked = None;
     let finished = obs.review.as_ref().and_then(|r| {
         let mut r = r.lock().unwrap_or_else(PoisonError::into_inner);
         r.set_cost(cost);
-        r.finish()
+        let ev = r.finish();
+        blocked = crate::review::blocked(&r, ev.as_ref());
+        ev
     });
     agent.flush(obs).await.map_err(|e| e.to_string())?;
     let (Some(parent), Some(mut ev)) = (parent, finished) else {
@@ -862,12 +874,21 @@ async fn finish_review<B: Backend>(
     {
         *review_session = Some(agent.session_id().to_string());
         // `pr.open` de la sesión de origen escribe las casillas con esto
-        // (ADR-0023 §5).
-        if let Some(f) = state.sessions.flow(parent) {
+        // (ADR-0023 §5) y no publica si la revisión rechazó (#261).
+        let resume = state.sessions.flow(parent).is_some_and(|f| {
             f.lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .note_review(diff_hash.clone(), criteria.clone());
+                .note_review(diff_hash.clone(), criteria.clone(), blocked.clone())
+        });
+        crate::review::notify_parent(state, parent, &ev).await?;
+        if resume {
+            // `pr.open` esperaba esta revisión: el agente sigue solo.
+            let text = crate::review::resume_text(blocked.as_deref());
+            if let Err(e) = state.sessions.send(parent, text) {
+                log(&format!("sesión {parent}: no pude retomar tras Melba: {e}"));
+            }
         }
+        return Ok(());
     }
     crate::review::notify_parent(state, parent, &ev).await
 }

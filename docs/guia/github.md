@@ -194,6 +194,25 @@ en el primer problema:
 5. **Abre el PR** o, si la rama ya tiene uno abierto, le suma el push sin
    duplicarlo (el título y el cuerpo no cambian).
 
+**Con la revisión de Melba (#261).** Entre el paso 2 y el 3, `pr.open`
+mira si Melba revisó el cambio tal como está ahora:
+
+- **Sin revisión:** no publica. Al terminar el turno, merlin lanza a Melba
+  sola (aunque el riesgo sea bajo) y, cuando termina, le cuenta el
+  resultado al agente, que sigue sin que escribas nada.
+- **Melba rechazó** (un hallazgo grave o un criterio que no se cumple): no
+  publica, y el agente recibe los hallazgos para corregir. El cambio
+  corregido se revisa otra vez solo.
+- **Melba no rechazó:** publica, con las casillas de criterios desde esa
+  revisión.
+
+Si el cambio solo tiene archivos que Melba no revisa (binarios, lockfiles,
+generados), se publica sin revisión.
+
+**Si niegas la misma tool dos veces seguidas en un turno**, el turno se
+corta con el motivo: el agente no la vuelve a pedir. Escríbele qué hacer en
+lugar de eso.
+
 **El token** solo llega al proceso `git push`, en su entorno
 (`GIT_CONFIG_*` con `http.extraHeader`): no queda en `.git/config`, no
 aparece en `ps` y ni los hooks ni `shell` lo ven.

@@ -822,6 +822,8 @@ pub fn sleeps_alive() -> usize {
 /// Si el diff trae [`MELBA_ESPERA`], antes del paso 0 espera la compuerta.
 pub const MELBA_ARCHIVO: &str = "src/div.rs";
 pub const MELBA_ESPERA: &str = "MELBA_ESPERA";
+/// Si el diff trae esto, Melba no reporta hallazgos: no rechaza.
+pub const MELBA_LIMPIO: &str = "MELBA_LIMPIO";
 
 /// Primer paso de una revisión cuyo diff trae [`MELBA_ESPERA`].
 fn melba_waits(req: &ModelRequest) -> bool {
@@ -861,7 +863,18 @@ fn melba_step(req: &ModelRequest) -> Option<Result<ModelResponse, PortError>> {
             r#"{{"file":"{MELBA_ARCHIVO}","line":{line},"severity":"high","trigger":"b = 0","failure":"pánico por división por cero"}}"#
         )
     };
+    let clean = req.messages.first().is_some_and(|m| {
+        m.content
+            .iter()
+            .any(|c| matches!(c, Content::Text { text, .. } if text.contains(MELBA_LIMPIO)))
+    });
     Some(match done {
+        1 if clean && req.tools.iter().any(|t| t.name == "melba.criterion") => uses(&[(
+            "c1",
+            "melba.criterion",
+            format!(r#"{{"n":1,"status":"met","evidence":"{MELBA_ARCHIVO}:2","why":"divide"}}"#),
+        )]),
+        1 if clean => uses(&[("d", "melba.done", r#"{"summary":"sin hallazgos"}"#.into())]),
         0 => uses(&[
             ("r", "fs.read", format!(r#"{{"path":"{MELBA_ARCHIVO}"}}"#)),
             (

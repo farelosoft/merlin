@@ -413,6 +413,64 @@ fn escritura_pregunta_y_si_el_usuario_rechaza_no_corre() {
     );
 }
 
+/// Responde en orden lo que se le dio.
+struct SeqApprover(std::collections::VecDeque<bool>);
+
+impl Approver for SeqApprover {
+    async fn approve(&mut self, _: &ApprovalRequest<'_>) -> bool {
+        self.0.pop_front().unwrap_or(false)
+    }
+
+    fn note(&mut self) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn negar_dos_veces_seguidas_la_misma_tool_corta_el_turno() {
+    let (h, mut agent, mut rec) = harness(
+        vec![
+            Ok(uses(&[("u1", "fs.write", "{}")])),
+            Ok(uses(&[("u2", "fs.write", "{}")])),
+            Ok(uses(&[("u3", "fs.write", "{}")])),
+            Ok(text("ok")),
+        ],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let mut ap = approver(false);
+    let out = block_on(agent.run_turn("escribe", &mut ap, &mut rec)).expect("turno");
+    // Preguntó dos veces y no le dio al modelo un tercer paso.
+    assert_eq!(ap.asked.len(), 2);
+    assert_eq!(h.model.requests().len(), 2);
+    match out.state {
+        TurnState::Failed(merlin_domain::TurnFailure::Error(why)) => {
+            assert!(why.contains("fs.write") && why.contains("2 veces"), "{why}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn una_aprobacion_en_medio_reinicia_la_cuenta_de_negaciones() {
+    let (h, mut agent, mut rec) = harness(
+        vec![
+            Ok(uses(&[("u1", "fs.write", "{}")])),
+            Ok(uses(&[("u2", "fs.write", "{}")])),
+            Ok(uses(&[("u3", "fs.write", "{}")])),
+            Ok(text("ok")),
+        ],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    let mut ap = SeqApprover([false, true, false].into());
+    let out = block_on(agent.run_turn("escribe", &mut ap, &mut rec)).expect("turno");
+    assert_eq!(out.state, TurnState::Finished);
+    assert_eq!(h.model.requests().len(), 4);
+}
+
 #[test]
 fn escritura_aprobada_corre() {
     let (h, mut agent, mut rec) = harness(

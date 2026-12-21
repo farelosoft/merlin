@@ -38,6 +38,11 @@ fn until(c: &mut merlin_client::Client, kind: &str) -> Vec<Event> {
 
 #[test]
 fn el_daemon_mira_el_ci_y_pasa_el_fallo_al_agente() {
+    // Melba arma su paquete con git en un sandbox: dentro del de merlin no
+    // se puede abrir otro.
+    if std::env::var_os("MERLIN_SANDBOX").is_some_and(|v| v == "1") {
+        return;
+    }
     let d = Daemon::start(
         1,
         Limits {
@@ -66,10 +71,31 @@ fn el_daemon_mira_el_ci_y_pasa_el_fallo_al_agente() {
         .expect("lock")
         .insert(9, "running 3 tests\nerror: falta la columna total".into());
 
+    // Un repo sin nada que Melba pueda revisar: `pr.open` pide la revisión
+    // y el daemon lo deja pasar (#261).
+    let ws = tempfile::tempdir().expect("tmp");
+    let git = |args: &[&str]| {
+        let st = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(ws.path())
+            .status()
+            .expect("git");
+        assert!(st.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "base"]);
     let mut c = d.client();
     let ServerMsg::SessionCreated { session } = c
         .request(&ClientMsg::NewSession {
-            workspace: d.home.path().display().to_string(),
+            workspace: ws.path().display().to_string(),
             model: None,
             project: None,
             task: None,
@@ -84,6 +110,22 @@ fn el_daemon_mira_el_ci_y_pasa_el_fallo_al_agente() {
     d.open_gate(1);
     read_turn(&mut c, &mut Seen::default());
 
+    c.send(&ClientMsg::SendMessage {
+        session,
+        text: PUBLICA.into(),
+    })
+    .expect("send");
+    let seen = until(&mut c, "TurnStarted");
+    let seen = [seen, until(&mut c, "TurnStarted")].concat();
+    let Some(Event::TurnStarted { prompt, .. }) = seen.last() else {
+        panic!("esperaba TurnStarted");
+    };
+    assert!(
+        prompt.starts_with("Melba no tiene nada que revisar"),
+        "{prompt}"
+    );
+    d.open_gate(1);
+    until(&mut c, "TurnFinished");
     c.send(&ClientMsg::SendMessage {
         session,
         text: PUBLICA.into(),

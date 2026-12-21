@@ -225,6 +225,11 @@ pub struct Agent<M, T, E, C> {
     active: usize,
     /// Ya hubo un `ModelSwitched`: cada paso dice quién respondió.
     switched: bool,
+    /// En el turno abierto: la última tool negada y cuántas veces seguidas
+    /// (#261). La segunda corta el turno: el agente no insiste.
+    denied: Option<(String, u32)>,
+    /// Por qué se corta el turno al terminar este paso.
+    cut: Option<String>,
 }
 
 /// Un modelo de la cadena de respaldo.
@@ -242,6 +247,9 @@ struct Slot<M> {
 fn bare(spec: &str) -> &str {
     spec.split_once('/').map_or(spec, |(_, m)| m)
 }
+
+/// Negaciones seguidas de la misma tool que cortan el turno (#261).
+const DENIALS_TO_CUT: u32 = 2;
 
 struct Planned {
     slot: usize,
@@ -282,6 +290,8 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             chain,
             active: 0,
             switched: false,
+            denied: None,
+            cut: None,
             model: deps.model,
             tools: deps.tools,
             store: deps.store,
@@ -478,6 +488,8 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
     ) -> Result<TurnOutcome, CoreError> {
         let mut cancel = pin!(cancel);
         let turn = self.session.start_turn(self.config.max_steps)?;
+        self.denied = None;
+        self.cut = None;
         self.emit(
             Event::TurnStarted {
                 turn,
@@ -709,7 +721,34 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 self.session.open_turn_mut()?.cancel()?;
                 return self.close(turn, usage, String::new(), last_stop, obs).await;
             }
+            if let Some(why) = self.cut.take() {
+                self.session.open_turn_mut()?.fail(short(&why))?;
+                return self.close(turn, usage, String::new(), last_stop, obs).await;
+            }
         }
+    }
+
+    /// Lleva la cuenta de negaciones seguidas de una misma tool en el turno
+    /// (#261): la segunda deja el turno para cortar al final del paso. Una
+    /// aprobación de esa tool reinicia la cuenta.
+    fn note_denial(&mut self, tool: &str, approved: bool) {
+        let seguidas = match &self.denied {
+            Some((t, n)) if t == tool => *n,
+            _ => 0,
+        };
+        if approved {
+            if seguidas > 0 {
+                self.denied = None;
+            }
+            return;
+        }
+        let n = seguidas + 1;
+        if n >= DENIALS_TO_CUT && self.cut.is_none() {
+            self.cut = Some(format!(
+                "se negó {tool} {n} veces seguidas: el turno se corta para no insistir. Escribe qué hacer en lugar de eso"
+            ));
+        }
+        self.denied = Some((tool.to_owned(), n));
     }
 
     /// Agrega contenido del usuario. Si el último mensaje ya es del usuario
@@ -976,6 +1015,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                     ok
                 }
             };
+            self.note_denial(name, approved);
             if !approved {
                 let why = if decision == Decision::Deny {
                     "denegada por la política del repositorio (merlin.toml)".to_owned()
