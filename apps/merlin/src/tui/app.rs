@@ -3534,7 +3534,7 @@ pub(crate) mod tests {
             Some(Action::Send(ClientMsg::ListModels { refresh: false }))
         ));
         app.on_server(cerebras_models());
-        let s = text_of(&screen(&mut app, 100, 30));
+        let s = text_of(&screen(&mut app, 160, 30));
         assert!(s.contains("Modelo de esta sesión  gemini/m"), "{s}");
         assert!(s.contains("lo usa en esta sesión"), "{s}");
         for c in "qwen".chars() {
@@ -3572,7 +3572,7 @@ pub(crate) mod tests {
         }
         app.on_key(key(KeyCode::Enter));
         app.on_server(cerebras_models());
-        let s = text_of(&screen(&mut app, 100, 30));
+        let s = text_of(&screen(&mut app, 160, 30));
         assert!(
             s.contains("Modelo por defecto  gemini/gemini-4-hydrogen"),
             "{s}"
@@ -3614,7 +3614,7 @@ pub(crate) mod tests {
         app.on_server(config("oscuro"));
         app.on_key(key(KeyCode::Char('m')));
         app.on_server(cerebras_models());
-        let s = text_of(&screen(&mut app, 100, 30));
+        let s = text_of(&screen(&mut app, 160, 30));
         assert!(
             s.contains("Modelo de esta sesión  cerebras/qwen-3.8-27b"),
             "{s}"
