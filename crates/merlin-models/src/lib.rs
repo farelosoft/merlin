@@ -18,13 +18,23 @@ use merlin_ports::{
 };
 
 /// Proveedores con adaptador, en el orden en que se muestran.
-pub const PROVIDERS: &[&str] = &["gemini", "groq", "cerebras", "openrouter", "openai"];
+pub const PROVIDERS: &[&str] = &[
+    "gemini",
+    "groq",
+    "cerebras",
+    "openrouter",
+    "openai",
+    #[cfg(feature = "claude-cli")]
+    merlin_model_claude_cli::PROVIDER,
+];
 
 /// Un adaptador cualquiera de los que tiene merlin.
 #[derive(Debug)]
 pub enum AnyModel {
     Gemini(GeminiModel),
     OpenAi(OpenAiModel),
+    #[cfg(feature = "claude-cli")]
+    ClaudeCli(merlin_model_claude_cli::ClaudeCli),
 }
 
 /// El proveedor de `spec`: el prefijo antes del primer `/`, o `gemini` si
@@ -59,6 +69,18 @@ impl AnyModel {
             let key = ApiKey::from_env_or_keychain().map_err(|e| e.to_string())?;
             return Ok(Self::Gemini(GeminiModel::new(key)));
         }
+        #[cfg(feature = "claude-cli")]
+        if provider == merlin_model_claude_cli::PROVIDER {
+            return merlin_model_claude_cli::ClaudeCli::from_env()
+                .map(Self::ClaudeCli)
+                .map_err(|e| e.to_string());
+        }
+        #[cfg(not(feature = "claude-cli"))]
+        if provider == "claude-cli" {
+            return Err(
+                "este merlin no trae claude-cli; compílalo con `--features claude-cli`".into(),
+            );
+        }
         let dialect = Dialect::by_id(provider).ok_or_else(|| {
             format!(
                 "todavía no hay adaptador para {provider}; los que hay: {}",
@@ -76,6 +98,8 @@ impl ModelPort for AnyModel {
         match self {
             Self::Gemini(m) => m.provider(),
             Self::OpenAi(m) => m.provider(),
+            #[cfg(feature = "claude-cli")]
+            Self::ClaudeCli(m) => m.provider(),
         }
     }
 
@@ -83,6 +107,8 @@ impl ModelPort for AnyModel {
         match self {
             Self::Gemini(m) => m.capabilities(model),
             Self::OpenAi(m) => m.capabilities(model),
+            #[cfg(feature = "claude-cli")]
+            Self::ClaudeCli(m) => m.capabilities(model),
         }
     }
 
@@ -94,6 +120,8 @@ impl ModelPort for AnyModel {
         match self {
             Self::Gemini(m) => m.complete(req, sink).await,
             Self::OpenAi(m) => m.complete(req, sink).await,
+            #[cfg(feature = "claude-cli")]
+            Self::ClaudeCli(m) => m.complete(req, sink).await,
         }
     }
 
@@ -101,6 +129,8 @@ impl ModelPort for AnyModel {
         match self {
             Self::Gemini(m) => m.list_models().await,
             Self::OpenAi(m) => m.list_models().await,
+            #[cfg(feature = "claude-cli")]
+            Self::ClaudeCli(m) => m.list_models().await,
         }
     }
 }
@@ -117,6 +147,8 @@ mod tests {
         assert_eq!(provider_of("openai/gpt-5"), "openai");
         assert_eq!(provider_of("anthropic/claude"), "anthropic");
         assert_eq!(provider_of("raro/x"), "gemini");
+        assert_eq!(provider_of("claude-cli/sonnet"), "claude-cli");
+        assert_eq!(bare("claude-cli/sonnet"), "sonnet");
         assert_eq!(bare("groq/openai/gpt-oss-120b"), "openai/gpt-oss-120b");
         assert_eq!(bare("gemini/gemini-4-neon"), "gemini-4-neon");
         assert_eq!(bare("gemini-4-neon"), "gemini-4-neon");
@@ -126,5 +158,19 @@ mod tests {
     fn sin_adaptador_lo_dice() {
         let err = AnyModel::for_spec("anthropic/claude").expect_err("sin adaptador");
         assert!(err.contains("anthropic") && err.contains("groq"), "{err}");
+    }
+
+    #[cfg(not(feature = "claude-cli"))]
+    #[test]
+    fn claude_cli_apagado_por_defecto() {
+        assert!(!PROVIDERS.contains(&"claude-cli"));
+        let err = AnyModel::for_spec("claude-cli/sonnet").expect_err("apagado");
+        assert!(err.contains("--features claude-cli"), "{err}");
+    }
+
+    #[cfg(feature = "claude-cli")]
+    #[test]
+    fn claude_cli_con_la_feature() {
+        assert!(PROVIDERS.contains(&"claude-cli"));
     }
 }

@@ -25,5 +25,8 @@ step() { printf '\n== %s\n' "$*"; "$@"; }
 step cargo fmt --all --check
 step cargo clippy --workspace --all-targets --quiet -- -D warnings
 step cargo test --workspace --quiet
+# Apagada por defecto: sin esto nadie la compila.
+step cargo clippy -p merlin-models --features claude-cli --all-targets --quiet -- -D warnings
+step cargo test -p merlin-models --features claude-cli --quiet
 echo
 echo "check: todo en verde"
