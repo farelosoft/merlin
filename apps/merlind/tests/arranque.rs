@@ -70,7 +70,9 @@ fn sin_daemon_el_comando_lo_levanta_y_se_completa() {
     let mut c = connect_or_spawn(home.path(), &bin(), "test").expect("autoarranque");
     assert!(c.server.starts_with("merlind "), "{}", c.server);
     match list(&mut c) {
-        ServerMsg::Sessions { sessions, overview } => {
+        ServerMsg::Sessions {
+            sessions, overview, ..
+        } => {
             assert!(sessions.is_empty());
             let o = overview.expect("con el resumen del inicio");
             assert_eq!((o.max_agents, o.turns), (3, 0));

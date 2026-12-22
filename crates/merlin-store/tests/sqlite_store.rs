@@ -32,6 +32,12 @@ fn cumple_el_contrato_de_artifact_store() {
 }
 
 #[test]
+fn cumple_el_contrato_de_task_store() {
+    let dir = tempfile::tempdir().expect("tmp");
+    block_on(contract::task_store(&open(&dir.path().join("m.db")))).expect("contrato de TaskStore");
+}
+
+#[test]
 fn cumple_el_contrato_de_project_store() {
     let (_dir, path) = temp_db();
     block_on(contract::project_store(&open(&path))).expect("contrato de ProjectStore");

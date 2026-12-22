@@ -262,6 +262,12 @@ pub enum Event {
         turn: TurnId,
         extend_to: Option<u32>,
     },
+    /// La sesión retoma la tarea `task` (ADR-0009) sin la conversación
+    /// vieja: `brief` es lo que el modelo recibe en su lugar.
+    TaskResumed {
+        task: String,
+        brief: String,
+    },
     /// La persona limpió el contexto (ADR-0008, enmienda 1): el modelo ya no
     /// recibe lo anterior. Nada se borra de la sesión. En un turno en pausa
     /// también es la decisión: el turno sigue, sin `PauseResolved`.
@@ -494,6 +500,7 @@ impl Event {
             Event::ClaimsUnbacked { .. } => "ClaimsUnbacked",
             Event::TurnPaused { .. } => "TurnPaused",
             Event::PauseResolved { .. } => "PauseResolved",
+            Event::TaskResumed { .. } => "TaskResumed",
             Event::ContextCleared { .. } => "ContextCleared",
             Event::ReviewStarted { .. } => "ReviewStarted",
             Event::MelbaFinding { .. } => "MelbaFinding",

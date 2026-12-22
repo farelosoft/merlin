@@ -47,3 +47,10 @@ Respuestas a las preguntas abiertas (#35, 2026-12-05). Mandan sobre el resto del
 - **Quién escribe el registro:** los dos. El harness llena lo determinista desde los eventos (archivos tocados, sensores, aprobaciones). Un modelo barato propone lo que requiere juicio (resumen, siguiente paso, obligaciones) con un esquema fijo, y el harness lo valida: por ejemplo, que cada obligación cite el mensaje de origen.
 - **Dónde vive la HU:** el tracker (GitHub Issues o Jira) es la fuente de verdad. merlin guarda una copia en el store para trabajar sin red y como contexto, y sincroniza estado y enlaces a PR de vuelta.
 - **Campo `task` en el protocolo:** entró antes de #19 (PR #30), junto con `project`.
+
+## Enmienda 1 (2026-12-22): primera entrega (#273, #274)
+
+- **Identidad:** `dueño/repo#issue`. Abrir el mismo issue sigue la misma tarea. Una sesión sin issue no tiene tarea.
+- **Estado guardado:** abierta, en revisión, hecha o descartada (tabla `tasks`). «En curso» y «pausada» se calculan según haya un agente vivo, así un daemon que se cae no deja tareas «en curso» para siempre. No hay «Borrador» ni «Lista»: eso lo lleva el tracker.
+- **Retomar** (`OpenTask`) abre una sesión nueva: copia issue, rama, criterios y PR de la anterior, y le da al modelo un resumen sin modelo (el mismo de `/clear`, más la última corrida de tests), guardado en `TaskResumed`. No corre ningún turno hasta que la persona escribe.
+- **Queda para #275:** obligaciones y siguiente paso.

@@ -149,6 +149,21 @@ const MIGRATIONS: &[&str] = &[
      WHERE e.session_id = usage_events.session_id
        AND e.event_offset = usage_events.event_offset
        AND json_extract(CAST(e.payload AS TEXT), '$.provider') IS NOT NULL;",
+    // v10: tareas (ADR-0009). `state` no dice «en curso» ni «pausada»: eso
+    // depende de si hay un agente vivo.
+    "CREATE TABLE tasks (
+        id         TEXT    PRIMARY KEY,
+        project    TEXT,
+        issue      INTEGER NOT NULL,
+        title      TEXT    NOT NULL,
+        url        TEXT    NOT NULL,
+        branch     TEXT    NOT NULL,
+        workspace  TEXT    NOT NULL,
+        state      TEXT    NOT NULL,
+        pr_number  INTEGER,
+        pr_url     TEXT,
+        updated_ts INTEGER NOT NULL
+    ) WITHOUT ROWID;",
 ];
 
 /// Tamaño de un trozo de artifact. Fijo: la migración v3 lo usa literal (65536).

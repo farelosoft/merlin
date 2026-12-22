@@ -32,12 +32,12 @@ use merlin_core::{
     UlidGen,
 };
 use merlin_domain::Settings;
-use merlin_domain::{Decision, PermissionClass, SessionId, ToolCallId, TurnId};
+use merlin_domain::{Decision, PermissionClass, SessionId, Task, ToolCallId, TurnId};
 use merlin_flow::{Flow, SharedFlow, Tracked, with_flow};
 use merlin_melba::{Review, SessionTool};
 use merlin_ports::Clock;
 use merlin_ports::WorkingTree;
-use merlin_ports::{ConfigStore, IdGen, ModelEvent, ModelSink};
+use merlin_ports::{ConfigStore, IdGen, ModelEvent, ModelSink, TaskStore};
 use merlin_protocol::Event;
 use merlin_protocol::wire::{self, EventFrame, ServerMsg};
 use std::collections::{HashMap, HashSet};
@@ -55,6 +55,11 @@ enum Input {
     Model {
         spec: String,
         done: oneshot::Sender<Result<(), String>>,
+    },
+    /// La sesión retoma una tarea: el resumen que recibe el modelo.
+    Resume {
+        task: String,
+        brief: String,
     },
     /// Limpiar el contexto entre turnos (`/clear`); `all`, también el issue.
     Clear {
@@ -450,7 +455,8 @@ pub async fn work_window<B>(state: &State<B>, workspace: &std::path::Path) -> Re
 #[derive(Debug)]
 pub struct Intro {
     pub events: Vec<Event>,
-    pub prompt: String,
+    /// `None`: la sesión espera a la persona (una tarea que se retoma).
+    pub prompt: Option<String>,
 }
 
 /// Pide al daemon una sesión nueva: la abre (registra `SessionStarted`) y
@@ -469,6 +475,18 @@ pub async fn create<B: Backend>(
         return Err("una sesión trabaja un issue o refina un lote, no las dos".into());
     }
     let workspace = canonical(&workspace)?;
+    // El issue ya tiene tarea: se sigue en ella, no se empieza de nuevo.
+    if let Some(n) = issue
+        && let Some(id) = task_of(state, &workspace, n).await
+        && let Some(t) = crate::task::find(state, &id).await?
+    {
+        if let Some(s) = crate::task::enter_live(state, &t).await? {
+            return Ok(s);
+        }
+        if crate::task::gather(state, &id).await?.is_some() {
+            return resume(state, workspace, model, t).await;
+        }
+    }
     // Dentro de un repo, el proyecto queda registrado y la sesión lo lleva
     // (salvo que quien la abre diga otro).
     let registered = crate::project::register(state, &workspace).await;
@@ -482,7 +500,7 @@ pub async fn create<B: Backend>(
         tools,
         policy,
     } = state.backend.build(&workspace, &state.store, &model)?;
-    let config = AgentConfig {
+    let mut config = AgentConfig {
         work_window: work_window(state, &workspace).await?,
         stall_ms: stall_ms(state).await,
         model: merlin_models::bare(&model).to_owned(),
@@ -508,9 +526,28 @@ pub async fn create<B: Backend>(
             .await
             .map_err(|e| e.to_string())?;
             defining = start.defining();
+            let repo = format!("{}/{}", start.repo.owner, start.repo.name);
+            let task = Task {
+                id: merlin_domain::task_id(&repo, n),
+                project: config.project.clone(),
+                issue: n,
+                title: start.issue.title.clone(),
+                url: start.issue.url.clone(),
+                branch: start.branch.name.clone(),
+                workspace: workspace.display().to_string(),
+                state: merlin_domain::TaskState::Open,
+                pr: None,
+                updated: SystemClock.now().0,
+            };
+            let task = state
+                .store
+                .open_task(&task)
+                .await
+                .map_err(|e| e.to_string())?;
+            config.task = Some(task.id);
             Some(Intro {
                 events: start.events(),
-                prompt: start.prompt(),
+                prompt: Some(start.prompt()),
             })
         }
         None => None,
@@ -537,11 +574,123 @@ pub async fn create<B: Backend>(
             batch = Some(b);
             Some(Intro {
                 events: Vec::new(),
-                prompt,
+                prompt: Some(prompt),
             })
         }
         (intro, _) => intro,
     };
+    let parts = Parts {
+        model: port,
+        tools,
+        policy,
+    };
+    launch(
+        state, workspace, parts, config, user, issue, intro, defining, batch,
+    )
+    .await
+}
+
+/// La identidad de la tarea del issue `n` del repo de `workspace`. `None`
+/// si no se sabe de qué repo es.
+async fn task_of<B: Backend>(
+    state: &State<B>,
+    workspace: &std::path::Path,
+    n: u64,
+) -> Option<String> {
+    let repo = state.backend.tree(workspace).ok()?.origin().await.ok()??;
+    Some(merlin_domain::task_id(
+        &format!("{}/{}", repo.owner, repo.name),
+        n,
+    ))
+}
+
+/// Una sesión nueva que retoma `task` (ADR-0009) sin la conversación vieja:
+/// deja la carpeta en su rama, copia en qué trabaja y le da al modelo un
+/// resumen. Espera a la persona: no gasta hasta que ella escriba.
+pub async fn resume<B: Backend>(
+    state: &Arc<State<B>>,
+    workspace: PathBuf,
+    model: Option<String>,
+    task: Task,
+) -> Result<SessionId, String> {
+    let r = crate::task::gather(state, &task.id)
+        .await?
+        .ok_or("la tarea no tiene sesiones que retomar: empieza desde su issue")?;
+    let model = match model {
+        Some(m) => m,
+        None => default_model(state).await,
+    };
+    let parts = state.backend.build(&workspace, &state.store, &model)?;
+    let config = AgentConfig {
+        work_window: work_window(state, &workspace).await?,
+        stall_ms: stall_ms(state).await,
+        model: merlin_models::bare(&model).to_owned(),
+        project: task.project.clone(),
+        task: Some(task.id.clone()),
+        ..AgentConfig::default()
+    };
+    // La rama, lo último que puede fallar: antes no se tocó la carpeta.
+    crate::task::checkout(&state.backend.tree(&workspace)?, &task.branch).await?;
+    let task = state
+        .store
+        .open_task(&Task {
+            workspace: workspace.display().to_string(),
+            updated: SystemClock.now().0,
+            ..task
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    let (issue, dir) = (Some(task.issue), workspace.clone());
+    let id = launch(
+        state,
+        workspace,
+        parts,
+        config,
+        None,
+        issue,
+        Some(r.intro),
+        r.defining,
+        None,
+    )
+    .await?;
+    let mut brief = crate::brief::resumed(state, id, &dir).await?;
+    if let Some(t) = r.tests {
+        brief.push_str("\n\n");
+        brief.push_str(&t);
+    }
+    let tx = state
+        .sessions
+        .lock()
+        .get(&id)
+        .map(|h| h.messages.clone())
+        .ok_or(NOT_LIVE)?;
+    // Nadie más conoce la sesión todavía: es lo primero que entra.
+    tx.try_send(Input::Resume {
+        task: task.id,
+        brief,
+    })
+    .map_err(full_or_closed)?;
+    Ok(id)
+}
+
+/// Arma el flujo de git y abre la sesión.
+#[allow(clippy::too_many_arguments)] // interno: lo que ya resolvió quien llama
+async fn launch<B: Backend>(
+    state: &Arc<State<B>>,
+    workspace: PathBuf,
+    parts: Parts<B::Model, B::Tool>,
+    config: AgentConfig,
+    user: Option<String>,
+    issue: Option<u64>,
+    intro: Option<Intro>,
+    defining: bool,
+    batch: Option<merlin_flow::batch::Batch>,
+) -> Result<SessionId, String> {
+    let Parts {
+        model: port,
+        tools,
+        policy,
+    } = parts;
     let flow = flow(state, &workspace, user, issue).await;
     if let Some(b) = batch {
         let (f, _) = flow
@@ -673,6 +822,8 @@ pub async fn open<B: Backend>(
         pushes,
         writes: HashSet::new(),
         wrote: false,
+        task: config.task.clone(),
+        pr: None,
         monitor: Arc::clone(&state.monitor),
         spend: crate::monitor::SessionSpend::default(),
         warnings: Vec::new(),
@@ -695,10 +846,12 @@ pub async fn open<B: Backend>(
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        // El canal está vacío: entra seguro.
-        messages
-            .try_send(Input::Message(intro.prompt))
-            .map_err(|_| "no se pudo encolar el issue".to_owned())?;
+        if let Some(prompt) = intro.prompt {
+            // El canal está vacío: entra seguro.
+            messages
+                .try_send(Input::Message(prompt))
+                .map_err(|_| "no se pudo encolar el issue".to_owned())?;
+        }
     }
     let mut finish = None;
     if let Some(r) = review {
@@ -769,6 +922,12 @@ async fn run<B: Backend>(
                 let _ = done.send(res);
                 continue;
             }
+            Input::Resume { task, brief } => {
+                if let Err(e) = agent.resume_task(task, brief, &mut obs).await {
+                    log(&format!("sesión {id}: {e}"));
+                }
+                continue;
+            }
             Input::Clear { all, done } => {
                 let res = clear_context(&mut agent, &state, &workspace, all, &mut obs).await;
                 let _ = done.send(res);
@@ -836,6 +995,12 @@ async fn run<B: Backend>(
         if let Err(e) = res {
             log(&format!("sesión {id}: {e}"));
             break;
+        }
+        if let (Some(task), Some((number, url))) = (&obs.task, obs.pr.take()) {
+            let change = merlin_domain::TaskChange::PullRequest { number, url };
+            if let Err(e) = crate::task::change(&state, task, &change).await {
+                log(&format!("sesión {id}: {e}"));
+            }
         }
         // Escribió archivos: quizá Melba deba revisar sola (ADR-0018 §8).
         if review.is_none() && std::mem::take(&mut obs.wrote) {
@@ -1079,6 +1244,10 @@ struct HubObserver {
     writes: HashSet<ToolCallId>,
     /// El turno escribió algo con éxito.
     wrote: bool,
+    /// La tarea de la sesión.
+    task: Option<String>,
+    /// El PR que se abrió en el turno, para anotarlo en la tarea.
+    pr: Option<(u64, String)>,
     /// Precios, gasto del día y umbrales, compartidos (ADR-0019).
     monitor: crate::monitor::Shared,
     /// Lo gastado en esta sesión.
@@ -1207,6 +1376,9 @@ impl Observer for HubObserver {
                 ..
             } => {
                 self.writes.insert(*call);
+            }
+            Event::PullRequestOpened { number, url, .. } => {
+                self.pr = Some((*number, url.clone()));
             }
             Event::ToolCallFinished { call, is_error, .. } => {
                 let was_write = self.writes.remove(call);

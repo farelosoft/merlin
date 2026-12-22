@@ -137,13 +137,7 @@ async fn command<B: Backend>(
     subs: &mut HashMap<SessionId, AbortHandle>,
 ) -> Option<ServerMsg> {
     match msg {
-        ClientMsg::ListSessions => Some(match list_sessions(state).await {
-            Ok(sessions) => ServerMsg::Sessions {
-                sessions,
-                overview: Some(overview(state).await),
-            },
-            Err(e) => error(&format!("leyendo sesiones: {e}")),
-        }),
+        ClientMsg::ListSessions => Some(sessions(state).await),
         ClientMsg::NewSession {
             workspace,
             model,
@@ -204,6 +198,14 @@ async fn command<B: Backend>(
             .err()
             .map(|e| error(&e)),
         ClientMsg::Cancel { session } => state.sessions.cancel(session).err().map(|e| error(&e)),
+        ClientMsg::OpenTask { task } => Some(match crate::task::open(state, &task).await {
+            Ok(session) => ServerMsg::SessionCreated { session },
+            Err(e) => error(&e),
+        }),
+        ClientMsg::SetTaskState { task, state: to } => crate::task::set_state(state, &task, to)
+            .await
+            .err()
+            .map(|e| error(&e)),
         ClientMsg::ClearContext { session, all } => {
             let paused = state.sessions.status(session).is_some_and(|s| s.paused);
             if paused && all {
@@ -518,17 +520,28 @@ async fn watch_sessions<B: Backend>(state: Arc<State<B>>, out: Out) {
     let mut changes = state.changes.subscribe();
     loop {
         changes.mark_unchanged();
-        let msg = match list_sessions(&state).await {
-            Ok(sessions) => ServerMsg::Sessions {
-                sessions,
-                overview: Some(overview(&state).await),
-            },
-            Err(e) => error(&format!("leyendo sesiones: {e}")),
-        };
+        let msg = sessions(&state).await;
         if out.send(Arc::new(msg)).await.is_err() || changes.changed().await.is_err() {
             return;
         }
         tokio::time::sleep(WATCH_DEBOUNCE).await;
+    }
+}
+
+/// La lista de sesiones y tareas, con el resumen del inicio.
+async fn sessions<B: Backend>(state: &State<B>) -> ServerMsg {
+    let list = async {
+        let sessions = list_sessions(state).await?;
+        let tasks = crate::task::list(state, &sessions).await?;
+        Ok::<_, PortError>((sessions, tasks))
+    };
+    match list.await {
+        Ok((sessions, tasks)) => ServerMsg::Sessions {
+            sessions,
+            overview: Some(overview(state).await),
+            tasks,
+        },
+        Err(e) => error(&format!("leyendo sesiones: {e}")),
     }
 }
 
@@ -605,6 +618,9 @@ async fn list_sessions<B: Backend>(state: &State<B>) -> Result<Vec<SessionInfo>,
                     (project, task) = (p, t);
                     branch = git_branch(std::path::Path::new(&workspace));
                 }
+                Ok(Event::IssueLoaded {
+                    number, title: t, ..
+                }) => title = Some(format!("#{number} {t}").chars().take(TITLE).collect()),
                 Ok(Event::TurnStarted { prompt, .. }) => {
                     let line = prompt.lines().next().unwrap_or_default();
                     title = Some(line.chars().take(TITLE).collect());

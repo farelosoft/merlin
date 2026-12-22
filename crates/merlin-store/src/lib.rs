@@ -15,6 +15,7 @@
 mod error;
 mod schema;
 mod store;
+mod tasks;
 mod usage;
 
 pub use store::{Monitor, SqliteStore};

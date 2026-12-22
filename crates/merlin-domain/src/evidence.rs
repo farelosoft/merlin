@@ -64,6 +64,24 @@ pub fn unbacked(text: &str, calls: &[Call<'_>]) -> Vec<Claim> {
     out
 }
 
+/// La última corrida de tests de la sesión: el comando (sus argumentos) y si
+/// terminó bien. Para retomar una tarea sabiendo cómo quedó.
+pub fn last_tests<'a>(calls: &[Call<'a>]) -> Option<(&'a str, bool)> {
+    calls
+        .iter()
+        .rev()
+        .find(|c| runs_tests(c))
+        .map(|c| (c.args_json, c.ok))
+}
+
+fn runs_tests(c: &Call<'_>) -> bool {
+    c.tool.starts_with("shell")
+        && has(
+            &c.args_json.to_lowercase(),
+            &["test", "pytest", "jest", "vitest", "check.sh"],
+        )
+}
+
 /// Una oración que habla del PR (o del push) y de que no salió.
 fn tells_pr_failed(s: &str) -> bool {
     let pr = s
@@ -223,7 +241,7 @@ fn backed(claim: Claim, calls: &[Call<'_>]) -> bool {
         Claim::Tests => calls
             .iter()
             .rev()
-            .find(|c| is_shell(c, &["test", "pytest", "jest", "vitest", "check.sh"]))
+            .find(|c| runs_tests(c))
             .is_some_and(|c| c.ok),
         Claim::Fmt => shell(&["fmt", "prettier", "black", "format"]),
         Claim::NewTest => calls.iter().any(|c| {

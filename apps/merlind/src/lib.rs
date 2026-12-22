@@ -20,6 +20,7 @@ mod project;
 mod review;
 mod session;
 mod slots;
+mod task;
 
 pub use backend::{Backend, DEFAULT_MODEL, IssueSource, NativeBackend, Parts, Review};
 pub use merlin_models::{AnyModel, PROVIDERS, bare, provider_of};

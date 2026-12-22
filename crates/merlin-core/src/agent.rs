@@ -187,6 +187,8 @@ pub enum CoreError {
     /// La conversación ya está vacía.
     #[error("el contexto ya está limpio: todavía no hay conversación")]
     NothingToClear,
+    #[error("la sesión ya tiene conversación: no se puede retomar otra tarea en ella")]
+    AlreadyStarted,
 }
 
 /// El motivo de un `ModelSwitched` que pidió la persona (#259).
@@ -458,6 +460,25 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             obs,
         )
         .await
+    }
+
+    /// La sesión sigue la tarea `task` de otra (ADR-0009): `brief` es lo
+    /// primero que recibe el modelo, junto con el próximo mensaje. No corre
+    /// ningún turno. Solo en una sesión sin conversación.
+    pub async fn resume_task<O: Observer>(
+        &mut self,
+        task: String,
+        brief: String,
+        obs: &mut O,
+    ) -> Result<(), CoreError> {
+        if !self.req.messages.is_empty() {
+            return Err(CoreError::AlreadyStarted);
+        }
+        self.push_user(vec![Content::Text {
+            text: brief.clone(),
+            signature: None,
+        }]);
+        self.emit(Event::TaskResumed { task, brief }, obs).await
     }
 
     /// Limpia el contexto entre dos turnos (ADR-0008, enmienda 1): la

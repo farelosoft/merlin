@@ -3,10 +3,10 @@
 use crate::error::{closed, db, from_sql, to_sql};
 use crate::schema::{self, ARTIFACT_CHUNK};
 use futures_channel::oneshot;
-use merlin_domain::{Project, SessionId, project_name};
+use merlin_domain::{Project, SessionId, Task, TaskChange, project_name};
 use merlin_ports::{
     ArtifactChunk, ArtifactId, ArtifactStore, ConfigStore, EventStore, ModelCatalog, ModelInfo,
-    Offset, PortError, ProjectStore, ProviderCatalog, StoredEvent, UnixMillis,
+    Offset, PortError, ProjectStore, ProviderCatalog, StoredEvent, TaskStore, UnixMillis,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
@@ -45,6 +45,16 @@ enum WriteJob {
         name: String,
         reply: Reply<bool>,
     },
+    OpenTask {
+        task: Task,
+        reply: Reply<Task>,
+    },
+    ChangeTask {
+        id: String,
+        change: TaskChange,
+        now: u64,
+        reply: Reply<bool>,
+    },
     SetConfig {
         key: String,
         value: String,
@@ -78,6 +88,9 @@ enum ReadJob {
     },
     Projects {
         reply: Reply<Vec<Project>>,
+    },
+    Tasks {
+        reply: Reply<Vec<Task>>,
     },
     Config {
         reply: Reply<Vec<(String, String)>>,
@@ -303,6 +316,40 @@ impl ProjectStore for SqliteStore {
     async fn projects(&self) -> Result<Vec<Project>, PortError> {
         let (reply, rx) = oneshot::channel();
         submit(self.reads.as_ref(), ReadJob::Projects { reply })?;
+        answer(rx).await
+    }
+}
+
+impl TaskStore for SqliteStore {
+    async fn open_task(&self, task: &Task) -> Result<Task, PortError> {
+        let (reply, rx) = oneshot::channel();
+        let task = task.clone();
+        submit(self.writes.as_ref(), WriteJob::OpenTask { task, reply })?;
+        answer(rx).await
+    }
+
+    async fn change_task(
+        &self,
+        id: &str,
+        change: &TaskChange,
+        now_ms: u64,
+    ) -> Result<bool, PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(
+            self.writes.as_ref(),
+            WriteJob::ChangeTask {
+                id: id.to_owned(),
+                change: change.clone(),
+                now: now_ms,
+                reply,
+            },
+        )?;
+        answer(rx).await
+    }
+
+    async fn tasks(&self) -> Result<Vec<Task>, PortError> {
+        let (reply, rx) = oneshot::channel();
+        submit(self.reads.as_ref(), ReadJob::Tasks { reply })?;
         answer(rx).await
     }
 }
@@ -570,6 +617,17 @@ fn writer_loop(mut conn: Connection, jobs: Receiver<WriteJob>) {
             WriteJob::AddProject { root, reply } => {
                 let _ = reply.send(add_project(&mut conn, &root));
             }
+            WriteJob::OpenTask { task, reply } => {
+                let _ = reply.send(crate::tasks::open(&conn, &task));
+            }
+            WriteJob::ChangeTask {
+                id,
+                change,
+                now,
+                reply,
+            } => {
+                let _ = reply.send(crate::tasks::change(&conn, &id, &change, now));
+            }
             WriteJob::AddPrice { entry, reply } => {
                 let _ = reply.send(crate::usage::add_price(&conn, &entry));
             }
@@ -625,6 +683,9 @@ fn reader_loop(conn: Connection, jobs: Arc<Mutex<Receiver<ReadJob>>>) {
             }
             ReadJob::Sessions { reply } => {
                 let _ = reply.send(sessions(&conn));
+            }
+            ReadJob::Tasks { reply } => {
+                let _ = reply.send(crate::tasks::all(&conn));
             }
             ReadJob::Projects { reply } => {
                 let _ = reply.send(projects(&conn));

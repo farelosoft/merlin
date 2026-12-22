@@ -16,11 +16,11 @@ use super::render::{activity_line, duration, tokens, usage};
 use super::tabs;
 use super::theme::{Role, Theme};
 use super::transcript::{Block as Item, PauseCard, Phase, ReviewCard, ToolCard, Transcript, Who};
-use merlin_domain::SessionId;
 use merlin_domain::settings::{self, Detail, ManoloMode, ThemeChoice};
 use merlin_domain::{MicroUsd, Project, format_usd};
+use merlin_domain::{SessionId, TaskState};
 use merlin_ports::Offset;
-use merlin_protocol::wire::{ClientMsg, ConfigEntry, Overview, ServerMsg, SessionInfo};
+use merlin_protocol::wire::{ClientMsg, ConfigEntry, Overview, ServerMsg, SessionInfo, TaskInfo};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout as Split, Position, Rect};
@@ -89,6 +89,7 @@ pub struct App {
     manolo_spot: Option<Spot>,
     /// Las sesiones y los proyectos, como los manda el daemon.
     sessions: Vec<SessionInfo>,
+    tasks: Vec<TaskInfo>,
     /// Agentes y consumo reciente (inicio).
     overview: Option<Overview>,
     /// La pestaña que se ve y la posición de cada una.
@@ -162,6 +163,7 @@ impl App {
             auto_manolo: Draw::Blocks,
             manolo_spot: None,
             sessions: Vec::new(),
+            tasks: Vec::new(),
             overview: None,
             awaiting_new: false,
             awaiting_review: false,
@@ -230,8 +232,13 @@ impl App {
                 self.conn = Conn::Lagged;
                 return Some(ClientMsg::Subscribe { session, from });
             }
-            ServerMsg::Sessions { sessions, overview } => {
+            ServerMsg::Sessions {
+                sessions,
+                overview,
+                tasks,
+            } => {
                 self.sessions = sessions;
+                self.tasks = tasks;
                 if overview.is_some() {
                     self.overview = overview;
                 }
@@ -697,11 +704,18 @@ impl App {
         None
     }
 
+    /// La tarea sin terminar de la fila con esa sesión.
+    fn task_at(&self, session: SessionId) -> Option<&TaskInfo> {
+        self.tasks
+            .iter()
+            .find(|t| t.session == Some(session) && !t.status.is_closed())
+    }
+
     /// Las teclas del selector abierto: `↑`/`↓` mueven el cursor, `Enter`
     /// cambia de sesión y `Esc` lo cierra. `None`: la tecla sigue su
     /// camino (las letras escriben en la caja, como siempre).
     fn on_picker_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
-        let rows = picker::rows(&self.sessions, &self.projects);
+        let rows = picker::rows(&self.sessions, &self.projects, &self.tasks);
         let ids = picker::session_ids(&rows);
         let cursor = self.picker.flatten();
         let at = cursor.and_then(|c| ids.iter().position(|s| *s == c));
@@ -761,12 +775,31 @@ impl App {
                     refine: None,
                 })));
             }
+            KeyCode::Char(c @ ('h' | 'd'))
+                if self.input.is_empty() && cursor.is_some_and(|c| self.task_at(c).is_some()) =>
+            {
+                let task = cursor.and_then(|c| self.task_at(c))?.task.id.clone();
+                let state = if c == 'h' {
+                    TaskState::Done
+                } else {
+                    TaskState::Dropped
+                };
+                return Some(Some(Action::Send(ClientMsg::SetTaskState { task, state })));
+            }
             KeyCode::Up => self.picker = Some(moved(-1)),
             KeyCode::Down => self.picker = Some(moved(1)),
             KeyCode::Esc => self.picker = None,
             KeyCode::Enter => {
                 let target = cursor.filter(|c| ids.contains(c))?;
                 self.picker = None;
+                // Una tarea sin agente: se retoma en una sesión nueva.
+                if let Some(t) = self.task_at(target)
+                    && !self.sessions.iter().any(|s| s.session == target && s.live)
+                {
+                    let task = t.task.id.clone();
+                    self.awaiting_new = true;
+                    return Some(Some(Action::Send(ClientMsg::OpenTask { task })));
+                }
                 if target == self.session {
                     return Some(None);
                 }
@@ -1264,7 +1297,7 @@ impl App {
                 .title(Span::styled(" Inicio ", th.fill(Role::Files)))
                 .title_bottom(Line::styled(
                     format!(
-                        " ↑↓ elige · {} abre · n sesión nueva · #12 n desde el issue 12 · {} vuelve ",
+                        " ↑↓ elige · {} abre o retoma · n nueva · #12 n desde el issue 12 · h hecha · d descarta · {} vuelve ",
                         keys::ENTER,
                         keys::ESC
                     ),
@@ -1288,6 +1321,7 @@ impl App {
                 Paragraph::new(picker::home(
                     &self.sessions,
                     &self.projects,
+                    &self.tasks,
                     self.overview.as_ref(),
                     self.picker.flatten(),
                     self.session,
@@ -4252,6 +4286,65 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn enter_retoma_una_tarea_sin_agente_y_h_la_cierra() {
+        let mut app = detailed();
+        let mut dead = info(7, false);
+        dead.live = false;
+        dead.task = Some("o/r#7".into());
+        let task = |session| TaskInfo {
+            task: merlin_domain::Task {
+                id: "o/r#7".into(),
+                project: Some("pagos".into()),
+                issue: 7,
+                title: "exportar".into(),
+                url: String::new(),
+                branch: "feat/7".into(),
+                workspace: "/r".into(),
+                state: TaskState::Open,
+                pr: None,
+                updated: 0,
+            },
+            status: merlin_domain::TaskStatus::Paused,
+            session: Some(SessionId::from_u128(session)),
+            sessions: 1,
+        };
+        app.on_server(ServerMsg::Sessions {
+            sessions: vec![dead.clone()],
+            overview: None,
+            tasks: vec![task(7)],
+        });
+        let ctrl_s = || mods(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        app.on_key(ctrl_s());
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('h'))),
+            Some(Action::Send(ClientMsg::SetTaskState {
+                task: "o/r#7".into(),
+                state: TaskState::Done
+            }))
+        );
+        assert_eq!(
+            app.on_key(key(KeyCode::Enter)),
+            Some(Action::Send(ClientMsg::OpenTask {
+                task: "o/r#7".into()
+            }))
+        );
+        // Con agente vivo, solo se pasa a su sesión.
+        dead.live = true;
+        app.on_server(ServerMsg::Sessions {
+            sessions: vec![dead],
+            overview: None,
+            tasks: vec![task(7)],
+        });
+        app.on_key(ctrl_s());
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(
+            app.on_key(key(KeyCode::Enter)),
+            Some(Action::Switch(SessionId::from_u128(7)))
+        );
+    }
+
+    #[test]
     fn la_pantalla_de_trabajo_cuenta_quien_tiene_el_turno_y_que_te_espera() {
         for dark in [true, false] {
             let mut app = pidiendo_aprobacion();
@@ -4259,6 +4352,7 @@ pub(crate) mod tests {
             app.on_server(ServerMsg::Sessions {
                 sessions: vec![info(1, true), info(2, true), info(3, false)],
                 overview: None,
+                tasks: vec![],
             });
             let buf = screen(&mut app, 140, 30);
             let s = text_of(&buf);
@@ -4301,6 +4395,7 @@ pub(crate) mod tests {
         app.on_server(ServerMsg::Sessions {
             sessions: vec![long],
             overview: None,
+            tasks: vec![],
         });
         for w in [200, 120, 90, 60, 40] {
             let buf = screen(&mut app, w, 20);
@@ -4901,6 +4996,7 @@ pub(crate) mod tests {
                 max_agents: 3,
                 ..Overview::default()
             }),
+            tasks: vec![],
         });
         app.on_server(ServerMsg::Projects {
             projects: vec![Project {
@@ -4951,6 +5047,7 @@ pub(crate) mod tests {
         app.on_server(ServerMsg::Sessions {
             sessions: vec![info(1, false)],
             overview: Some(Overview::default()),
+            tasks: vec![],
         });
         app.on_server(ServerMsg::Projects {
             projects: vec![Project {

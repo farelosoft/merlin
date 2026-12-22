@@ -5,8 +5,8 @@
 
 use super::render::tokens;
 use super::theme::{Role, Theme};
-use merlin_domain::{Project, SessionId};
-use merlin_protocol::wire::{Overview, SessionInfo};
+use merlin_domain::{Project, SessionId, TaskStatus};
+use merlin_protocol::wire::{Overview, SessionInfo, TaskInfo};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -16,43 +16,60 @@ const LOOSE: &str = "sin proyecto";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row<'a> {
     Project(&'a str),
+    /// Una tarea sin terminar; sus sesiones no se listan aparte.
+    Task(&'a TaskInfo),
     Session(&'a SessionInfo),
 }
 
 /// Proyectos por nombre (los registrados, aunque no tengan sesiones, y los
 /// que nombran las sesiones) y, al final, las sesiones sueltas. Dentro de
-/// cada uno, las sesiones en el orden del daemon (la más reciente primero).
-pub fn rows<'a>(sessions: &'a [SessionInfo], projects: &'a [Project]) -> Vec<Row<'a>> {
+/// cada uno, primero las tareas sin terminar y después las sesiones que no
+/// son de una, en el orden del daemon (la más reciente primero).
+pub fn rows<'a>(
+    sessions: &'a [SessionInfo],
+    projects: &'a [Project],
+    tasks: &'a [TaskInfo],
+) -> Vec<Row<'a>> {
+    let in_task = |s: &SessionInfo| tasks.iter().any(|t| s.task.as_deref() == Some(&t.task.id));
     let mut names: Vec<&str> = projects.iter().map(|p| p.name.as_str()).collect();
     names.extend(sessions.iter().filter_map(|s| s.project.as_deref()));
+    names.extend(tasks.iter().filter_map(|t| t.task.project.as_deref()));
     names.sort_unstable();
     names.dedup();
     let mut out = Vec::with_capacity(names.len() + sessions.len() + 1);
     for name in names {
         out.push(Row::Project(name));
+        out.extend(open_tasks(tasks, Some(name)));
         out.extend(
             sessions
                 .iter()
-                .filter(|s| s.project.as_deref() == Some(name))
+                .filter(|s| s.project.as_deref() == Some(name) && !in_task(s))
                 .map(Row::Session),
         );
     }
-    if sessions.iter().any(|s| s.project.is_none()) {
+    let loose = |s: &&SessionInfo| s.project.is_none() && !in_task(s);
+    if sessions.iter().any(|s| loose(&s)) || open_tasks(tasks, None).next().is_some() {
         out.push(Row::Project(LOOSE));
-        out.extend(
-            sessions
-                .iter()
-                .filter(|s| s.project.is_none())
-                .map(Row::Session),
-        );
+        out.extend(open_tasks(tasks, None));
+        out.extend(sessions.iter().filter(loose).map(Row::Session));
     }
     out
 }
 
-/// Las sesiones de `rows`, en orden: el cursor se mueve entre ellas.
+/// Las tareas sin terminar de un proyecto (`None`: las sueltas).
+fn open_tasks<'a>(tasks: &'a [TaskInfo], project: Option<&str>) -> impl Iterator<Item = Row<'a>> {
+    tasks
+        .iter()
+        .filter(move |t| !t.status.is_closed() && t.task.project.as_deref() == project)
+        .map(Row::Task)
+}
+
+/// Las sesiones de `rows`, en orden: el cursor se mueve entre ellas. Una
+/// tarea va con la suya.
 pub fn session_ids(rows: &[Row<'_>]) -> Vec<SessionId> {
     rows.iter()
         .filter_map(|r| match r {
+            Row::Task(t) => t.session,
             Row::Session(s) => Some(s.session),
             Row::Project(_) => None,
         })
@@ -85,6 +102,30 @@ pub fn tag(s: &SessionInfo, th: &Theme) -> (&'static str, &'static str, Style) {
     ("quieta", "lista para un mensaje", th.muted())
 }
 
+/// Lo mismo para una tarea: manda lo que hace su sesión viva.
+pub fn task_tag(
+    t: &TaskInfo,
+    sessions: &[SessionInfo],
+    th: &Theme,
+) -> (&'static str, String, Style) {
+    let soft = |r: Role| th.tint(r).patch(th.text(r));
+    let live = sessions
+        .iter()
+        .find(|s| Some(s.session) == t.session && s.live);
+    if let Some(s) = live.filter(|s| s.paused || s.approval || s.queued || s.running) {
+        let (label, detail, st) = tag(s, th);
+        return (label, detail.to_owned(), st);
+    }
+    let pr = t.task.pr.as_ref().map(|(n, _)| format!("PR #{n}"));
+    match t.status {
+        TaskStatus::Active => ("en curso", "lista para un mensaje".into(), soft(Role::Tool)),
+        TaskStatus::Paused => ("pausada", "Enter la retoma".into(), soft(Role::Paused)),
+        TaskStatus::InReview => ("en revisión", pr.unwrap_or_default(), soft(Role::Done)),
+        TaskStatus::Done => ("hecha", pr.unwrap_or_default(), th.muted()),
+        TaskStatus::Dropped => ("descartada", String::new(), th.muted()),
+    }
+}
+
 /// La rama de un proyecto: la de la sesión más reciente que la conoce.
 fn branch<'a>(sessions: &'a [SessionInfo], project: &str) -> Option<&'a str> {
     sessions
@@ -99,6 +140,7 @@ fn branch<'a>(sessions: &'a [SessionInfo], project: &str) -> Option<&'a str> {
 pub fn home(
     sessions: &[SessionInfo],
     projects: &[Project],
+    tasks: &[TaskInfo],
     overview: Option<&Overview>,
     cursor: Option<SessionId>,
     current: SessionId,
@@ -191,7 +233,7 @@ pub fn home(
     let top = out.len();
 
     // Proyectos y sus sesiones.
-    let rows = rows(sessions, projects);
+    let rows = rows(sessions, projects, tasks);
     let mut at = None;
     for r in &rows {
         match r {
@@ -208,6 +250,25 @@ pub fn home(
                     spans.push(Span::styled(format!("  ⎇ {b}"), th.text(Role::Read)));
                 }
                 out.push(Line::from(spans));
+            }
+            Row::Task(t) => {
+                let (label, detail, st) = task_tag(t, sessions, th);
+                let here = t.session == Some(current);
+                let room = w.saturating_sub(8 + label.width() + detail.width());
+                let title = clip(&format!("#{} {}", t.task.issue, t.task.title), room);
+                let pad = room.saturating_sub(title.width());
+                let mut line = Line::from(vec![
+                    Span::styled(if here { " › " } else { "   " }, th.text(Role::You)),
+                    Span::styled(title, if here { th.strong() } else { Style::new() }),
+                    Span::raw(" ".repeat(pad + 1)),
+                    Span::styled(format!(" {label} "), st),
+                    Span::styled(format!(" {detail}"), dim),
+                ]);
+                if cursor.is_some() && cursor == t.session {
+                    line = line.patch_style(Style::new().add_modifier(Modifier::REVERSED));
+                    at = Some(out.len());
+                }
+                out.push(line);
             }
             Row::Session(s) => {
                 let (label, detail, st) = tag(s, th);
@@ -305,11 +366,12 @@ mod tests {
             name: "web".into(),
             root: "/r/web".into(),
         }];
-        let r = rows(&sessions, &projects);
+        let r = rows(&sessions, &projects, &[]);
         let shape: Vec<String> = r
             .iter()
             .map(|r| match r {
                 Row::Project(p) => format!("[{p}]"),
+                Row::Task(t) => format!("#{}", t.task.issue),
                 Row::Session(s) => s.title.clone().unwrap_or_default(),
             })
             .collect();
@@ -329,6 +391,70 @@ mod tests {
         let ids = session_ids(&r);
         let want: Vec<SessionId> = [3, 1, 4, 2].map(SessionId::from_u128).to_vec();
         assert_eq!(ids, want, "el cursor sigue el orden de la lista");
+    }
+
+    fn task(issue: u64, session: u128, status: TaskStatus) -> TaskInfo {
+        TaskInfo {
+            task: merlin_domain::Task {
+                id: format!("o/r#{issue}"),
+                project: Some("pagos".into()),
+                issue,
+                title: "exportar".into(),
+                url: String::new(),
+                branch: String::new(),
+                workspace: String::new(),
+                state: merlin_domain::TaskState::Open,
+                pr: Some((3, String::new())),
+                updated: 0,
+            },
+            status,
+            session: Some(SessionId::from_u128(session)),
+            sessions: 1,
+        }
+    }
+
+    #[test]
+    fn las_tareas_van_primero_y_sus_sesiones_no_se_repiten() {
+        let mut of_task = info(1, Some("pagos"), Some("de la tarea"));
+        of_task.task = Some("o/r#7".into());
+        of_task.live = false;
+        let mut closed = info(3, Some("pagos"), Some("de una hecha"));
+        closed.task = Some("o/r#8".into());
+        let sessions = [info(2, Some("pagos"), Some("suelta")), of_task, closed];
+        let tasks = [
+            task(7, 1, TaskStatus::Paused),
+            task(8, 3, TaskStatus::Done),
+            task(9, 4, TaskStatus::InReview),
+        ];
+        let r = rows(&sessions, &[], &tasks);
+        assert_eq!(session_ids(&r), [1, 4, 2].map(SessionId::from_u128));
+        let l = home(
+            &sessions,
+            &[],
+            &tasks,
+            None,
+            None,
+            SessionId::from_u128(2),
+            90,
+            20,
+            &Theme::default(),
+        );
+        let all: Vec<String> = l.iter().map(|l| l.to_string()).collect();
+        let all = all.join("\n");
+        assert!(all.contains("#7 exportar"), "{all}");
+        assert!(all.contains(" pausada  Enter la retoma"), "{all}");
+        assert!(all.contains(" en revisión  PR #3"), "{all}");
+        assert!(!all.contains("#8") && !all.contains("de la tarea"), "{all}");
+    }
+
+    #[test]
+    fn lo_que_hace_la_sesion_viva_manda_sobre_el_estado() {
+        let th = Theme::default();
+        let mut s = info(1, Some("pagos"), None);
+        let t = task(7, 1, TaskStatus::Active);
+        assert_eq!(task_tag(&t, &[s.clone()], &th).0, "en curso");
+        s.approval = true;
+        assert_eq!(task_tag(&t, &[s], &th).0, "te espera");
     }
 
     #[test]
@@ -372,6 +498,7 @@ mod tests {
         let l = home(
             &[a, b, c],
             &projects,
+            &[],
             Some(&o),
             None,
             SessionId::from_u128(9),
@@ -408,6 +535,7 @@ mod tests {
         let cur = SessionId::from_u128(30);
         let l = home(
             &sessions,
+            &[],
             &[],
             None,
             Some(cur),

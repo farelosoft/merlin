@@ -25,6 +25,7 @@ pub mod redact;
 pub mod refine;
 mod session;
 pub mod settings;
+mod task;
 mod tool_call;
 mod turn;
 mod usage;
@@ -41,6 +42,7 @@ pub use project::{Project, project_name};
 pub use redact::redact;
 pub use session::Session;
 pub use settings::{Settings, WorkWindow, work_window};
+pub use task::{Task, TaskChange, TaskState, TaskStatus, task_id};
 pub use tool_call::{ApprovedBy, DeniedBy, ToolCall, ToolCallState, ToolFailure};
 pub use turn::{Turn, TurnFailure, TurnPhase, TurnState};
 pub use usage::{
