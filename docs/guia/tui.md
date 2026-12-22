@@ -383,11 +383,25 @@ menos 100×30, Manolo acompaña arriba a la derecha:
 - **Cada proyecto** con su carpeta y su rama de git, y sus sesiones (la más
   reciente arriba) con una etiqueta: `trabajando`, `te espera`, `pausada`,
   `en fila` o `quieta`. Una sesión de antes de reiniciar el daemon queda
-  `quieta` y atenuada, con «solo lectura»: se puede ver, no continuar.
+  `quieta` y atenuada, con «solo lectura»: se puede ver, no continuar (las
+  de un issue se retoman desde su tarea).
 - `›` marca la sesión que estás viendo.
 - `↑` / `↓` eligen y `Enter` abre esa sesión: ves su historia y lo que llega
   en vivo, y puedes aprobar, cancelar o escribirle. Lo que tenías escrito en
   la caja se queda.
+- **Tareas:** lo que empezaste desde un issue (`#12 n`) aparece como tarea,
+  primero en su proyecto, con su estado: `en curso`, `pausada` (sin agente,
+  por ejemplo tras apagar el computador) o `en revisión` (con su PR). Si su
+  agente trabaja o te espera, la etiqueta dice eso. Las sesiones de una tarea
+  no se listan aparte.
+  - `Enter` en una tarea pausada la **retoma** en una sesión nueva. Merlin ya
+    sabe el issue, los criterios acordados, la rama, los archivos cambiados,
+    cómo terminaron los últimos tests y el PR; no recibe la conversación
+    vieja. Espera tu mensaje: hasta entonces no gasta.
+  - Si la carpeta está en otra rama con cambios sin commit, no la retoma y te
+    dice cuáles son.
+  - `h` la marca **hecha** y `d` la **descarta** (con la caja vacía): sale de
+    la lista. No borra nada; `#12 n` la reabre.
 - `n` (con la caja vacía) abre una **sesión nueva** en el proyecto de la
   sesión elegida y pasa a ella.
 - `#243 #244` en la caja y `r` abre una **sesión de refinamiento** de esas

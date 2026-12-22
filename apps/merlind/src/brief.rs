@@ -29,6 +29,27 @@ pub async fn brief<B: Backend>(
     session: SessionId,
     workspace: &Path,
 ) -> Result<String, String> {
+    build(state, session, workspace, CLEARED).await
+}
+
+/// Como [`brief`], para una sesión nueva que retoma la tarea de otra.
+pub async fn resumed<B: Backend>(
+    state: &Arc<State<B>>,
+    session: SessionId,
+    workspace: &Path,
+) -> Result<String, String> {
+    build(state, session, workspace, RESUMED).await
+}
+
+const CLEARED: &str = "El contexto de esta sesión se limpió: la conversación anterior ya no está aquí. Esto es lo que sigue valiendo; lee lo que necesites antes de editar.";
+const RESUMED: &str = "Retomas una tarea que quedó a medias en otra sesión, sin su conversación. Esto es lo que se sabe; revisa el estado de los archivos antes de seguir y no repitas lo hecho.";
+
+async fn build<B: Backend>(
+    state: &Arc<State<B>>,
+    session: SessionId,
+    workspace: &Path,
+    head: &str,
+) -> Result<String, String> {
     let mut out = Vec::new();
     let mut defining = false;
     let mut batch = None;
@@ -47,10 +68,7 @@ pub async fn brief<B: Backend>(
     }
     out.extend(work(state, workspace).await);
     if !out.is_empty() {
-        out.insert(
-            0,
-            "El contexto de esta sesión se limpió: la conversación anterior ya no está aquí. Esto es lo que sigue valiendo; lee lo que necesites antes de editar.".to_owned(),
-        );
+        out.insert(0, head.to_owned());
     }
     Ok(out.join("\n\n"))
 }

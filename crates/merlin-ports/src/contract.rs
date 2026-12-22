@@ -153,6 +153,62 @@ pub fn sandbox_resolve<S: Sandbox>(sb: &S) -> Result<(), String> {
     Ok(())
 }
 
+/// Contrato de [`crate::TaskStore`]. Recibe uno **vacío**.
+pub async fn task_store<S: crate::TaskStore>(store: &S) -> Result<(), String> {
+    use merlin_domain::{Task, TaskChange, TaskState, task_id};
+    let new = |issue: u64, updated: u64| Task {
+        id: task_id("o/r", issue),
+        project: Some("r".into()),
+        issue,
+        title: format!("HU {issue}"),
+        url: "https://x".into(),
+        branch: format!("feat/{issue}"),
+        workspace: "/r".into(),
+        state: TaskState::Open,
+        pr: None,
+        updated,
+    };
+    check(
+        store.tasks().await.map_err(port)?.is_empty(),
+        "empieza vacío",
+    )?;
+    let a = store.open_task(&new(1, 10)).await.map_err(port)?;
+    check(a == new(1, 10), "una tarea nueva se guarda tal cual")?;
+    store.open_task(&new(2, 20)).await.map_err(port)?;
+
+    let pr = TaskChange::PullRequest {
+        number: 7,
+        url: "https://pr".into(),
+    };
+    check(
+        store.change_task("o/r#1", &pr, 30).await.map_err(port)?,
+        "cambiar una que existe devuelve true",
+    )?;
+    let again = Task {
+        title: "HU 1, otro título".into(),
+        ..new(1, 40)
+    };
+    let a = store.open_task(&again).await.map_err(port)?;
+    check(
+        a.state == TaskState::InReview && a.pr == Some((7, "https://pr".into())),
+        "reabrirla conserva el PR y la revisión",
+    )?;
+    check(a.title == again.title, "y toma el título nuevo")?;
+
+    let done = TaskChange::State(TaskState::Done);
+    store.change_task("o/r#1", &done, 50).await.map_err(port)?;
+    let all = store.tasks().await.map_err(port)?;
+    let order: Vec<u64> = all.iter().map(|t| t.issue).collect();
+    check(order == [1, 2], "la que cambió último va primero")?;
+    check(all[0].state == TaskState::Done, "el estado queda guardado")?;
+    let a = store.open_task(&new(1, 60)).await.map_err(port)?;
+    check(a.state == TaskState::Open, "una hecha se reabre")?;
+    check(
+        !store.change_task("o/r#9", &done, 70).await.map_err(port)?,
+        "cambiar una que no existe devuelve false",
+    )
+}
+
 /// Contrato de [`ProjectStore`]. Recibe un registro **vacío**.
 pub async fn project_store<S: ProjectStore>(store: &S) -> Result<(), String> {
     check(

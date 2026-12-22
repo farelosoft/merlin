@@ -939,6 +939,12 @@ impl Transcript {
                     cleared: false,
                 }));
             }
+            Event::TaskResumed { task, .. } => {
+                self.drop_live();
+                self.push(Block::info(format!(
+                    "Retomas la tarea {task}: Merlin ya sabe el issue, los criterios y qué cambió. Escribe para seguir."
+                )));
+            }
             Event::ContextCleared {
                 before,
                 after,

@@ -41,3 +41,12 @@ Respuestas a las preguntas abiertas (#41, 2026-12-05). Mandan sobre el resto del
 - **Agentes concurrentes:** 3 por defecto, configurable. El límite real es la capacidad de revisión humana; además cuida los límites del proveedor y la RAM.
 - **Registro de proyectos:** automático al abrir merlin dentro de un repo, y manual con `merlin project add <ruta>` y `merlin project rm`.
 - **Interfaz por versión:** en M2 el daemon ya es multiproyecto y la TUI trae un selector lateral simple (proyectos → sesiones, con su estado). El panel completo (tareas, agentes en paralelo, Manolo por agente) llega con la web en v0.2.
+
+## Enmienda 1 (2026-12-22): dónde viven los worktrees y quién escribe en git (#272)
+
+- **Decide:** Fabio.
+- **Carpeta:** `~/.merlin-worktrees/<proyecto>/<tarea>`, no `~/.merlin/worktrees`. El sandbox bloquea la lectura de `~/.merlin` porque ahí está la base de datos, y no se abren excepciones.
+- **Git:** un worktree guarda su índice y sus refs en el `.git` del repo principal, fuera de lo que el agente puede escribir. Solo las tools de git del harness (`git.commit`, `pr.open`) escriben ahí; los comandos del agente no. Así un agente tampoco toca la rama de otro.
+- **Cuándo:** siempre que se empieza desde un issue. Una sesión sin issue sigue en la carpeta de la persona.
+- **Comprobado:** con solo el worktree escribible, `git add` falla al crear `index.lock` en el `.git` común.
+- **Orden:** la tarea y retomarla (#273, #274) salen antes; hasta #276, la tarea trabaja en la carpeta de la persona.

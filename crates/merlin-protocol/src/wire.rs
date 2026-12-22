@@ -19,7 +19,7 @@
 //! [`Codec::decode`].
 
 use crate::{Event, PROTOCOL_VERSION, ProtocolError};
-use merlin_domain::{Project, SessionId, ToolCallId, TurnId};
+use merlin_domain::{Project, SessionId, Task, TaskState, TaskStatus, ToolCallId, TurnId};
 use merlin_ports::{Offset, UnixMillis};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -125,6 +125,18 @@ pub enum ClientMsg {
     ResolvePause {
         session: SessionId,
         extend: bool,
+    },
+    /// Abre la tarea `task` (ADR-0009): su sesión viva o, si no hay, una
+    /// nueva que la retoma sin la conversación vieja. Responde
+    /// `SessionCreated`.
+    OpenTask {
+        task: String,
+    },
+    /// La persona cambia el estado de una tarea; se ve en el próximo
+    /// `Sessions`.
+    SetTaskState {
+        task: String,
+        state: TaskState,
     },
     /// Limpia el contexto que recibe el modelo (ADR-0008, enmienda 1):
     /// queda un `ContextCleared` y lo siguiente parte de las instrucciones y
@@ -244,6 +256,10 @@ pub enum ServerMsg {
         /// opcional).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         overview: Option<Overview>,
+        /// Las tareas (v1, opcional), de la que cambió último a la más
+        /// vieja. `SessionInfo::task` dice de cuál es cada sesión.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tasks: Vec<TaskInfo>,
     },
     /// `new`: no estaba registrado (registrar dos veces no duplica).
     ProjectAdded {
@@ -433,6 +449,19 @@ pub struct SessionInfo {
     /// La rama de git del workspace, si es un repo (v1, opcional).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+}
+
+/// Una tarea para la lista (ADR-0009).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskInfo {
+    pub task: Task,
+    pub status: TaskStatus,
+    /// Su sesión viva o, si no hay, la última.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// Cuántas sesiones trabajaron en ella.
+    #[serde(default)]
+    pub sessions: u32,
 }
 
 /// Lo que muestra el inicio de la TUI además de las sesiones.
@@ -634,6 +663,13 @@ mod tests {
                 note: None,
             },
             ClientMsg::Cancel { session: sid() },
+            ClientMsg::OpenTask {
+                task: "o/r#7".into(),
+            },
+            ClientMsg::SetTaskState {
+                task: "o/r#7".into(),
+                state: TaskState::Done,
+            },
             ClientMsg::ClearContext {
                 session: SessionId::from_u128(1),
                 all: true,
@@ -746,6 +782,23 @@ mod tests {
                     input: 1_200_000,
                     output: 40_000,
                 }),
+                tasks: vec![TaskInfo {
+                    task: Task {
+                        id: "o/r#7".into(),
+                        project: Some("r".into()),
+                        issue: 7,
+                        title: "HU".into(),
+                        url: "https://x".into(),
+                        branch: "feat/7".into(),
+                        workspace: "/r".into(),
+                        state: TaskState::InReview,
+                        pr: Some((3, "https://pr".into())),
+                        updated: 9,
+                    },
+                    status: TaskStatus::InReview,
+                    session: Some(SessionId::from_u128(1)),
+                    sessions: 2,
+                }],
             },
             ServerMsg::ProjectAdded {
                 project: Project {

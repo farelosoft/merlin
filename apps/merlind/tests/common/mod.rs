@@ -433,13 +433,39 @@ impl Daemon {
 
     fn start_with(deltas: usize, limits: Limits, pace: Pace) -> Self {
         let home = tempfile::tempdir().expect("tempdir");
+        let tree = Arc::new(FakeTree::default());
+        let host = Arc::new(FakeCodeHost::default());
+        Self::serve(home, tree, host, deltas, limits, pace)
+    }
+
+    /// Apaga el daemon y levanta otro sobre la misma base y carpeta.
+    pub fn restart(mut self) -> Self {
+        self.shut_down();
+        let home = std::mem::replace(&mut self.home, tempfile::tempdir().expect("tempdir"));
+        std::fs::remove_file(home.path().join(SOCKET_FILE)).expect("socket");
+        Self::serve(
+            home,
+            Arc::clone(&self.tree),
+            Arc::clone(&self.host),
+            1,
+            Limits::default(),
+            Pace::default(),
+        )
+    }
+
+    fn serve(
+        home: tempfile::TempDir,
+        tree: Arc<FakeTree>,
+        host: Arc<FakeCodeHost>,
+        deltas: usize,
+        limits: Limits,
+        pace: Pace,
+    ) -> Self {
         let listener =
             std::os::unix::net::UnixListener::bind(home.path().join(SOCKET_FILE)).expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let store = SqliteStore::open(&home.path().join("merlin.db")).expect("store");
         let gate = Arc::new(Semaphore::new(0));
-        let tree = Arc::new(FakeTree::default());
-        let host = Arc::new(FakeCodeHost::default());
         let backend = GatedBackend {
             deltas,
             gate: Arc::clone(&gate),
@@ -508,8 +534,8 @@ impl Daemon {
     }
 }
 
-impl Drop for Daemon {
-    fn drop(&mut self) {
+impl Daemon {
+    fn shut_down(&mut self) {
         self.gate.close();
         if let Some((_, permits)) = &self.pace.0 {
             permits.close();
@@ -520,6 +546,12 @@ impl Drop for Daemon {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.shut_down();
     }
 }
 
