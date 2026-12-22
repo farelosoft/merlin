@@ -184,6 +184,7 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "groq",
     "cerebras",
     "openrouter",
+    "claude-cli",
 ];
 
 /// Un modelo de un proveedor: `proveedor/modelo`.

@@ -13,6 +13,9 @@ path = "src/lib.rs"
 name = "merlind"
 path = "src/main.rs"
 
+[features]
+claude-cli = ["merlin-models/claude-cli"]
+
 [dependencies]
 merlin-core.workspace = true
 merlin-domain.workspace = true

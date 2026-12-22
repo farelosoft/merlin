@@ -855,6 +855,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "merlin-model-claude-cli"
+version = "0.1.0"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "merlin-domain",
+ "merlin-ports",
+ "pollster",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "merlin-model-gemini"
 version = "0.1.0"
 dependencies = [
@@ -887,6 +901,7 @@ name = "merlin-models"
 version = "0.1.0"
 dependencies = [
  "merlin-domain",
+ "merlin-model-claude-cli",
  "merlin-model-gemini",
  "merlin-model-openai",
  "merlin-ports",

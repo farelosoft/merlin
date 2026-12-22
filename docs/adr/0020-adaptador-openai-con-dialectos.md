@@ -193,3 +193,15 @@ La política que dejó abierta la sección 6:
 ## Enmienda 3 (2026-12-10): firmas selladas (#148)
 
 `Content.signature` guarda la firma con el id del proveedor delante (`gemini:…`), con `merlin_ports::seal` al recibirla y `unseal` al mandarla: cada adaptador reenvía solo las suyas. Una firma sin sello es de una sesión anterior y se toma como de Gemini (las firmas de Gemini son base64 y nunca llevan `:`). Chat Completions no recibe firmas, así que el adaptador OpenAI no reenvía ninguna; si un dialecto llega a devolverlas (razonamiento cifrado de OpenRouter), las sella con su id. Gemini, ante un paso con llamadas sin firma propia, pone la firma de paso de la enmienda 2.
+
+## Enmienda 5 (2026-12-22): `claude -p` como proveedor de pruebas (#267)
+
+- **Decide:** Fabio. **Contexto:** la cuota de los planes gratis corta las pruebas de merlin. Hay 79 reintentos y 24 cambios de modelo para 268 respuestas en `merlin.db`.
+- **Qué.** Crate `merlin-model-claude-cli`: un `ModelPort` que lanza el binario `claude` instalado, un proceso por llamada. Se nombra `claude-cli/sonnet` (sugerido), `haiku` u `opus`.
+- **Modelo, no agente.** Corre sin tools, sin MCP y sin la configuración del usuario (`--tools ""`, `--strict-mcp-config`, `--safe-mode`), fuera del repo. Responde un JSON con esquema: `text` y `actions`. merlin ejecuta las acciones con sus permisos y su sandbox.
+- **Historial.** Cada entrada es un objeto JSON en su propio bloque, por stdin: el contenido de un archivo no puede hacerse pasar por un mensaje de la persona.
+- **Errores.** `rate_limit_event` rechazado → `QuotaExhausted` con la hora en que vuelve, así que el respaldo de la enmienda 2 funciona igual. Soltar el futuro mata el proceso.
+- **Apagado por defecto.** Feature de Cargo `claude-cli`, fuera del binario normal. Es para uso local de quien ya tiene Claude Code: los términos de Anthropic no permiten que un producto use suscripciones en nombre de sus usuarios.
+- **Medido (2026-12-22, Sonnet):** 20 de 20 pasos con un pedido válido, 1,5–2,5 s por paso (`--example pasos`).
+- **Se paga:** gasta la misma cuota que Claude Code. La conversación no se reutiliza de la caché entre llamadas, así que las sesiones largas reenvían todo a precio completo. No sirve para medir caché, tokens ni latencia.
+- **No reemplaza** al adaptador nativo de Anthropic (#12).
