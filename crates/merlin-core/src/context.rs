@@ -2,7 +2,7 @@
 //! proveedor sirva entre pasos y turnos): instrucciones base y luego la guía
 //! del repo (`AGENTS.md`). Las tools van aparte y la conversación al final.
 
-use merlin_ports::{Block, Content, ModelRequest};
+use merlin_ports::{Block, Content, Message, ModelRequest, Role};
 use merlin_protocol::ContextParts;
 use std::collections::HashMap;
 use std::path::Path;
@@ -39,6 +39,50 @@ pub fn system_blocks(workspace: &Path, base: Option<&str>) -> Vec<Block> {
         last.cache = true;
     }
     blocks
+}
+
+/// Bytes de lo que se manda al modelo. Solo suma largos.
+pub fn size(req: &ModelRequest) -> u64 {
+    // Con `used` en 0, `parts` da bytes / 4 por parte.
+    let p = parts(req, 0);
+    (p.files + p.commands + p.instructions + p.conversation) * 4
+}
+
+/// Con qué sigue un turno al que se le limpió el contexto en la pausa: el
+/// resumen de la tarea, lo que pidió la persona y lo último que dijo el
+/// agente, que si no quedaría sin saber por dónde iba.
+pub fn resume(brief: &str, prompt: &str, messages: &[Message]) -> String {
+    let mut out = String::new();
+    let mut add = |s: &str| {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(s);
+    };
+    if !brief.is_empty() {
+        add(brief);
+    }
+    // El primer mensaje de una sesión desde un issue ya está en el resumen.
+    let head = prompt.lines().next().unwrap_or_default();
+    if !(head.starts_with(crate::issue::PROMPT_HEAD) && brief.contains(head)) {
+        add(&format!("La persona pidió en este turno:\n{prompt}"));
+    }
+    let said = messages
+        .iter()
+        .rev()
+        .filter(|m| m.role == Role::Assistant)
+        .flat_map(|m| m.content.iter().rev())
+        .find_map(|c| match c {
+            Content::Text { text, .. } if !text.trim().is_empty() => Some(text.trim()),
+            _ => None,
+        });
+    if let Some(said) = said {
+        add(&format!("Lo último que dijiste:\n{said}"));
+    }
+    add(
+        "El contexto se limpió a mitad del turno. Sigue desde el estado actual de los archivos: revisa qué está hecho y no lo repitas.",
+    );
+    out
 }
 
 /// Cuánto ocupa cada parte de `req`, repartiendo `used` (los tokens de
@@ -124,7 +168,7 @@ fn guide(workspace: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use merlin_domain::PermissionClass;
-    use merlin_ports::{Message, Role, ToolSpec};
+    use merlin_ports::ToolSpec;
 
     #[test]
     fn la_memoria_se_reparte_por_parte_y_suma_lo_usado() {

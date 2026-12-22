@@ -204,6 +204,37 @@ async fn command<B: Backend>(
             .err()
             .map(|e| error(&e)),
         ClientMsg::Cancel { session } => state.sessions.cancel(session).err().map(|e| error(&e)),
+        ClientMsg::ClearContext { session, all } => {
+            let paused = state.sessions.status(session).is_some_and(|s| s.paused);
+            if paused && all {
+                Some(error(
+                    "hay un turno en pausa: /clear limpia y sigue; para olvidar también el issue, termínalo antes",
+                ))
+            } else if paused {
+                // Armar el resumen mira git: sin frenar los demás comandos.
+                let (state, out) = (Arc::clone(state), out.clone());
+                tokio::spawn(async move {
+                    if let Err(e) = crate::brief::clear_paused(&state, session).await {
+                        let _ = out.send(Arc::new(error(&e))).await;
+                    }
+                });
+                None
+            } else {
+                match state.sessions.clear(session, all) {
+                    Err(e) => Some(error(&e)),
+                    // Como el cambio de modelo: llega como evento o `Error`.
+                    Ok(done) => {
+                        let out = out.clone();
+                        tokio::spawn(async move {
+                            if let Ok(Err(e)) = done.await {
+                                let _ = out.send(Arc::new(error(&e))).await;
+                            }
+                        });
+                        None
+                    }
+                }
+            }
+        }
         ClientMsg::SetSessionModel { session, model } => {
             match state.sessions.set_model(session, model) {
                 Err(e) => Some(error(&e)),
@@ -222,7 +253,7 @@ async fn command<B: Backend>(
         }
         ClientMsg::ResolvePause { session, extend } => state
             .sessions
-            .resolve_pause(session, extend)
+            .resolve_pause(session, session::PauseReply::Extend(extend))
             .err()
             .map(|e| error(&e)),
         ClientMsg::Subscribe { session, from } => {

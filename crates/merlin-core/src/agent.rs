@@ -139,6 +139,13 @@ pub trait Approver: Send {
         let _ = offer;
         async { false }
     }
+
+    /// Si la persona eligió limpiar el contexto en vez de ampliar o
+    /// terminar: el resumen de la tarea con que sigue el turno. Se pide una
+    /// vez, justo después de `extend`.
+    fn cleared(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// Un evento tal como quedó en el store: lo que un daemon reenvía a sus
@@ -177,6 +184,9 @@ pub enum CoreError {
     /// Se eligió el modelo que la sesión ya usa.
     #[error("la sesión ya usa {0}")]
     SameModel(String),
+    /// La conversación ya está vacía.
+    #[error("el contexto ya está limpio: todavía no hay conversación")]
+    NothingToClear,
 }
 
 /// El motivo de un `ModelSwitched` que pidió la persona (#259).
@@ -230,6 +240,8 @@ pub struct Agent<M, T, E, C> {
     denied: Option<(String, u32)>,
     /// Por qué se corta el turno al terminar este paso.
     cut: Option<String>,
+    /// Tokens de entrada del último paso: lo que ocupa el contexto.
+    last_input: u64,
 }
 
 /// Un modelo de la cadena de respaldo.
@@ -292,6 +304,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             switched: false,
             denied: None,
             cut: None,
+            last_input: 0,
             model: deps.model,
             tools: deps.tools,
             store: deps.store,
@@ -441,6 +454,65 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
                 to: spec.to_owned(),
                 reason: CHOSEN.to_owned(),
                 until: None,
+            },
+            obs,
+        )
+        .await
+    }
+
+    /// Limpia el contexto entre dos turnos (ADR-0008, enmienda 1): la
+    /// conversación deja de mandarse al modelo y el turno siguiente parte de
+    /// las instrucciones (con la guía del repo releída) y `brief`, el
+    /// resumen de la tarea. `kept_task: false` si se olvidó la tarea. Lo
+    /// demás de la sesión (modelo, permisos, tools, eventos) no se toca.
+    pub async fn clear_context<O: Observer>(
+        &mut self,
+        brief: Option<String>,
+        kept_task: bool,
+        obs: &mut O,
+    ) -> Result<(), CoreError> {
+        if let Some(t) = self.session.open_turn() {
+            return Err(DomainError::TurnAlreadyOpen(t.id).into());
+        }
+        if self.req.messages.is_empty() {
+            return Err(CoreError::NothingToClear);
+        }
+        let turn = self.session.turns().last().map_or(TurnId::new(0), |t| t.id);
+        self.clear(turn, brief, kept_task, obs).await
+    }
+
+    async fn clear<O: Observer>(
+        &mut self,
+        turn: TurnId,
+        brief: Option<String>,
+        kept_task: bool,
+        obs: &mut O,
+    ) -> Result<(), CoreError> {
+        let old = context::size(&self.req);
+        self.req.system = system_blocks(&self.workspace, self.config.instructions.as_deref());
+        self.req.messages.clear();
+        if let Some(text) = brief {
+            // El mensaje siguiente de la persona se une a este.
+            self.push_user(vec![Content::Text {
+                text,
+                signature: None,
+            }]);
+        }
+        let new = context::size(&self.req);
+        let before = if self.last_input > 0 {
+            self.last_input
+        } else {
+            old / 4
+        };
+        // Con la medida del modelo, en proporción al tamaño.
+        let after = u128::from(before) * u128::from(new) / u128::from(old.max(1));
+        self.last_input = u64::try_from(after).unwrap_or(u64::MAX);
+        self.emit(
+            Event::ContextCleared {
+                turn,
+                before,
+                after: self.last_input,
+                kept_task,
             },
             obs,
         )
@@ -637,6 +709,7 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             // tiene la respuesta.
             let input = resp.usage.input + resp.usage.cache_read + resp.usage.cache_write;
             let parts = context::parts(&self.req, input);
+            self.last_input = input;
             self.emit(
                 Event::ModelResponded {
                     turn,
@@ -683,8 +756,13 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
             }
             if full {
                 let paused = self
-                    .pause(turn, used, parts, approver, obs, cancel.as_mut())
+                    .pause(turn, prompt, used, parts, approver, obs, cancel.as_mut())
                     .await?;
+                if paused == Paused::Cleared {
+                    // Lo que había pedido no corre: lo decide de nuevo con
+                    // el contexto limpio.
+                    continue;
+                }
                 if paused != Paused::Extended {
                     // Las tools que pidió no corren, pero cada una lleva su
                     // resultado: el historial queda válido.
@@ -766,10 +844,12 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
 
     /// Detiene el turno al 85 % de la ventana de trabajo y espera la
     /// decisión (ADR-0008): Ampliar duplica la ventana sin pasar la del
-    /// modelo; si ya es la del modelo, solo queda Terminar.
+    /// modelo; si ya es la del modelo, queda limpiar el contexto o terminar.
+    #[allow(clippy::too_many_arguments)] // interno: el estado del paso
     async fn pause<A: Approver, O: Observer, K: Future<Output = ()>>(
         &mut self,
         turn: TurnId,
+        prompt: &str,
         used: u64,
         parts: ContextParts,
         approver: &mut A,
@@ -807,6 +887,12 @@ impl<M: ModelPort, T: ToolPort, E: EventStore, C: Clock> Agent<M, T, E, C> {
         let Some(wants) = or_cancel(approver.extend(&offer), cancel).await else {
             return Ok(Paused::Cancelled);
         };
+        if let Some(brief) = approver.cleared() {
+            let brief = context::resume(&brief, prompt, &self.req.messages);
+            self.clear(turn, Some(brief), true, obs).await?;
+            self.session.open_turn_mut()?.resume()?;
+            return Ok(Paused::Cleared);
+        }
         let extend_to = extend_to.filter(|_| wants);
         self.emit(Event::PauseResolved { turn, extend_to }, obs)
             .await?;
@@ -1239,6 +1325,8 @@ fn wait_text(ms: u64) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Paused {
     Extended,
+    /// Sigue con el contexto limpio.
+    Cleared,
     Ended,
     Cancelled,
 }

@@ -978,12 +978,12 @@ pub fn activity_line(a: &Activity<'_>, now_ms: u64, th: &Theme, detail: Detail) 
         Who::Paused(p) => (
             match p.extend_to {
                 Some(n) => format!(
-                    "ventana de trabajo al {} %: a amplía a {} · t termina",
+                    "ventana al {} %: l limpia · a amplía a {} · t termina",
                     percent(p.used, p.window),
                     tokens(u64::from(n))
                 ),
                 None => format!(
-                    "ventana del modelo al {} %: t termina",
+                    "ventana del modelo al {} %: l limpia · t termina",
                     percent(p.used, p.window)
                 ),
             },
@@ -1032,14 +1032,15 @@ fn pause_lines(p: &PauseCard, w: usize, th: &Theme) -> Vec<Line<'static>> {
     );
     match p.resolved {
         None => {
-            let mut what = match p.extend_to {
+            let mut what = "l limpia y sigue · ".to_owned();
+            what.push_str(&match p.extend_to {
                 Some(n) => format!(
                     "a amplía a {}: cada paso más reenvía {} tokens o más",
                     tokens(u64::from(n)),
                     tokens(p.used)
                 ),
                 None => "ya es la ventana del modelo: no se puede ampliar".to_owned(),
-            };
+            });
             what.push_str(" · t termina el turno (sigue en una sesión nueva)");
             let ask = th.fill(Role::You);
             out.extend(prefixed("  ", "  ", &what, w, ask, ask));
@@ -1055,7 +1056,11 @@ fn pause_lines(p: &PauseCard, w: usize, th: &Theme) -> Vec<Line<'static>> {
         Some(None) => out.extend(prefixed(
             "  └ ",
             "    ",
-            "terminado: para seguir, abre una sesión nueva (merlin)",
+            if p.cleared {
+                "contexto limpiado: el turno sigue"
+            } else {
+                "terminado: para seguir, abre una sesión nueva (merlin)"
+            },
             w,
             dim,
             dim,

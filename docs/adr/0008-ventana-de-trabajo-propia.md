@@ -50,3 +50,14 @@ Respuestas a las preguntas abiertas (#33, 2026-12-05). Mandan sobre el resto del
 - **Dónde se configura:** tres niveles, global por defecto, `merlin.toml` del proyecto y la tarea. Manda el más específico, y nunca supera la ventana del modelo.
 - **Modo autónomo:** primero limpiar (sin pérdida: las salidas siguen en `artifacts`). Si no alcanza, la tarea se pausa con su registro al día y espera al humano. Nunca se compacta sin que alguien lo vea.
 - **Alcance en M2:** pausa mínima. El turno gana el estado de pausa y el protocolo, el evento para ofrecer y resolver la acción, con solo **Ampliar** y **Terminar** (abrir una sesión nueva). Limpiar, compactar y dividir llegan después con #14 y las tareas, sin volver a tocar el protocolo.
+
+## Enmienda 1 (2026-12-22): limpiar el contexto sin perder la tarea (#270)
+
+- **Decide:** Fabio. **Contexto:** la conversación acumulada encarece cada paso y contamina al modelo; abrir otra sesión pierde el issue y los criterios.
+- **Qué cambia.** «Limpiar» ya no saca solo salidas viejas de tools: suelta toda la conversación y sigue con un resumen de la tarea. Está en la pausa del 85 % y, cuando la persona quiera, entre turnos (`/clear`).
+- **El resumen lo arma el harness, sin modelo:** issue, criterios acordados y PR desde los eventos; rama y archivos cambiados desde git. En la pausa se suman lo que la persona pidió en el turno y lo último que dijo el agente. Un modelo que resuma sigue siendo #14.
+- **Protocolo (aditivo en v1).** Comando `ClearContext { session, all }` y evento `ContextCleared { turn, before, after, kept_task }`. En una pausa, el evento es también la decisión: no hay `PauseResolved`. Los tokens de después son una estimación en proporción al tamaño.
+- **`/clear todo`** olvida además el issue y sus criterios, también para Melba y `pr.open`, y sale de Definir. La rama se queda.
+- **No se borra nada** del store. Una revisión de Melba no se limpia: su contexto es el paquete.
+- **Se paga:** la llamada siguiente no aprovecha la caché de la conversación, y lo acordado de palabra se pierde si no quedó en el issue, los criterios o los archivos.
+- **Autónomo:** sin cambios; nadie limpia sin una persona hasta tener las tareas (ADR-0009).

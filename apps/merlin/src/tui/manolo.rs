@@ -119,6 +119,10 @@ impl Tracker {
                     out.push(Signal::ToolsFinished);
                 }
             }
+            // En pausa es la decisión; entre turnos no esperaba nada.
+            Event::ContextCleared { .. } if self.waiting => {
+                out.push(Signal::ApprovalResolved);
+            }
             Event::TurnFinished { .. } => {
                 // Un turno cancelado o caído no cierra sus tools una por
                 // una: al terminar, no queda nada corriendo ni esperando.

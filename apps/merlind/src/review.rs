@@ -271,6 +271,20 @@ async fn prep<B: Backend>(
     })
 }
 
+/// Los archivos que cambian contra la base, también los que Melba no revisa
+/// (binarios, lockfiles). Vacío si no hay cambios o no se pueden medir.
+pub async fn changed_files<B: Backend>(state: &Arc<State<B>>, workspace: &Path) -> Vec<String> {
+    let Ok(Ok(prep)) = prep(state, workspace.to_owned(), None).await else {
+        return Vec::new();
+    };
+    let p = prep.package;
+    p.files
+        .into_iter()
+        .map(|f| f.path)
+        .chain(p.omitted.into_iter().map(|o| o.path))
+        .collect()
+}
+
 /// Anota la huella del cambio como revisada o sugerida. `false` si ya
 /// estaba.
 fn claim<B: Backend>(state: &State<B>, prep: &Prep<B>) -> bool {
@@ -465,6 +479,21 @@ async fn origin<B>(state: &State<B>, parent: SessionId) -> Origin {
         return out;
     };
     let mut task = None;
+    // Tras un `/clear todo`, el tema es el primer mensaje que vino después.
+    let events = match forgot_at(state, parent).await {
+        Some(at) => events
+            .into_iter()
+            .take(1)
+            .chain(
+                state
+                    .store
+                    .read(parent, at, SPEC_SCAN)
+                    .await
+                    .unwrap_or_default(),
+            )
+            .collect(),
+        None => events,
+    };
     for e in events {
         match Event::decode(&e.payload) {
             Ok(Event::SessionStarted {
@@ -490,9 +519,29 @@ async fn origin<B>(state: &State<B>, parent: SessionId) -> Origin {
     out
 }
 
+/// Desde dónde leer tras el último `/clear todo` de la sesión, si hubo.
+async fn forgot_at<B>(state: &State<B>, session: SessionId) -> Option<Offset> {
+    let stored = state
+        .store
+        .read(session, Offset(0), usize::MAX)
+        .await
+        .ok()?;
+    let at = stored.iter().rev().find(|e| {
+        e.kind == "ContextCleared"
+            && matches!(
+                Event::decode(&e.payload),
+                Ok(Event::ContextCleared {
+                    kept_task: false,
+                    ..
+                })
+            )
+    })?;
+    Some(at.offset)
+}
+
 /// Los criterios de la sesión `parent`. Un acuerdo puede llegar en
 /// cualquier momento: se recorre la sesión entera, pero solo se decodifican
-/// los dos tipos que importan.
+/// los tipos que importan.
 async fn criteria<B>(
     state: &State<B>,
     parent: SessionId,
@@ -502,7 +551,12 @@ async fn criteria<B>(
     };
     let events: Vec<Event> = stored
         .iter()
-        .filter(|e| e.kind == "IssueLoaded" || e.kind == "CriteriaAgreed")
+        .filter(|e| {
+            matches!(
+                e.kind.as_str(),
+                "IssueLoaded" | "CriteriaAgreed" | "ContextCleared"
+            )
+        })
         .filter_map(|e| Event::decode(&e.payload).ok())
         .collect();
     merlin_protocol::criteria_of(&events)

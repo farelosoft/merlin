@@ -590,8 +590,25 @@ pub const LLENA: &str = "llena el contexto";
 /// monitor).
 pub const GASTA: &str = "gasta tokens";
 
+/// Mensaje que hace que el modelo responda con todo lo que recibió.
+pub const REPITE: &str = "repite lo que ves";
+
 fn tool_step(req: &ModelRequest) -> Option<ModelResponse> {
     let last = req.messages.last()?;
+    if last
+        .content
+        .iter()
+        .any(|c| matches!(c, Content::Text { text, .. } if text == REPITE))
+    {
+        return Some(ModelResponse {
+            content: vec![Content::Text {
+                text: format!("{:?}", req.messages),
+                signature: None,
+            }],
+            stop: StopReason::EndTurn,
+            usage: Usage::default(),
+        });
+    }
     let full = last
         .content
         .iter()

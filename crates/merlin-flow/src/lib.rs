@@ -212,6 +212,16 @@ impl Flow {
         }
     }
 
+    /// La persona olvidó la tarea (`/clear todo`): ni issue ni criterios, y
+    /// sin HU que refinar no hay fase Definir. La rama y la revisión de
+    /// Melba siguen.
+    pub fn forget_issue(&mut self) {
+        self.issue = None;
+        self.criteria.clear();
+        self.agreed = false;
+        self.defining = false;
+    }
+
     /// Los criterios acordados de la sesión; reemplaza los anteriores.
     pub fn set_criteria(&mut self, criteria: Vec<merlin_domain::criteria::Criterion>) {
         self.criteria = criteria;

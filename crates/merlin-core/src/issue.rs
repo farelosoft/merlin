@@ -51,6 +51,21 @@ pub struct IssueStart {
     pub untracked: Vec<String>,
 }
 
+/// Cómo empieza el primer mensaje de una sesión desde un issue.
+pub(crate) const PROMPT_HEAD: &str = "Trabaja en el issue #";
+
+/// El issue como dato para el modelo: qué trabajar, enlace y cuerpo. `repo`
+/// es `dueño/nombre`.
+pub fn issue_text(number: u64, repo: &str, title: &str, url: &str, body: &str) -> String {
+    let body = body.trim();
+    let body = if body.is_empty() {
+        "(el issue no tiene descripción)"
+    } else {
+        body
+    };
+    format!("{PROMPT_HEAD}{number} de {repo}: {title}\n{url}\n\n{body}")
+}
+
 /// Lo que pide el primer mensaje de una HU sin refinar (ADR-0023 §0).
 pub const DEFINE: &str = "Antes de construir, acordemos los criterios (fase Definir: por ahora solo puedes leer). Lee la HU, su padre y el ADR/HLD que enlaza; contrasta lo que pide con el código. Después hazle a la persona preguntas concretas, cada una con tu propuesta, y llama a criteria.propose con criterios medibles (verificables con evidencia en el cambio), el alcance y las decisiones. Si la persona corrige, ajusta y vuelve a proponer. Cuando apruebe, se habilita escribir.";
 
@@ -105,12 +120,6 @@ impl IssueStart {
 
     /// El primer mensaje: el issue tal cual, con dónde se trabaja.
     pub fn prompt(&self) -> String {
-        let body = self.issue.body.trim();
-        let body = if body.is_empty() {
-            "(el issue no tiene descripción)"
-        } else {
-            body
-        };
         let rama = if self.branch.existed {
             format!("Sigues en la rama `{}`, que ya existía.", self.branch.name)
         } else {
@@ -119,10 +128,14 @@ impl IssueStart {
                 self.branch.name, self.branch.base
             )
         };
-        let mut out = format!(
-            "Trabaja en el issue #{} de {}/{}: {}\n{}\n\n{body}\n\n{rama}",
-            self.issue.number, self.repo.owner, self.repo.name, self.issue.title, self.issue.url
+        let issue = issue_text(
+            self.issue.number,
+            &format!("{}/{}", self.repo.owner, self.repo.name),
+            &self.issue.title,
+            &self.issue.url,
+            &self.issue.body,
         );
+        let mut out = format!("{issue}\n\n{rama}");
         if !self.untracked.is_empty() {
             let shown: Vec<&str> = self
                 .untracked

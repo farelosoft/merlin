@@ -56,6 +56,11 @@ enum Input {
         spec: String,
         done: oneshot::Sender<Result<(), String>>,
     },
+    /// Limpiar el contexto entre turnos (`/clear`); `all`, también el issue.
+    Clear {
+        all: bool,
+        done: oneshot::Sender<Result<(), String>>,
+    },
 }
 
 /// Mensajes que una sesión acepta en cola mientras corre un turno.
@@ -78,9 +83,18 @@ type CancelSlot = Arc<Mutex<Option<oneshot::Sender<()>>>>;
 type Queue = Arc<Mutex<Option<wire::Waiting>>>;
 
 /// La pausa por la ventana de trabajo que espera respuesta (como mucho una).
-type PauseWait = Arc<Mutex<Option<oneshot::Sender<bool>>>>;
+type PauseWait = Arc<Mutex<Option<oneshot::Sender<PauseReply>>>>;
 /// Donde el observer deja, para el approver, la respuesta a la pausa.
-type PauseAnswer = Arc<Mutex<Option<oneshot::Receiver<bool>>>>;
+type PauseAnswer = Arc<Mutex<Option<oneshot::Receiver<PauseReply>>>>;
+
+/// Qué decidió la persona en la pausa.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PauseReply {
+    /// Ampliar (`true`) o terminar.
+    Extend(bool),
+    /// Limpiar el contexto y seguir con este resumen de la tarea.
+    Clear(String),
+}
 
 /// Lo que el daemon guarda de cada sesión viva.
 #[derive(Debug)]
@@ -94,6 +108,9 @@ struct Handle {
     /// Tiene un turno corriendo.
     busy: Arc<AtomicBool>,
     pause: PauseWait,
+    workspace: PathBuf,
+    /// Es una revisión de Melba: su contexto es el paquete, no se limpia.
+    review: bool,
 }
 
 /// Cómo está una sesión viva, para la lista de sesiones.
@@ -168,7 +185,7 @@ impl Sessions {
     }
 
     /// Responde la pausa del turno: la primera respuesta cuenta.
-    pub fn resolve_pause(&self, s: SessionId, extend: bool) -> Result<(), String> {
+    pub fn resolve_pause(&self, s: SessionId, reply: PauseReply) -> Result<(), String> {
         let wait = self
             .lock()
             .get(&s)
@@ -179,7 +196,7 @@ impl Sessions {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .ok_or("la sesión no tiene un turno en pausa")?;
-        tx.send(extend)
+        tx.send(reply)
             .map_err(|_| "la sesión no tiene un turno en pausa".to_owned())
     }
 
@@ -207,12 +224,56 @@ impl Sessions {
         s: SessionId,
         spec: String,
     ) -> Result<oneshot::Receiver<Result<(), String>>, String> {
+        let tx = self.between_turns(s, "cambiar el modelo")?;
+        let (done, rx) = oneshot::channel();
+        tx.try_send(Input::Model { spec, done })
+            .map_err(full_or_closed)?;
+        Ok(rx)
+    }
+
+    /// Pide limpiar el contexto de la sesión entre turnos (ADR-0008,
+    /// enmienda 1), con las mismas reglas que [`Self::set_model`].
+    pub fn clear(
+        &self,
+        s: SessionId,
+        all: bool,
+    ) -> Result<oneshot::Receiver<Result<(), String>>, String> {
+        self.workspace(s)?;
+        if all
+            && self.flow(s).is_some_and(|f| {
+                f.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .batch()
+                    .is_some()
+            })
+        {
+            return Err("esta sesión refina un lote de HU: usa /clear, sin «todo»".into());
+        }
+        let tx = self.between_turns(s, "limpiar el contexto")?;
+        let (done, rx) = oneshot::channel();
+        tx.try_send(Input::Clear { all, done })
+            .map_err(full_or_closed)?;
+        Ok(rx)
+    }
+
+    /// La carpeta de una sesión viva a la que se le puede limpiar el
+    /// contexto.
+    pub fn workspace(&self, s: SessionId) -> Result<PathBuf, String> {
+        let g = self.lock();
+        let h = g.get(&s).ok_or(NOT_LIVE)?;
+        if h.review {
+            return Err("es una revisión de Melba: su contexto no se limpia".into());
+        }
+        Ok(h.workspace.clone())
+    }
+
+    /// El canal de la sesión, solo si no tiene nada en curso ni en cola.
+    fn between_turns(&self, s: SessionId, what: &str) -> Result<mpsc::Sender<Input>, String> {
         let status = self.status(s).ok_or(NOT_LIVE)?;
         if status.approval {
-            return Err(
-                "hay una tool esperando tu aprobación: respóndela antes de cambiar el modelo"
-                    .into(),
-            );
+            return Err(format!(
+                "hay una tool esperando tu aprobación: respóndela antes de {what}"
+            ));
         }
         if status.running || status.paused {
             return Err("hay un turno en curso: espera a que termine o córtalo con ctrl-c".into());
@@ -229,10 +290,7 @@ impl Sessions {
         if tx.capacity() < tx.max_capacity() {
             return Err("hay mensajes en cola: espera a que corran".into());
         }
-        let (done, rx) = oneshot::channel();
-        tx.try_send(Input::Model { spec, done })
-            .map_err(full_or_closed)?;
-        Ok(rx)
+        Ok(tx)
     }
 
     /// Responde la aprobación pendiente de `call`. Solo la primera respuesta
@@ -663,6 +721,8 @@ pub async fn open<B: Backend>(
             queued: Arc::clone(&queued),
             busy: Arc::clone(&busy),
             pause: Arc::clone(&obs.pause),
+            workspace: workspace.clone(),
+            review: finish.is_some(),
         },
     );
     state.touch();
@@ -695,12 +755,22 @@ async fn run<B: Backend>(
         workspace,
     } = parts;
     let id = agent.session_id();
-    let mut approver = RemoteApprover(Arc::clone(&obs.answer), Arc::clone(&obs.pause_answer), None);
+    let mut approver = RemoteApprover(
+        Arc::clone(&obs.answer),
+        Arc::clone(&obs.pause_answer),
+        None,
+        None,
+    );
     while let Some(input) = rx.recv().await {
         let text = match input {
             Input::Message(text) => text,
             Input::Model { spec, done } => {
                 let res = choose_model(&mut agent, &state, &spec, &mut obs).await;
+                let _ = done.send(res);
+                continue;
+            }
+            Input::Clear { all, done } => {
+                let res = clear_context(&mut agent, &state, &workspace, all, &mut obs).await;
                 let _ = done.send(res);
                 continue;
             }
@@ -790,6 +860,33 @@ async fn run<B: Backend>(
     }
     state.sessions.lock().remove(&id);
     state.touch();
+}
+
+/// Limpia el contexto de la sesión entre turnos (ADR-0008, enmienda 1).
+/// `all` también olvida el issue: el flujo de git deja de nombrarlo.
+async fn clear_context<B: Backend>(
+    agent: &mut SessionAgent<B>,
+    state: &Arc<State<B>>,
+    workspace: &std::path::Path,
+    all: bool,
+    obs: &mut HubObserver,
+) -> Result<(), String> {
+    let brief = if all {
+        None
+    } else {
+        let text = crate::brief::brief(state, agent.session_id(), workspace).await?;
+        (!text.is_empty()).then_some(text)
+    };
+    agent
+        .clear_context(brief, !all, obs)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let (true, Some(f)) = (all, &obs.flow) {
+        f.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .forget_issue();
+    }
+    Ok(())
 }
 
 /// Cambia el modelo de la sesión a `spec` (#259) si se puede usar: con
@@ -907,7 +1004,9 @@ type Answer = Arc<Mutex<Option<(ToolCallId, oneshot::Receiver<Reply>)>>>;
 
 /// Espera la respuesta de un cliente a la pregunta (o a la pausa) que
 /// registró el observer.
-struct RemoteApprover(Answer, PauseAnswer, Option<String>);
+/// Los dos últimos son lo que acompañó la respuesta: la nota y el resumen
+/// con que sigue un contexto limpio.
+struct RemoteApprover(Answer, PauseAnswer, Option<String>, Option<String>);
 
 impl Approver for RemoteApprover {
     async fn approve(&mut self, req: &ApprovalRequest<'_>) -> bool {
@@ -934,12 +1033,23 @@ impl Approver for RemoteApprover {
         self.2.take()
     }
 
+    fn cleared(&mut self) -> Option<String> {
+        self.3.take()
+    }
+
     /// Sin plazo, como las aprobaciones: el turno espera al humano y nunca
     /// amplía solo (ADR-0008).
     async fn extend(&mut self, _: &merlin_core::PauseOffer) -> bool {
         let rx = self.1.lock().unwrap_or_else(PoisonError::into_inner).take();
         match rx {
-            Some(rx) => rx.await.unwrap_or(false),
+            Some(rx) => match rx.await {
+                Ok(PauseReply::Extend(wants)) => wants,
+                Ok(PauseReply::Clear(brief)) => {
+                    self.3 = Some(brief);
+                    false
+                }
+                Err(_) => false,
+            },
             None => {
                 log("pausa sin registrar");
                 false
@@ -1131,6 +1241,7 @@ impl Observer for HubObserver {
             }
             Event::ApprovalResolved { .. }
             | Event::TurnFinished { .. }
+            | Event::ContextCleared { .. }
             | Event::PauseResolved { .. } => {
                 crate::touch(&self.changes);
             }
