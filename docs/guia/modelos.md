@@ -11,6 +11,28 @@ merlin habla con varios proveedores de modelos. Un modelo se nombra siempre
 | `openrouter` | `openrouter/google/gemma-4-31b-it:free` | `merlin-openrouter` | Solo se listan los modelos `:free` con tools que tu configuración de privacidad de OpenRouter permite (los que entrenan con los prompts no aparecen). Nunca se usan proveedores que guarden los prompts. |
 | `openai` | `openai/gpt-5` | `merlin-openai` | API de OpenAI o cualquier servidor compatible. |
 
+## Probar con Claude Code (`claude-cli`)
+
+Para desarrollar merlin sin depender de la cuota gratis, puede usar el
+binario `claude` que ya tienes instalado y con sesión iniciada. Viene
+apagado; se compila aparte:
+
+```sh
+cargo build --release -p merlin -p merlind --features merlin/claude-cli,merlind/claude-cli
+merlin run --model claude-cli/sonnet "…"
+```
+
+También valen `claude-cli/haiku` y `claude-cli/opus`, y sirve en
+`model.default`, `model.fallback` y el selector de la TUI. No lleva key.
+Si `claude` no está en el `PATH`, indica dónde está con `MERLIN_CLAUDE_BIN`.
+
+- Claude solo decide el siguiente paso: las tools, los permisos y el
+  sandbox son los de merlin.
+- **Gasta la misma cuota que Claude Code**, y más en sesiones largas, porque
+  no aprovecha la caché de la conversación. Si `ANTHROPIC_API_KEY` está
+  definida, `claude` puede cobrar a esa key.
+- No lo uses para medir costo, caché ni latencia.
+
 ## Cargar una key
 
 ```sh

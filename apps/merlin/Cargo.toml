@@ -13,6 +13,7 @@ path = "src/main.rs"
 [features]
 default = ["github"]
 github = ["dep:merlin-github"]
+claude-cli = ["merlin-models/claude-cli"]
 
 [dependencies]
 merlin-domain.workspace = true

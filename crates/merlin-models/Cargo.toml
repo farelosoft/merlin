@@ -6,11 +6,16 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Registro de adaptadores de modelo de merlin: elige Gemini u OpenAI-compatible por proveedor/modelo y mantiene el catálogo."
 
+[features]
+# `claude -p` como proveedor, solo para probar en local (ADR-0020, enmienda 5).
+claude-cli = ["dep:merlin-model-claude-cli"]
+
 [dependencies]
 merlin-domain.workspace = true
 merlin-ports.workspace = true
 merlin-model-gemini.workspace = true
 merlin-model-openai.workspace = true
+merlin-model-claude-cli = { workspace = true, optional = true }
 
 [lints]
 workspace = true
