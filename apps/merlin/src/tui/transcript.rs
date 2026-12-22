@@ -113,6 +113,8 @@ pub enum What {
     Decided {
         extend: bool,
     },
+    /// Limpió el contexto.
+    Cleared,
     Ended(TurnState),
 }
 
@@ -208,6 +210,9 @@ pub struct PauseCard {
     pub parts: Option<ContextParts>,
     /// La decisión: `Some(Some(n))` amplió a `n`, `Some(None)` terminó.
     pub resolved: Option<Option<u32>>,
+    /// La decisión fue limpiar el contexto y seguir (con `resolved` en
+    /// `Some(None)`).
+    pub cleared: bool,
 }
 
 /// Una revisión de Melba, vista desde la sesión que hizo el cambio o desde
@@ -931,7 +936,46 @@ impl Transcript {
                     extend_to,
                     parts,
                     resolved: None,
+                    cleared: false,
                 }));
+            }
+            Event::ContextCleared {
+                before,
+                after,
+                kept_task,
+                ..
+            } => {
+                self.drop_live();
+                self.moments.push(Moment {
+                    at: ts,
+                    who: Actor::You,
+                    what: What::Cleared,
+                    ms: 0,
+                    ok: None,
+                });
+                let at = self
+                    .blocks
+                    .iter()
+                    .rposition(|b| matches!(b, Block::Pause(p) if p.resolved.is_none()));
+                if let Some(i) = at.filter(|_| self.running) {
+                    if let Some(Block::Pause(p)) = self.blocks.get_mut(i) {
+                        p.resolved = Some(None);
+                        p.cleared = true;
+                    }
+                    self.touch(i);
+                }
+                self.stats.context = after;
+                self.stats.parts = None;
+                let tail = if kept_task {
+                    "Lo de arriba ya no se le manda al modelo; la tarea y los cambios siguen."
+                } else {
+                    "Lo de arriba ya no se le manda al modelo, tampoco el issue."
+                };
+                self.push(Block::info(format!(
+                    "Contexto limpiado: de {} a {} tokens. {tail}",
+                    super::render::tokens(before),
+                    super::render::tokens(after)
+                )));
             }
             Event::PauseResolved { extend_to, .. } => {
                 self.moments.push(Moment {

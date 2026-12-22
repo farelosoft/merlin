@@ -262,6 +262,18 @@ pub enum Event {
         turn: TurnId,
         extend_to: Option<u32>,
     },
+    /// La persona limpió el contexto (ADR-0008, enmienda 1): el modelo ya no
+    /// recibe lo anterior. Nada se borra de la sesión. En un turno en pausa
+    /// también es la decisión: el turno sigue, sin `PauseResolved`.
+    ContextCleared {
+        /// El turno en pausa o, entre turnos, el último (0 si no hubo).
+        turn: TurnId,
+        /// Tokens que se mandaban y los que quedan (aproximados).
+        before: u64,
+        after: u64,
+        /// `false`: también olvidó el issue y sus criterios (`/clear todo`).
+        kept_task: bool,
+    },
     /// Empieza una revisión de Melba (ADR-0018 §6): qué se revisa y la huella.
     ReviewStarted {
         /// Sha del `merge-base`, o `vacío (motivo)` si se compara contra el
@@ -482,6 +494,7 @@ impl Event {
             Event::ClaimsUnbacked { .. } => "ClaimsUnbacked",
             Event::TurnPaused { .. } => "TurnPaused",
             Event::PauseResolved { .. } => "PauseResolved",
+            Event::ContextCleared { .. } => "ContextCleared",
             Event::ReviewStarted { .. } => "ReviewStarted",
             Event::MelbaFinding { .. } => "MelbaFinding",
             Event::CriterionChecked { .. } => "CriterionChecked",
@@ -515,7 +528,7 @@ pub struct ProtocolError(String);
 
 /// Los criterios de una sesión (ADR-0023 §1): los del último
 /// `CriteriaAgreed`; si no hay, los del cuerpo de `IssueLoaded`; si no,
-/// ninguno. Los usan Melba y `pr.open`.
+/// ninguno. Un `/clear todo` los olvida. Los usan Melba y `pr.open`.
 pub fn criteria_of<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<Criterion> {
     let mut agreed: Option<&[String]> = None;
     let mut issue: Option<&str> = None;
@@ -525,6 +538,9 @@ pub fn criteria_of<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<Crite
             Event::IssueLoaded {
                 body: Some(body), ..
             } => issue = Some(body),
+            Event::ContextCleared {
+                kept_task: false, ..
+            } => (agreed, issue) = (None, None),
             _ => {}
         }
     }

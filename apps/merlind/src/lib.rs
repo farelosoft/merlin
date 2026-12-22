@@ -11,6 +11,7 @@
 //! que ya llegó en el replay: sin huecos ni duplicados.
 
 mod backend;
+mod brief;
 mod ci;
 mod conn;
 mod hub;

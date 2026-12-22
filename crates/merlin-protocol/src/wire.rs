@@ -126,6 +126,17 @@ pub enum ClientMsg {
         session: SessionId,
         extend: bool,
     },
+    /// Limpia el contexto que recibe el modelo (ADR-0008, enmienda 1):
+    /// queda un `ContextCleared` y lo siguiente parte de las instrucciones y
+    /// un resumen de la tarea que arma el harness; con `all`, sin resumen.
+    /// Entre turnos o con el turno en pausa por la ventana de trabajo (ahí
+    /// sigue el turno, y `all` no vale). Si no se puede, responde `Error`
+    /// con el motivo.
+    ClearContext {
+        session: SessionId,
+        #[serde(default)]
+        all: bool,
+    },
     /// Cambia el modelo (`proveedor/modelo`) de la sesión viva entre dos
     /// turnos (#259): queda un `ModelSwitched` con el motivo «lo eligió la
     /// persona» y el turno siguiente sigue la conversación con él. Con un
@@ -623,6 +634,10 @@ mod tests {
                 note: None,
             },
             ClientMsg::Cancel { session: sid() },
+            ClientMsg::ClearContext {
+                session: SessionId::from_u128(1),
+                all: true,
+            },
             ClientMsg::ResolvePause {
                 session: sid(),
                 extend: true,

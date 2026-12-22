@@ -507,6 +507,15 @@ impl App {
                     },
                 }));
             }
+            KeyCode::Char('l')
+                if !ctrl && !alt && empty && self.transcript.pending_pause().is_some() =>
+            {
+                self.notice = None;
+                return Some(Action::Send(ClientMsg::ClearContext {
+                    session: self.session,
+                    all: false,
+                }));
+            }
             KeyCode::Char(c @ ('a' | 't'))
                 if !ctrl && !alt && empty && self.transcript.pending_pause().is_some() =>
             {
@@ -515,7 +524,7 @@ impl App {
                     .pending_pause()
                     .is_some_and(|p| p.extend_to.is_some());
                 if c == 'a' && !can_extend {
-                    self.notice = Some("ya es la ventana del modelo: solo queda t".into());
+                    self.notice = Some("ya es la ventana del modelo: solo quedan l y t".into());
                     return None;
                 }
                 self.notice = None;
@@ -639,6 +648,27 @@ impl App {
                 self.history = None;
                 self.selected = None;
                 self.scroll = 0;
+                // Un comando de merlin, no un mensaje para el modelo.
+                let mut words = text.split_whitespace();
+                if words.next() == Some("/clear") {
+                    let rest: Vec<&str> = words.collect();
+                    let all = match rest[..] {
+                        [] => false,
+                        ["todo"] => true,
+                        _ => {
+                            self.notice = Some(
+                                "/clear limpia el contexto; /clear todo olvida también el issue"
+                                    .into(),
+                            );
+                            return None;
+                        }
+                    };
+                    self.notice = None;
+                    return Some(Action::Send(ClientMsg::ClearContext {
+                        session: self.session,
+                        all,
+                    }));
+                }
                 return Some(Action::Send(ClientMsg::SendMessage {
                     session: self.session,
                     text,
@@ -1479,6 +1509,7 @@ impl App {
         let help = (k("?"), "ayuda", Role::Read);
         if self.transcript.pending_pause().is_some() && empty {
             vec![
+                (k("l"), "limpia y sigue", Role::Done),
                 (k("a"), "amplía", Role::You),
                 (k("t"), "termina", Role::Paused),
                 (k(ESC), "cancela el turno", Role::Danger),
@@ -1751,8 +1782,12 @@ fn help_rows() -> Vec<(String, String)> {
             "le pasa los hallazgos al agente".into(),
         ),
         (
-            "a · t".into(),
-            "en pausa por la ventana: amplía o termina (caja vacía)".into(),
+            "l · a · t".into(),
+            "en pausa por la ventana: limpia y sigue, amplía o termina (caja vacía)".into(),
+        ),
+        (
+            "/clear · /clear todo".into(),
+            "limpia el contexto y sigue con la tarea · olvida también el issue".into(),
         ),
         (
             CTRL_S.into(),
@@ -1984,6 +2019,12 @@ fn pause(f: &mut Frame<'_>, area: Rect, p: &PauseCard, th: &Theme) {
         out.extend(wrap(&what, inner, th.muted()));
         out
     };
+    lines.extend(option(
+        " l  Limpiar y seguir ",
+        Role::Done,
+        "Olvida lo hablado y las salidas viejas; sigue con la tarea, la rama y los cambios.".into(),
+    ));
+    lines.push(Line::default());
     match p.extend_to {
         Some(n) => lines.extend(option(
             " a  Ampliar ",
@@ -2006,6 +2047,10 @@ fn pause(f: &mut Frame<'_>, area: Rect, p: &PauseCard, th: &Theme) {
         Role::Paused,
         "Los cambios quedan. Para seguir, abre una sesión nueva.".into(),
     ));
+    // En una terminal baja, primero que se vean todas las opciones.
+    if lines.len() + 2 > usize::from(area.height) {
+        lines.retain(|l| l.width() > 0);
+    }
     let h = u16::try_from(lines.len() + 2)
         .unwrap_or(u16::MAX)
         .min(area.height);
@@ -3968,7 +4013,9 @@ pub(crate) mod tests {
         assert!(all.contains("llegó al 90 %"), "{all}");
         assert!(all.contains("180,0k de 200,0k tokens"), "{all}");
         assert!(
-            all.contains("a  Ampliar") && all.contains("t  Terminar"),
+            all.contains("l  Limpiar y seguir")
+                && all.contains("a  Ampliar")
+                && all.contains("t  Terminar"),
             "{all}"
         );
         assert!(all.contains("Sigue con una ventana de 400,0k"), "{all}");
@@ -3987,10 +4034,13 @@ pub(crate) mod tests {
         );
         app.on_key(key(KeyCode::Backspace));
         let all = text_of(&screen(&mut app, 99, 30));
-        assert!(all.contains("a amplía · t termina · Esc cancela"), "{all}");
+        assert!(
+            all.contains("l limpia y sigue · a amplía · t termina"),
+            "{all}"
+        );
         assert!(
             now_line(&mut app, 5)
-                .contains("ventana de trabajo al 90 %: a amplía a 400,0k · t termina")
+                .contains("ventana al 90 %: l limpia · a amplía a 400,0k · t termina")
         );
         assert_eq!(
             app.on_key(key(KeyCode::Char('a'))),
@@ -4009,6 +4059,86 @@ pub(crate) mod tests {
         // Escribiendo, son letras.
         typed(&mut app, "esta");
         assert_eq!(app.input.text(), "esta");
+    }
+
+    fn limpiado(turn: u32, kept_task: bool) -> Event {
+        Event::ContextCleared {
+            turn: TurnId::new(turn),
+            before: 84_000,
+            after: 6_000,
+            kept_task,
+        }
+    }
+
+    #[test]
+    fn l_limpia_y_el_turno_en_pausa_sigue() {
+        let session = SessionId::from_u128(1);
+        for extend_to in [Some(400_000), None] {
+            let mut app = paused_app(extend_to);
+            assert_eq!(
+                app.on_key(key(KeyCode::Char('l'))),
+                Some(Action::Send(ClientMsg::ClearContext {
+                    session,
+                    all: false
+                }))
+            );
+            timed(&mut app, vec![(9, limpiado(1, true))]);
+            assert!(app.transcript.pending_pause().is_none());
+            let all = text_of(&screen(&mut app, 120, 30));
+            assert!(all.contains("└ contexto limpiado: el turno sigue"), "{all}");
+            assert!(status_of(&mut app).starts_with("● "));
+        }
+    }
+
+    #[test]
+    fn clear_es_un_comando_y_la_conversacion_sigue_a_la_vista() {
+        let session = SessionId::from_u128(1);
+        let mut app = detailed();
+        timed(
+            &mut app,
+            vec![
+                (1, started(Some(200_000), None)),
+                (
+                    2,
+                    Event::TurnStarted {
+                        turn: TurnId::new(1),
+                        prompt: "arregla el parser".into(),
+                    },
+                ),
+                (3, responded(1, 84_000, 0, 10)),
+                (
+                    4,
+                    Event::TurnFinished {
+                        turn: TurnId::new(1),
+                        state: TurnState::Finished,
+                        usage: merlin_domain::Usage::default(),
+                    },
+                ),
+            ],
+        );
+        for (text, all) in [("/clear", false), (" /clear  todo ", true)] {
+            typed(&mut app, text);
+            assert_eq!(
+                app.on_key(key(KeyCode::Enter)),
+                Some(Action::Send(ClientMsg::ClearContext { session, all }))
+            );
+        }
+        typed(&mut app, "/clear tod");
+        assert_eq!(app.on_key(key(KeyCode::Enter)), None, "no va al modelo");
+        timed(&mut app, vec![(5, limpiado(1, true))]);
+        let all = text_of(&screen(&mut app, 120, 30));
+        assert!(all.contains("arregla el parser"), "{all}");
+        assert!(
+            all.contains("Contexto limpiado: de 84,0k a 6,0k tokens"),
+            "{all}"
+        );
+        assert!(status_of(&mut app).contains("ventana 3 %"));
+        // Una ruta que empieza igual es un mensaje.
+        typed(&mut app, "/clearance qué es");
+        assert!(matches!(
+            app.on_key(key(KeyCode::Enter)),
+            Some(Action::Send(ClientMsg::SendMessage { .. }))
+        ));
     }
 
     #[test]
@@ -4042,7 +4172,7 @@ pub(crate) mod tests {
         assert_eq!(app.on_key(key(KeyCode::Char('a'))), None);
         assert!(app.input.is_empty());
         let all = text_of(&screen(&mut app, 120, 16));
-        assert!(all.contains("solo queda t"), "{all}");
+        assert!(all.contains("solo quedan l y t"), "{all}");
     }
 
     /// `cargo test --release -p merlin bench_ -- --ignored --nocapture`

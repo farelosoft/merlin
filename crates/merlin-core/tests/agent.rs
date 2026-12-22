@@ -1682,3 +1682,116 @@ fn elegir_el_modelo_que_ya_usa_no_cambia_nada() {
     assert!(switches(&rec).is_empty());
     assert_eq!(agent.active_model(), "scripted/m");
 }
+
+/// En la pausa elige limpiar el contexto.
+struct Clears(Option<String>);
+
+impl Approver for Clears {
+    async fn approve(&mut self, _: &ApprovalRequest<'_>) -> bool {
+        true
+    }
+
+    async fn extend(&mut self, _: &PauseOffer) -> bool {
+        false
+    }
+
+    fn cleared(&mut self) -> Option<String> {
+        self.0.take()
+    }
+}
+
+/// `(antes, después, conserva la tarea)` de cada `ContextCleared`.
+fn cleared(rec: &Recorder) -> Vec<(u64, u64, bool)> {
+    rec.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ContextCleared {
+                before,
+                after,
+                kept_task,
+                ..
+            } => Some((*before, *after, *kept_task)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sent(req: &merlin_ports::ModelRequest) -> String {
+    format!("{:?}", req.messages)
+}
+
+#[test]
+fn limpiar_entre_turnos_deja_solo_el_resumen_y_el_mensaje_nuevo() {
+    let mut first = text("respuesta vieja");
+    first.usage.input = 84_000;
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(first), Ok(text("ok")), Ok(text("ok"))],
+        PermissionPolicy::default(),
+        AgentConfig::default(),
+        |_| vec![],
+    );
+    // Sin conversación no hay nada que limpiar.
+    assert!(block_on(agent.clear_context(None, true, &mut rec)).is_err());
+    let long = "pedido viejo ".repeat(2_000);
+    block_on(agent.run_turn(&long, &mut approver(true), &mut rec)).expect("turno");
+    block_on(agent.clear_context(Some("TAREA".into()), true, &mut rec)).expect("limpia");
+    let (before, after, kept) = cleared(&rec)[0];
+    assert_eq!((before, kept), (84_000, true));
+    assert!(after < before / 2, "{after}");
+    block_on(agent.run_turn("sigue", &mut approver(true), &mut rec)).expect("turno");
+    let reqs = h.model.requests();
+    let (old, new) = (&reqs[0], &reqs[1]);
+    assert_eq!(new.messages.len(), 1, "un solo mensaje de la persona");
+    let s = sent(new);
+    assert!(s.contains("TAREA") && s.contains("sigue"), "{s}");
+    assert!(!s.contains("viejo") && !s.contains("vieja"), "{s}");
+    // Instrucciones, tools y modelo, los mismos.
+    assert_eq!((&new.system, &new.tools), (&old.system, &old.tools));
+    assert_eq!(new.model, old.model);
+    // Olvidar la tarea: solo el mensaje nuevo.
+    block_on(agent.clear_context(None, false, &mut rec)).expect("limpia");
+    block_on(agent.run_turn("otro tema", &mut approver(true), &mut rec)).expect("turno");
+    let s = sent(&h.model.requests()[2]);
+    assert!(s.contains("otro tema") && !s.contains("TAREA"), "{s}");
+}
+
+#[test]
+fn limpiar_en_la_pausa_sigue_el_turno_sin_correr_lo_pedido() {
+    let mut big = uses(&[("u1", "fs.read", "{}")]);
+    big.usage.input = 60_000;
+    big.content.insert(
+        0,
+        merlin_ports::Content::Text {
+            text: "voy por el parser".into(),
+            signature: None,
+        },
+    );
+    let (h, mut agent, mut rec) = harness(
+        vec![Ok(big), Ok(text("listo"))],
+        PermissionPolicy::default(),
+        AgentConfig {
+            work_window: 64_000,
+            ..AgentConfig::default()
+        },
+        |_| vec![],
+    );
+    let out = block_on(agent.run_turn(
+        "arregla el parser",
+        &mut Clears(Some("TAREA".into())),
+        &mut rec,
+    ))
+    .expect("turno");
+    assert_eq!(
+        (out.state, out.text.as_str()),
+        (TurnState::Finished, "listo")
+    );
+    assert!(h.runs.lock().expect("lock").is_empty(), "la tool no corrió");
+    assert_eq!(cleared(&rec).len(), 1);
+    let req = &h.model.requests()[1];
+    assert_eq!(req.messages.len(), 1);
+    let s = sent(req);
+    for want in ["TAREA", "arregla el parser", "voy por el parser"] {
+        assert!(s.contains(want), "{want}: {s}");
+    }
+    assert!(!s.contains("ToolUse"), "{s}");
+}

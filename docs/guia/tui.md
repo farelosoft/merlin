@@ -257,6 +257,10 @@ seguir y te pregunta en una ventana encima de la conversación:
 │ ■ archivos 80,0k  ■ conversación 52,0k                       │
 │ ■ comandos 38,0k  ■ instrucciones 10,0k                      │
 │                                                              │
+│  l  Limpiar y seguir                                         │
+│ Olvida lo hablado y las salidas viejas; sigue con la tarea,  │
+│ la rama y los cambios.                                       │
+│                                                              │
 │  a  Ampliar                                                  │
 │ Sigue con una ventana de 400,0k. Cada paso más reenvía       │
 │ 180,0k tokens o más: cuesta más.                             │
@@ -272,19 +276,45 @@ La barra está partida por lo que ocupa la memoria: **archivos** que leyó,
 lateral muestra lo mismo mientras trabaja. En sesiones viejas, sin ese dato,
 la barra va entera.
 
+- `l` **limpia y sigue**: lo mismo que [`/clear`](#limpiar-el-contexto-clear),
+  a mitad del turno. Lo que el agente acababa de pedir no corre: lo decide de
+  nuevo, con lo que pediste en este turno y lo último que él dijo.
 - `a` **amplía**: la ventana se duplica (sin pasar la del modelo) y el turno
   sigue desde donde estaba. Cada paso de ahí en adelante reenvía al menos
   esos tokens: es una excepción consciente, no la regla.
 - `t` **termina** el turno sin error. Lo que el agente había pedido hacer no
   corre. Para seguir con la tarea, abre una sesión nueva (`merlin`).
 - `Esc` cancela el turno, como siempre.
-- `a` y `t` solo deciden con la caja de texto vacía; escribiendo, son letras
+- `l`, `a` y `t` solo deciden con la caja de texto vacía; escribiendo, son letras
   y la ventana se aparta (la pregunta sigue en la conversación).
-- Si la ventana ya es la del modelo, no hay a dónde ampliar: solo queda `t`.
+- Si la ventana ya es la del modelo, no hay a dónde ampliar: quedan `l` y `t`.
 - Nadie amplía solo: si cierras la TUI, la pausa espera. Al volver (o desde
   otra terminal) la ves igual y la puedes resolver. En el selector de
   sesiones aparece como `◇ pausada`.
 - La línea de estado dice `◇ pausado: decide`.
+
+## Limpiar el contexto (`/clear`)
+
+Cada paso le reenvía al modelo toda la conversación: cuesta más y lo viejo
+lo confunde. Escribe `/clear` y `Enter` para soltarla sin perder la tarea.
+El modelo sigue con:
+
+- las instrucciones y tu `AGENTS.md` (se vuelve a leer),
+- el issue y los criterios acordados, si la sesión tiene uno,
+- la rama y la lista de archivos cambiados.
+
+No se borra nada: la conversación sigue a la vista, con la marca «Contexto
+limpiado: de 84,0k a 6,0k tokens» (aproximado). El modelo, los permisos, la
+rama y la revisión de Melba no cambian.
+
+- `/clear todo` olvida también el issue, para empezar otro tema en la misma
+  carpeta. La rama sigue siendo la misma, pero los commits y el PR ya no
+  nombran el issue.
+- Solo entre turnos: con un turno en curso o una tool esperando tu permiso,
+  merlin no limpia y dice por qué. En la pausa por la ventana, `/clear` o `l`
+  limpian y el turno sigue.
+- Lo que decidiste de palabra y no está en el issue, los criterios o los
+  archivos se olvida: repítelo en el mensaje siguiente si importa.
 
 ## Pestañas: Conversación, Actividad y Archivos
 

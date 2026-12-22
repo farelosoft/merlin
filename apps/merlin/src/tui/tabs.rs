@@ -155,6 +155,7 @@ fn describe(t: &Transcript, m: &Moment, detail: Detail) -> String {
         What::Paused => "se detuvo: la memoria llegó al 85 %".into(),
         What::Decided { extend: true } => "ampliaste la memoria".into(),
         What::Decided { extend: false } => "terminaste el turno en la pausa".into(),
+        What::Cleared => "limpiaste el contexto".into(),
         What::Ended(TurnState::Finished) => "terminó el turno".into(),
         What::Ended(TurnState::Cancelled) => "el turno se canceló".into(),
         What::Ended(TurnState::Failed(_)) => "el turno falló".into(),
